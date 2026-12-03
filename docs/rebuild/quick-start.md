@@ -15,7 +15,8 @@ target/release/ase --database ./ase.db inventory --target 1
 target/release/ase --database ./ase.db inventory --target 1 --raw > exported.cdx.json
 ```
 
-Replace `1` with the ID returned by `add` and use a local CycloneDX JSON file.
+Replace `1` with the ID returned by `add`. Import detects CycloneDX JSON
+and SPDX 2.3 JSON from the document header.
 Registration stores the target identifier and owner. Run a separate discovery or
 import command to populate the newly registered target. Use a dedicated, operator-controlled database directory
 and keep the database private. The default path is `ase.db` in the current
@@ -30,9 +31,26 @@ path = "ase.db"
 Relative configured database paths resolve beside the configuration file.
 The parent directory must exist. Inventory input is limited to 16 MiB. A
 repeat import of byte-identical input for the same target reuses its immutable
-snapshot. `inventory --raw` returns the retained original; the default
-view shows normalized component data. Imported inventory describes whatever
-the source actually observed or declared. It is not evidence of deployment.
+snapshot. `inventory --raw` returns the exact input in its original format.
+The default view shows normalized components, selected package relationships,
+document metadata and the snapshot's provenance.
+
+```sh
+target/release/ase import ./project.spdx.json --target 1 --context declared
+target/release/ase import ./deployment.spdx.json --target 1 --context deployed
+```
+
+Use `declared` for an SBOM that describes expected dependencies and `deployed`
+when you know it describes a deployment. These values record an operator
+assertion. Ordinary imports, local Syft directory discovery and pre-upgrade
+inventories use `unknown` context. The same bytes can retain multiple contexts
+without duplicating the snapshot. Repeating the same input, origin and context
+reselects existing provenance with its original recording time.
+
+SPDX import retains eligible package URLs, identifiers, package dependency
+edges and unambiguous scope information. Other SPDX details and unsupported
+relationships remain available in the original document. Raw export preserves
+the input format and does not convert between formats.
 
 To discover a trusted local directory, supply an absolute path to the extracted
 Syft executable and the SHA-256 of that executable. Obtain Syft from its official
@@ -66,19 +84,21 @@ target/release/ase prioritize --cvss 9.0 --epss 0.10 --kev false
 The OSV adapter is limited to exact, eligible Cargo, Composer, Go, Maven,
 npm, NuGet, PyPI and RubyGems selectors. Qualifiers, subpaths, conflicting
 versions, unsupported identities and CPE-only components are skipped and
-reported. These eligible selectors are not a tested support matrix for every
-ecosystem. An empty advisory result only describes that upstream query.
-Stored report provenance identifies the scanned snapshot, even when a later
-import changes the target's current inventory. A query with no eligible
-components makes no provider request and creates no report.
+reported. The live adapter has one affected/fixed advisory regression per
+eligible ecosystem. An empty advisory result only describes that upstream query.
+Stored report provenance identifies the selected context at scan time.
+`current_inventory` compares snapshot bytes and `current_provenance` compares
+the selected provenance record. Both describe selection independently of
+report age. A query with no eligible components makes no provider request and
+creates no report.
 
 `prioritize` accepts a numeric CVSS base score or a CVSS vector, plus optional
 EPSS and yes/no evidence for KEV, ransomware and installed status. Missing
 signals are preserved. Its result is a decision on the evidence supplied,
 without automatic advisory enrichment or notification.
 
-This preview covers manual registration, trusted local discovery, CycloneDX
-JSON, OSV advisory matching and the standalone SQLite profile. Repository,
+This preview covers manual registration, trusted local discovery, CycloneDX and
+SPDX JSON, OSV advisory matching and the standalone SQLite profile. Repository,
 organization and container discovery, native legacy migration, automatic risk
 enrichment, advisory alias resolution, lifecycle and outbox,
 remaining database providers, API/dashboard, enterprise integrations, and

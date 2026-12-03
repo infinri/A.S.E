@@ -158,7 +158,11 @@ fn live_osv_distinguishes_fixed_version_and_keeps_snapshot_provenance() {
     let import = ["import", "npm.json", "--target", "1"];
     let scan = ["scan", "--target", "1", "--allow-provider-upload"];
 
-    fs::write(&filename, sbom("npm", "lodash", "4.17.20")).unwrap();
+    fs::write(
+        &filename,
+        serde_json::to_vec(&spdx_fixture("lodash", "4.17.20")).unwrap(),
+    )
+    .unwrap();
     let old_snapshot = json_output(run(dir, &import));
     let old_report = json_output(run(dir, &scan));
     let advisory = "GHSA-35jh-r3h4-6jhm";
@@ -170,6 +174,15 @@ fn live_osv_distinguishes_fixed_version_and_keeps_snapshot_provenance() {
             .any(|finding| finding["id"] == advisory)
     };
     assert!(matched(&old_report));
+    let same_bytes = json_output(run(
+        dir,
+        &[&import[..], &["--context", "deployed"]].concat(),
+    ));
+    assert_eq!(same_bytes["id"], old_snapshot["id"]);
+    let report = json_output(run(dir, &["findings", "--target", "1"]));
+    assert_eq!(report["current_inventory"], true);
+    assert_eq!(report["current_provenance"], false);
+    assert_eq!(report["inventory_provenance"]["context"], "unknown");
 
     fs::write(&filename, sbom("npm", "lodash", "4.17.21")).unwrap();
     let new_snapshot = json_output(run(dir, &import));
@@ -182,4 +195,90 @@ fn live_osv_distinguishes_fixed_version_and_keeps_snapshot_provenance() {
     let findings = json_output(run(dir, &["findings", "--target", "1"]));
     assert_eq!(findings["snapshot_id"], new_snapshot["id"]);
     assert_eq!(findings["current_inventory"], true);
+}
+
+fn spdx_fixture(name: &str, version: &str) -> Value {
+    json!({
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": "test-sbom",
+        "documentNamespace": "https://example.org/sbom/test",
+        "creationInfo": {
+            "created": "2026-01-01T00:00:00Z",
+            "creators": ["Tool: fixture-builder-1.0"]
+        },
+        "packages": [{
+            "name": name,
+            "SPDXID": "SPDXRef-lib",
+            "versionInfo": version,
+            "downloadLocation": "NOASSERTION",
+            "filesAnalyzed": false,
+            "externalRefs": [{
+                "referenceCategory": "PACKAGE-MANAGER",
+                "referenceType": "purl",
+                "referenceLocator": format!("pkg:npm/{name}@{version}")
+            }]
+        }],
+        "relationships": [{
+            "spdxElementId": "SPDXRef-DOCUMENT",
+            "relationshipType": "DESCRIBES",
+            "relatedSpdxElement": "SPDXRef-lib"
+        }]
+    })
+}
+
+#[test]
+fn imports_spdx_with_provenance_and_reexports_its_exact_bytes() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let fixture = spdx_fixture("example-library", "1.0.0");
+    let bytes = serde_json::to_vec_pretty(&fixture).unwrap();
+    fs::write(dir.join("inventory.json"), &bytes).unwrap();
+    json_output(run(dir, &["add", "manual:spdx"]));
+    let import = |context: &str| {
+        json_output(run(
+            dir,
+            &[
+                "import",
+                "inventory.json",
+                "--target",
+                "1",
+                "--context",
+                context,
+            ],
+        ))
+    };
+    let declared = import("declared");
+    let deployed = import("deployed");
+    assert_eq!(declared["id"], deployed["id"]);
+    assert_ne!(declared["provenance"]["id"], deployed["provenance"]["id"]);
+    assert_eq!(deployed["provenance"]["origin"], "import");
+    assert_eq!(deployed["provenance"]["context"], "deployed");
+    let inventory = json_output(run(dir, &["inventory", "--target", "1"]));
+    assert_eq!(inventory["format"], "spdx");
+    assert_eq!(
+        inventory["document_namespace"],
+        "https://example.org/sbom/test"
+    );
+    assert_eq!(
+        inventory["subject"]["purl"],
+        "pkg:npm/example-library@1.0.0"
+    );
+    assert_eq!(inventory["snapshot"], deployed);
+
+    let raw = run(dir, &["inventory", "--target", "1", "--raw"]);
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, bytes);
+
+    let mut unsupported = fixture;
+    unsupported["spdxVersion"] = json!("SPDX-3.0");
+    fs::write(dir.join("inventory.json"), unsupported.to_string()).unwrap();
+    let rejected = run(dir, &["import", "inventory.json", "--target", "1"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("unsupported SPDX version"));
+    assert_eq!(
+        json_output(run(dir, &["inventory", "--target", "1"]))["snapshot"],
+        deployed
+    );
 }

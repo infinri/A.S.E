@@ -58,3 +58,10 @@ The host is Debian 13 with one CPU allowed by affinity and unrestricted host
 memory. This is a local smoke benchmark. The PHP and Rust measurements cover
 different workloads. The comparable full deployment baseline, Ubuntu 24.04
 1 vCPU / 2 GB run, multi-backend suites and enterprise workloads remain open.
+
+## Inventory provenance checkpoint
+
+- Formatting, Clippy and 30 offline Rust tests passed on Linux. An on-disk database created with the first two migrations upgraded with snapshot IDs, original bytes, report bytes and timestamps preserved.
+- The Syft discovery smoke test passed. A Syft 1.57.2 SPDX 2.3 export of A.S.E.'s Composer lockfile round-tripped byte for byte and yielded nine versioned Composer package identities.
+- The opt-in live OSV suite passed one affected/fixed advisory pair for each of Cargo, Composer, Go, Maven, npm, NuGet, PyPI and RubyGems. A separate CLI test queried a described SPDX package, retained the scanned context after reclassification, and checked the corresponding fixed CycloneDX inventory. The connection timeout was raised from 5 to 10 seconds after two live connection timeouts. The 30-second request limit and five-minute scan limit remain in place.
+- The legacy PHPUnit suite passed 131 tests and 320 assertions with Symfony YAML 8.1.13. Composer strict validation, the locked install, runtime platform checks and PHPStan also passed. The hosted Composer audit gate checks this dependency update against current advisories. [Symfony YAML advisory](https://github.com/symfony/symfony/security/advisories/GHSA-hwfg-qwvh-2wfx)

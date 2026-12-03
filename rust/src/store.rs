@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{FromRow, Row, SqlitePool};
 
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./rust/migrations");
+
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Target {
     pub id: i64,
@@ -18,6 +20,48 @@ pub struct Target {
     pub created_at: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+pub enum InventoryContext {
+    #[default]
+    Unknown,
+    Declared,
+    Deployed,
+}
+
+impl InventoryContext {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Declared => "declared",
+            Self::Deployed => "deployed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum InventoryOrigin {
+    Import,
+    Syft,
+}
+
+impl InventoryOrigin {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Import => "import",
+            Self::Syft => "syft",
+        }
+    }
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct Provenance {
+    #[sqlx(rename = "observation_id")]
+    pub id: i64,
+    pub origin: String,
+    pub context: String,
+    pub first_recorded_at: String,
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Snapshot {
     pub id: i64,
@@ -25,6 +69,8 @@ pub struct Snapshot {
     pub digest: String,
     pub component_count: i64,
     pub created_at: String,
+    #[sqlx(flatten)]
+    pub provenance: Provenance,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -35,6 +81,9 @@ pub struct StoredScan {
     pub report: Vec<u8>,
     pub completed_at: String,
     pub current_inventory: bool,
+    pub current_provenance: bool,
+    #[sqlx(flatten)]
+    pub provenance: Provenance,
 }
 
 pub struct Store {
@@ -75,7 +124,7 @@ impl Store {
             .connect_with(options)
             .await?;
 
-        sqlx::migrate!("./rust/migrations").run(&pool).await?;
+        MIGRATOR.run(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -114,6 +163,8 @@ impl Store {
         target_id: i64,
         raw: &[u8],
         component_count: usize,
+        origin: InventoryOrigin,
+        context: InventoryContext,
     ) -> Result<Snapshot> {
         let digest = Sha256::digest(raw);
         let digest_bytes = &digest[..];
@@ -134,9 +185,8 @@ impl Store {
         .await
         .context("could not store inventory snapshot")?;
 
-        let snapshot = sqlx::query_as::<_, Snapshot>(
-            "SELECT id, target_id, lower(hex(digest)) AS digest, component_count, created_at
-             FROM inventory_snapshots WHERE target_id = ? AND digest = ?",
+        let snapshot_id = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM inventory_snapshots WHERE target_id = ? AND digest = ?",
         )
         .bind(target_id)
         .bind(digest_bytes)
@@ -145,11 +195,38 @@ impl Store {
         .with_context(|| format!("target {target_id} does not exist"))?;
 
         sqlx::query(
-            "INSERT INTO inventory_heads (target_id, digest) VALUES (?, ?)
-             ON CONFLICT(target_id) DO UPDATE SET digest = excluded.digest",
+            "INSERT INTO inventory_observations (snapshot_id, origin, context) VALUES (?, ?, ?)
+             ON CONFLICT (snapshot_id, origin, context) DO NOTHING",
+        )
+        .bind(snapshot_id)
+        .bind(origin.as_str())
+        .bind(context.as_str())
+        .execute(&mut *transaction)
+        .await
+        .context("could not record inventory provenance")?;
+
+        let snapshot = sqlx::query_as::<_, Snapshot>(
+            "SELECT snapshot.id, snapshot.target_id, lower(hex(snapshot.digest)) AS digest,
+                    snapshot.component_count, snapshot.created_at, observation.id AS observation_id,
+                    observation.origin, observation.context, observation.first_recorded_at
+             FROM inventory_snapshots AS snapshot
+             JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
+             WHERE snapshot.id = ? AND observation.origin = ? AND observation.context = ?",
+        )
+        .bind(snapshot_id)
+        .bind(origin.as_str())
+        .bind(context.as_str())
+        .fetch_one(&mut *transaction)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO inventory_heads (target_id, digest, observation_id) VALUES (?, ?, ?)
+             ON CONFLICT(target_id) DO UPDATE
+             SET digest = excluded.digest, observation_id = excluded.observation_id",
         )
         .bind(target_id)
         .bind(digest_bytes)
+        .bind(snapshot.provenance.id)
         .execute(&mut *transaction)
         .await
         .context("could not mark inventory snapshot as current")?;
@@ -158,28 +235,17 @@ impl Store {
         Ok(snapshot)
     }
 
-    pub async fn latest_inventory(&self, target_id: i64) -> Result<Option<Vec<u8>>> {
-        sqlx::query_scalar::<_, Option<Vec<u8>>>(
-            "SELECT snapshots.raw FROM targets
-             LEFT JOIN inventory_heads AS heads ON heads.target_id = targets.id
-             LEFT JOIN inventory_snapshots AS snapshots
-                 ON snapshots.target_id = heads.target_id AND snapshots.digest = heads.digest
-             WHERE targets.id = ?",
-        )
-        .bind(target_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .with_context(|| format!("target {target_id} does not exist"))
-    }
-
     pub async fn current_snapshot(&self, target_id: i64) -> Result<Option<Snapshot>> {
         let row = sqlx::query(
             "SELECT snapshots.id, snapshots.target_id, lower(hex(snapshots.digest)) AS digest,
-                    snapshots.component_count, snapshots.created_at
+                    snapshots.component_count, snapshots.created_at, observation.id AS observation_id,
+                    observation.origin, observation.context, observation.first_recorded_at
              FROM targets
              LEFT JOIN inventory_heads AS heads ON heads.target_id = targets.id
              LEFT JOIN inventory_snapshots AS snapshots
                  ON snapshots.target_id = heads.target_id AND snapshots.digest = heads.digest
+             LEFT JOIN inventory_observations AS observation
+                 ON observation.id = heads.observation_id AND observation.snapshot_id = snapshots.id
              WHERE targets.id = ?",
         )
         .bind(target_id)
@@ -203,7 +269,7 @@ impl Store {
 
     pub async fn record_scan(
         &self,
-        snapshot_id: i64,
+        snapshot: &Snapshot,
         provider: &str,
         report: &[u8],
     ) -> Result<i64> {
@@ -213,16 +279,23 @@ impl Store {
         );
 
         sqlx::query_scalar::<_, i64>(
-            "INSERT INTO provider_scans (snapshot_id, provider, report)
-             SELECT id, ?, ? FROM inventory_snapshots WHERE id = ?
+            "INSERT INTO provider_scans (snapshot_id, provider, report, observation_id)
+             SELECT snapshot_id, ?, ?, id FROM inventory_observations
+             WHERE id = ? AND snapshot_id = ?
              RETURNING id",
         )
         .bind(provider)
         .bind(report)
-        .bind(snapshot_id)
+        .bind(snapshot.provenance.id)
+        .bind(snapshot.id)
         .fetch_optional(&self.pool)
         .await?
-        .with_context(|| format!("inventory snapshot {snapshot_id} does not exist"))
+        .with_context(|| {
+            format!(
+                "inventory provenance does not belong to snapshot {}",
+                snapshot.id
+            )
+        })
     }
 
     pub async fn latest_scan(&self, target_id: i64) -> Result<Option<StoredScan>> {
@@ -233,7 +306,13 @@ impl Store {
                         JOIN inventory_snapshots AS current
                           ON current.target_id = heads.target_id AND current.digest = heads.digest
                         WHERE heads.target_id = targets.id AND current.id = scans.snapshot_id
-                    ) AS current_inventory
+                    ) AS current_inventory,
+                    EXISTS (
+                        SELECT 1 FROM inventory_heads AS heads
+                        WHERE heads.target_id = targets.id AND heads.observation_id = scans.observation_id
+                    ) AS current_provenance,
+                    observation.id AS observation_id, observation.origin, observation.context,
+                    observation.first_recorded_at
              FROM targets
              LEFT JOIN provider_scans AS scans ON scans.id = (
                  SELECT candidate.id FROM inventory_snapshots AS snapshots
@@ -241,6 +320,8 @@ impl Store {
                  WHERE snapshots.target_id = targets.id
                  ORDER BY candidate.id DESC LIMIT 1
              )
+             LEFT JOIN inventory_observations AS observation
+                 ON observation.id = scans.observation_id AND observation.snapshot_id = scans.snapshot_id
              WHERE targets.id = ?",
         )
         .bind(target_id)
@@ -325,24 +406,60 @@ mod tests {
         let target = store.add_target("Application", "/srv/app", None).await?;
         let other = store.add_target("Library", "/srv/library", None).await?;
 
-        let original = store.import_inventory(target.id, b"original", 2).await?;
-        let replacement = store.import_inventory(target.id, b"updated", 3).await?;
+        let original = store
+            .import_inventory(
+                target.id,
+                b"original",
+                2,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
+            .await?;
+        let replacement = store
+            .import_inventory(
+                target.id,
+                b"updated",
+                3,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
+            .await?;
         assert_ne!(original.id, replacement.id);
         assert_eq!(
-            store.latest_inventory(target.id).await?,
-            Some(b"updated".to_vec())
+            store
+                .inventory_for_snapshot(store.current_snapshot(target.id).await?.unwrap().id)
+                .await?,
+            b"updated"
         );
 
-        let restored = store.import_inventory(target.id, b"original", 2).await?;
-        let separate = store.import_inventory(other.id, b"original", 2).await?;
+        let restored = store
+            .import_inventory(
+                target.id,
+                b"original",
+                2,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
+            .await?;
+        let separate = store
+            .import_inventory(
+                other.id,
+                b"original",
+                2,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
+            .await?;
         assert_eq!(restored.id, original.id);
         assert_eq!(restored.created_at, original.created_at);
         assert_eq!(restored.component_count, 2);
         assert_eq!(restored.digest, separate.digest);
         assert_ne!(restored.id, separate.id);
         assert_eq!(
-            store.latest_inventory(target.id).await?,
-            Some(b"original".to_vec())
+            store
+                .inventory_for_snapshot(store.current_snapshot(target.id).await?.unwrap().id)
+                .await?,
+            b"original"
         );
         Ok(())
     }
@@ -356,17 +473,33 @@ mod tests {
         let target = writer.add_target("Application", "/srv/app", None).await?;
 
         let (first, second) = tokio::join!(
-            writer.import_inventory(target.id, b"inventory", 1),
-            other_writer.import_inventory(target.id, b"inventory", 1),
+            writer.import_inventory(
+                target.id,
+                b"inventory",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown
+            ),
+            other_writer.import_inventory(
+                target.id,
+                b"inventory",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown
+            ),
         );
-        assert_eq!(first?.id, second?.id);
+        let (first, second) = (first?, second?);
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.provenance.id, second.provenance.id);
         writer.pool.close().await;
         other_writer.pool.close().await;
 
         let reopened = Store::open(&path).await?;
         assert_eq!(
-            reopened.latest_inventory(target.id).await?,
-            Some(b"inventory".to_vec())
+            reopened
+                .inventory_for_snapshot(reopened.current_snapshot(target.id).await?.unwrap().id)
+                .await?,
+            b"inventory"
         );
         reopened.pool.close().await;
 
@@ -385,18 +518,24 @@ mod tests {
         let target = store.add_target("Application", "/srv/app", None).await?;
         let missing_id = target.id + 1;
 
-        assert_eq!(store.latest_inventory(target.id).await?, None);
-        let read_error = store.latest_inventory(missing_id).await.unwrap_err();
+        assert!(store.current_snapshot(target.id).await?.is_none());
+        let read_error = store.current_snapshot(missing_id).await.unwrap_err();
         assert_eq!(
             read_error.to_string(),
             format!("target {missing_id} does not exist")
         );
         let import_error = store
-            .import_inventory(missing_id, b"scan", 0)
+            .import_inventory(
+                missing_id,
+                b"scan",
+                0,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
             .await
             .unwrap_err();
         assert_eq!(import_error.to_string(), read_error.to_string());
-        assert_eq!(store.latest_inventory(target.id).await?, None);
+        assert!(store.current_snapshot(target.id).await?.is_none());
         Ok(())
     }
 
@@ -408,17 +547,33 @@ mod tests {
         assert!(store.current_snapshot(target.id).await?.is_none());
         assert!(store.latest_scan(target.id).await?.is_none());
 
-        let first = store.import_inventory(target.id, b"original", 2).await?;
+        let first = store
+            .import_inventory(
+                target.id,
+                b"original",
+                2,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
+            .await?;
         let pending_scan = store.current_snapshot(target.id).await?.unwrap();
         assert_eq!(pending_scan.id, first.id);
-        let current = store.import_inventory(target.id, b"replacement", 3).await?;
+        let current = store
+            .import_inventory(
+                target.id,
+                b"replacement",
+                3,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
+            .await?;
         assert_eq!(
             store.inventory_for_snapshot(pending_scan.id).await?,
             b"original"
         );
 
         let completed = store
-            .record_scan(pending_scan.id, "first-provider", b"report")
+            .record_scan(&pending_scan, "first-provider", b"report")
             .await?;
         let latest = store.latest_scan(target.id).await?.unwrap();
         assert_eq!(latest.id, completed);
@@ -430,7 +585,7 @@ mod tests {
         assert!(store.latest_scan(other.id).await?.is_none());
 
         let follow_up = store
-            .record_scan(current.id, "second-provider", b"fresh")
+            .record_scan(&current, "second-provider", b"fresh")
             .await?;
         let latest = store.latest_scan(target.id).await?.unwrap();
         assert_eq!(latest.id, follow_up);
@@ -444,15 +599,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn same_bytes_support_distinct_provenance_and_keep_old_scan_context() -> Result<()> {
+        let store = memory_store().await?;
+        let target = store.add_target("App", "/srv/app", None).await?;
+        let declared = store
+            .import_inventory(
+                target.id,
+                b"unchanged",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        let deployed = store
+            .import_inventory(
+                target.id,
+                b"unchanged",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Deployed,
+            )
+            .await?;
+        assert_eq!(declared.id, deployed.id);
+        assert_ne!(declared.provenance.id, deployed.provenance.id);
+
+        store.record_scan(&declared, "test", b"report").await?;
+        let result = store.latest_scan(target.id).await?.unwrap();
+        assert_eq!(result.provenance.context, "declared");
+        assert!(result.current_inventory);
+        assert!(!result.current_provenance);
+
+        let restored = store
+            .import_inventory(
+                target.id,
+                b"unchanged",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        assert_eq!(declared.provenance.id, restored.provenance.id);
+        assert!(
+            store
+                .latest_scan(target.id)
+                .await?
+                .unwrap()
+                .current_provenance
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migrates_existing_snapshot_heads_and_scans_to_unknown_context() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("legacy.db");
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await?;
+        let migrations = tempfile::tempdir()?;
+        std::fs::write(
+            migrations.path().join("0001_inventory.sql"),
+            include_str!("../migrations/0001_inventory.sql"),
+        )?;
+        std::fs::write(
+            migrations.path().join("0002_provider_scans.sql"),
+            include_str!("../migrations/0002_provider_scans.sql"),
+        )?;
+        sqlx::migrate::Migrator::new(migrations.path())
+            .await?
+            .run(&pool)
+            .await?;
+        let raw = b"existing inventory";
+        let digest = Sha256::digest(raw);
+        sqlx::query("INSERT INTO targets (id, name, source) VALUES (7, 'Existing', 'legacy')")
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO inventory_snapshots (id, target_id, digest, raw, component_count, created_at)
+             VALUES (42, 7, ?, ?, 1, '2026-01-01T00:00:00Z')"
+        ).bind(&digest[..]).bind(raw.as_slice()).execute(&pool).await?;
+        sqlx::query("INSERT INTO inventory_heads (target_id, digest) VALUES (7, ?)")
+            .bind(&digest[..])
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO provider_scans (id, snapshot_id, provider, report) VALUES (10, 42, 'OSV', ?)"
+        ).bind(b"historical report".as_slice()).execute(&pool).await?;
+        pool.close().await;
+
+        let upgraded = Store::open(&path).await?;
+        let snapshot = upgraded.current_snapshot(7).await?.unwrap();
+        assert_eq!(snapshot.id, 42);
+        assert_eq!(snapshot.created_at, "2026-01-01T00:00:00Z");
+        assert_eq!(snapshot.provenance.origin, "legacy");
+        assert_eq!(snapshot.provenance.context, "unknown");
+        assert_eq!(upgraded.inventory_for_snapshot(42).await?, raw);
+        let result = upgraded.latest_scan(7).await?.unwrap();
+        assert_eq!(result.id, 10);
+        assert_eq!(result.report, b"historical report");
+        assert_eq!(result.provenance.id, snapshot.provenance.id);
+        assert!(result.current_provenance);
+        let new = upgraded
+            .import_inventory(
+                7,
+                raw,
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        assert_eq!(new.id, 42);
+        assert_ne!(new.provenance.id, snapshot.provenance.id);
+        assert!(
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&upgraded.pool)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn report_cannot_attach_to_missing_snapshot() -> Result<()> {
         let store = memory_store().await?;
         let target = store.add_target("Application", "/srv/app", None).await?;
 
+        let mut other = store
+            .import_inventory(
+                target.id,
+                b"inventory",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Unknown,
+            )
+            .await?;
+        other.id += 1;
         let error = store
-            .record_scan(1, "provider", b"report")
+            .record_scan(&other, "provider", b"report")
             .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "inventory snapshot 1 does not exist");
+        assert!(
+            error
+                .to_string()
+                .contains("inventory provenance does not belong")
+        );
         assert!(store.latest_scan(target.id).await?.is_none());
         assert!(store.latest_scan(target.id + 1).await.is_err());
         Ok(())

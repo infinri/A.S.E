@@ -125,7 +125,7 @@ pub async fn scan(purls: &[String]) -> Result<ScanReport> {
         let client = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()
             .context("could not initialize the OSV HTTPS client")?;
@@ -397,6 +397,26 @@ mod tests {
                 "pkg:cargo/regex@1.5.4",
                 "pkg:cargo/regex@1.5.6",
                 "RUSTSEC-2022-0013",
+            ),
+            (
+                "pkg:composer/symfony/http-foundation@6.4.28",
+                "pkg:composer/symfony/http-foundation@6.4.29",
+                "GHSA-3rg7-wf37-54rm",
+            ),
+            (
+                "pkg:golang/golang.org/x/net@v0.16.0",
+                "pkg:golang/golang.org/x/net@v0.17.0",
+                "GO-2023-2102",
+            ),
+            (
+                "pkg:nuget/Newtonsoft.Json@12.0.3",
+                "pkg:nuget/Newtonsoft.Json@13.0.1",
+                "GHSA-5crp-9r3c-p9vr",
+            ),
+            (
+                "pkg:gem/rack@2.2.8",
+                "pkg:gem/rack@2.2.8.1",
+                "GHSA-22f2-v57c-j9cx",
             ),
         ];
         let purls = cases
