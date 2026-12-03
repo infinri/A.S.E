@@ -1,0 +1,113 @@
+# A.S.E. Rust rebuild implementation ledger
+
+## M0 baseline
+
+The baseline is `210efb58d05f1451cbf885b453831ca999ac54b3` on `master`.
+The checkout contains 66 tracked paths and 1,892 lines across the PHP source and
+entry points. Historical tag `v1.0.0` contains 74 tracked paths. The old
+documents reference `mvp-final`, which the remote did not advertise. The
+published `v1.0.0` tag (`c6d241e`) is an available standalone baseline.
+`c28ef7c` is the last commit with the old standalone entry point still present.
+Do not edit tags.
+
+The standalone release polled advisories and matched against a Composer
+lockfile. The current PHP application sends Composer and declared infrastructure
+CycloneDX inventories to Dependency-Track, which owns matching and portfolio
+state. A.S.E. scores resulting findings and sends urgent alerts to the owning
+team. The existing [parity report](../parity-report.md) observed eleven findings
+from Dependency-Track against an 828-package Magento lockfile, with six P1
+findings under that experiment's policy and no divergence within the older
+scanner's shared detection window. These are historical observations from
+different scan scopes. [Legacy CI on the baseline](https://github.com/infinri/A.S.E/actions/runs/27564732310)
+passed dependency audit, static analysis and PHPUnit. A fresh deployment
+benchmark needs PHP 8.4, Composer and Dependency-Track with its database and
+advisory snapshots. Record wall time, process tree peak RSS, idle RSS, disk,
+services and network bytes on equivalent inputs and a 1 vCPU / 2 GB Ubuntu
+24.04 host. The historical report supplies functional evidence and no resource
+measurements.
+
+### Behavior to preserve and defects to address
+
+| Existing behavior | Rust acceptance objective |
+| --- | --- |
+| Declared infrastructure and lockfile-derived inventories carry project/owner information | Preserve both inputs, the team association, provenance and the installed/declared distinction |
+| KEV and EPSS/CVSS inform P0/P1 team routing | Retain documented policy defaults and test boundaries against the actual PHP scorer. Use real CVSS calculations and provide decision reasons |
+| Development dependencies excluded from legacy production SBOMs | Preserve scope when the provider supplies it. Make production policy apply a scope filter |
+| Timestamp cursor advances only after a clean run | Durable per-destination state and deduplication. Retries after a partial outage preserve successes, with external providers' delivery guarantees documented |
+| Once an attribution is behind the cursor it is skipped | Reevaluation on intelligence and policy changes, even for an unchanged snapshot |
+| Corrupt cursor falls back to zero, and cursor uses a shared temporary filename | Corruption is explicit. Transactional persistence and bounded claim leases protect overlapping runs |
+| OSV mirror configuration required for meaningful Composer/npm coverage | Show explicit coverage and freshness per provider and ecosystem |
+| CVSS vector fallback estimates score from a subset of metrics | Use a standards-compliant parser or record the score as unknown |
+| The legacy mapper drops aliases and infers an installed impact; the original standalone engine marked proposed alerts as sent even after partial delivery | Distinguish declared and observed versions, evaluate authoritative advisory aliases, and persist observed delivery state |
+| Legacy adoption can suppress historical notifications; legacy CI reuses ambiguous alert/error codes | Keep quiet adoption explicit and reserve distinct automation statuses for incomplete coverage and errors |
+| Declared CPE and Package URL identities follow different provider paths | Keep separately sourced identifiers and ambiguity evidence. Restrict automatic identity mapping to verified matches |
+
+## Candidate architecture
+
+A single Rust crate initially, with internal modules sharing domain types across
+CLI and future HTTP interfaces. Extract crates once a demonstrated boundary
+requires independent builds or distribution. No dependency on any other
+Infinri product. Preserve legacy code until replacements and adoption are
+validated. Use internal V2/V3 milestone identifiers. Decide public semver after
+reviewing already published Composer versions and old changelog claims.
+
+| Layer | Candidate and evidence to collect |
+| --- | --- |
+| CLI and contracts | clap, serde, JSON and TOML. Limit features to the implemented surface. Measure release size and transitive graph at the start of M1 |
+| Persistence | Evaluate SQLx for SQLite, PostgreSQL and MySQL protocol. SQLite is the first standalone profile. MariaDB receives its own migration/concurrency/recovery suite. Use explicit transaction and migration semantics, with shared business operations above the drivers. Evaluate SeaORM only if it simplifies evidenced SQL duplication |
+| Discovery and inventory | Candidate Syft executable with CycloneDX or SPDX as input boundary. Evaluate packageurl and cyclonedx-bom for typed parsing and round-trip evidence. Evaluate SPDX library schema coverage against actual provider exports before adoption. Start with exact versions and preserve identifiers and evidence |
+| Matching | Candidate OSV/OSV-Scanner for package matches and optional Grype/Trivy for broader OS and image applicability. Evaluate Dependency-Track interoperability as an optional adapter. Provider comparison is in [competitors.md](competitors.md) |
+| Intelligence | CISA KEV and FIRST EPSS for prioritization, preserve contributors and timestamps. Evaluate an appropriate CVSS crate against official vectors. Evaluate RustSec for ecosystem-specific coverage |
+| Transport and API | Evaluate reqwest/rustls and Tokio for bounded concurrent I/O, tracing for structured events, and axum for shared CLI/API application services. Establish trust-store and timeout behavior before expanding providers |
+| Secrets and supply chain | Evaluate secrecy/zeroize for credentials crossing application memory, pin dependencies and CI actions and produce SBOM/provenance. Validate exact library versions and transitive licenses in the shipping profiles. Do not assume dependency support proves application coverage |
+
+## Trust boundaries
+
+Repository, archives, manifests, SBOMs and provider data are untrusted inputs.
+Discovery reads declared or observed metadata passively. Provider subprocesses
+need approved executable identity, explicit arguments, reduced environment,
+bounded output and resources, and platform-verified restrictions. Credentials
+belong only to the intended provider. Constrain HTTP destination, redirect and
+DNS behavior and require explicit opt-in before disclosing private package names.
+Scope all inventory, findings, views and operations by organization. Test
+tenant isolation through each authorized entry point. Keep credentials and
+advisory details out of logs where possible. Require approved and auditable
+change scope for remediation, and independent deployed-inventory verification
+before closing a deployed finding. Security validation uses inert fixtures,
+malformed input, property checks and application-level defensive assertions.
+
+## Acceptance and work order
+
+| Milestone | Required evidence |
+| --- | --- |
+| M0 | Review current tree, historical release, prior plans, dependency reuse, competitor documents, and baseline. Measure legacy installation and resource performance on the declared reference host |
+| V2-M1 | Compiled standalone CLI with typed configuration and versioned SQLite persistence. Verify registration across invocations, concurrency and errors. Record cross-platform and dependency evidence |
+| V2-M2 | Reuse a passive inventory engine, preserve declared/deployed context and relationships, import/export standards and validate at least one intentionally covered and patched fixture per advertised ecosystem |
+| V2-M3 | Compare advisory matching on pinned snapshots, preserve aliases/evidence, test reopening and confirm reprioritization without inventory changes |
+| V2-M4 | Verify durable scheduling, destination-scoped retries, ownership and database behavior across SQLite, MariaDB, MySQL and PostgreSQL |
+| V2-M5/M6 | Verify fresh install, upgrade, migration, CLI/API/dashboard workflows, security regression tests and full V2 qualification before V3 acceptance |
+| V3-M1/M2 | Deliver risk, supply-chain and reachability evidence with explicit unknown status. Compare policy and detection results to documented competitor strengths |
+| V3-M3/M4 | Verify opt-in remediation and approved PR creation against test repositories. Verify authorization, organization isolation, audit, SSO, exceptions and deployed resolution semantics |
+| V3-M5/M6 | Verify CI, repository and restricted network operation. Run equivalent inputs through comparable tool installations with captured versions and parameters |
+| V3-M7 | Verify recovery, security, performance, license, provenance and supported platforms. Prepare signed artifacts for separate publication authorization |
+
+Repository-specific decisions, open acceptance gaps and test evidence live in
+this directory. Infrastructure benchmarks and paid integration tests require
+runners, credentials and comparable instances. No parity or production
+acceptance follows from source documentation alone.
+
+## Initial Rust slice
+
+The standalone development binary registers inventory targets, imports local
+CycloneDX JSON, preserves exact snapshots in SQLite, discovers packages in an
+operator-trusted local directory through a SHA-256-verified Syft executable,
+and runs an explicit,
+read-only OSV query for eligible package URLs. It uses CycloneDX and Package
+URL libraries for inventory parsing, SQLx for database access, and RustSec's
+CVSS crate for vector scoring. The independent `prioritize` command applies
+the legacy P0/P1 thresholds to supplied signals and discloses missing evidence.
+It does not supply or fetch those signals automatically.
+
+This slice starts V2 validation. It does not satisfy M0's full comparative
+baseline, complete V2 acceptance, or unlock V3. See [the quick start](quick-start.md) for commands and known coverage limits
+and [the evidence report](validation.md) for test and benchmark results.

@@ -14,6 +14,11 @@ the Slack channel of the team that owns it, ranked by real-world exploitability.
 > their place: KEV/EPSS/CVSS scoring and the Slack alert format. Rationale and parity
 > evidence: [docs/planning/](docs/planning/), [docs/parity-report.md](docs/parity-report.md).
 
+## Rust rebuild preview
+
+The standalone Rust development preview is documented in [the quick start](docs/rebuild/quick-start.md).
+See the [implementation ledger](docs/rebuild/implementation.md) for milestone and acceptance status.
+
 ## How it fits together
 
 ```
