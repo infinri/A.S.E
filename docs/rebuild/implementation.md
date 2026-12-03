@@ -111,3 +111,19 @@ It does not supply or fetch those signals automatically.
 This slice starts V2 validation. It does not satisfy M0's full comparative
 baseline, complete V2 acceptance, or unlock V3. See [the quick start](quick-start.md) for commands and known coverage limits
 and [the evidence report](validation.md) for test and benchmark results.
+
+## V2-M2 inventory checkpoint
+
+SPDX 2.3 JSON and CycloneDX share the normalized inventory and scanning flow.
+SQLite records source and operator-asserted context separately from immutable
+bytes. The migration assigns legacy inventory and reports unknown context and
+preserves their IDs, raw bytes and reports. New scans capture the selected
+provenance before querying a provider. The findings view exposes content and
+provenance equality independently.
+
+The eight eligible OSV ecosystems have advisory-specific affected/fixed
+coverage in a repeatable live test. Remaining M2 scope includes additional
+discovery targets such as OCI artifacts and repository organizations, format
+coverage beyond the implemented JSON import and exact export, and wider
+ecosystem qualification. Advisory lifecycle, scheduled reevaluation and
+notification delivery remain separate V2 work.

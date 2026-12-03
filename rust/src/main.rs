@@ -6,6 +6,7 @@ mod input;
 mod inventory;
 mod osv;
 mod priority;
+mod spdx;
 mod store;
 
 use std::collections::BTreeSet;
@@ -18,8 +19,8 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use crate::config::Config;
-use crate::inventory::{Inventory, parse_cyclonedx};
-use crate::store::Store;
+use crate::inventory::{Inventory, parse_inventory};
+use crate::store::{InventoryContext, InventoryOrigin, Snapshot, Store};
 
 const MAX_SBOM_BYTES: usize = 16 * 1024 * 1024;
 
@@ -55,11 +56,14 @@ enum Command {
     },
     /// List registered targets as JSON.
     Targets,
-    /// Validate and store a CycloneDX JSON inventory for a target.
+    /// Validate and store a CycloneDX or SPDX 2.3 JSON inventory for a target.
     Import {
         file: PathBuf,
         #[arg(long)]
         target: i64,
+        /// The operator's assertion about what this SBOM describes.
+        #[arg(long, value_enum, default_value = "unknown")]
+        context: InventoryContext,
     },
     /// Discover packages in a trusted local directory with an operator-verified Syft binary.
     Discover {
@@ -129,7 +133,10 @@ struct SkippedComponent {
 fn osv_inputs(inventory: Inventory) -> (BTreeSet<String>, Coverage) {
     let mut inputs = BTreeSet::new();
     let mut skipped = Vec::new();
-    for component in inventory.components {
+    let package_subject = inventory.subject.into_iter().filter(|subject| {
+        subject.version.is_some() || subject.reported_purl.is_some() || subject.cpe.is_some()
+    });
+    for component in inventory.components.into_iter().chain(package_subject) {
         let package = component
             .purl
             .as_deref()
@@ -158,17 +165,22 @@ fn osv_inputs(inventory: Inventory) -> (BTreeSet<String>, Coverage) {
     (inputs, coverage)
 }
 
-async fn current_inventory(store: &Store, target: i64) -> Result<Vec<u8>> {
-    store
-        .latest_inventory(target)
-        .await?
-        .with_context(|| format!("target {target} has no inventory; import a CycloneDX JSON file"))
+async fn require_snapshot(store: &Store, target: i64) -> Result<Snapshot> {
+    store.current_snapshot(target).await?.with_context(|| {
+        format!("target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file")
+    })
 }
 
-async fn save_inventory(store: &Store, target: i64, raw: &[u8]) -> Result<()> {
-    let inventory = parse_cyclonedx(raw)?;
+async fn save_inventory(
+    store: &Store,
+    target: i64,
+    raw: &[u8],
+    origin: InventoryOrigin,
+    context: InventoryContext,
+) -> Result<()> {
+    let inventory = parse_inventory(raw)?;
     let snapshot = store
-        .import_inventory(target, raw, inventory.components.len())
+        .import_inventory(target, raw, inventory.components.len(), origin, context)
         .await?;
     print_json(&snapshot)
 }
@@ -238,9 +250,13 @@ async fn run(cli: Cli) -> Result<()> {
             print_json(&store.add_target(name, &source, owner.as_deref()).await?)
         }
         Command::Targets => print_json(&store.list_targets().await?),
-        Command::Import { file, target } => {
+        Command::Import {
+            file,
+            target,
+            context,
+        } => {
             let raw = input::read_limited(&file, MAX_SBOM_BYTES)?;
-            save_inventory(&store, target, &raw).await
+            save_inventory(&store, target, &raw, InventoryOrigin::Import, context).await
         }
         Command::Discover {
             directory,
@@ -251,15 +267,32 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             store.current_snapshot(target).await?;
             let raw = discovery::discover_directory(&directory, &syft, &syft_sha256).await?;
-            save_inventory(&store, target, &raw).await
+            save_inventory(
+                &store,
+                target,
+                &raw,
+                InventoryOrigin::Syft,
+                InventoryContext::Unknown,
+            )
+            .await
         }
         Command::Inventory { target, raw } => {
-            let input = current_inventory(&store, target).await?;
+            let snapshot = require_snapshot(&store, target).await?;
+            let input = store.inventory_for_snapshot(snapshot.id).await?;
             if raw {
                 io::stdout().lock().write_all(&input)?;
                 Ok(())
             } else {
-                print_json(&parse_cyclonedx(&input)?)
+                #[derive(Serialize)]
+                struct InventoryView {
+                    #[serde(flatten)]
+                    inventory: Inventory,
+                    snapshot: Snapshot,
+                }
+                print_json(&InventoryView {
+                    inventory: parse_inventory(&input)?,
+                    snapshot,
+                })
             }
         }
         Command::Findings { target } => {
@@ -276,20 +309,22 @@ async fn run(cli: Cli) -> Result<()> {
                 "scan_id": scan.id,
                 "snapshot_id": scan.snapshot_id,
                 "current_inventory": scan.current_inventory,
+                "current_provenance": scan.current_provenance,
+                "inventory_provenance": scan.provenance,
                 "provider": scan.provider,
                 "completed_at": scan.completed_at,
                 "report": report,
             }))
         }
         Command::Scan { target, .. } => {
-            let snapshot = store.current_snapshot(target).await?.with_context(|| {
-                format!("target {target} has no inventory; import a CycloneDX JSON file")
-            })?;
-            let inventory = parse_cyclonedx(&store.inventory_for_snapshot(snapshot.id).await?)?;
+            let snapshot = require_snapshot(&store, target).await?;
+            let inventory = parse_inventory(&store.inventory_for_snapshot(snapshot.id).await?)?;
             let (inputs, coverage) = osv_inputs(inventory);
             if inputs.is_empty() {
                 return print_json(&serde_json::json!({
                     "target": target,
+                    "snapshot_id": snapshot.id,
+                    "inventory_provenance": snapshot.provenance,
                     "status": "no_eligible_components",
                     "coverage": coverage,
                 }));
@@ -300,12 +335,13 @@ async fn run(cli: Cli) -> Result<()> {
             let report = serde_json::json!({
                 "target": target,
                 "snapshot_id": snapshot.id,
+                "inventory_provenance": &snapshot.provenance,
                 "status": if coverage.skipped.is_empty() { "queried" } else { "partial" },
                 "coverage": coverage,
                 "provider_report": report,
             });
             let scan_id = store
-                .record_scan(snapshot.id, provider, &serde_json::to_vec(&report)?)
+                .record_scan(&snapshot, provider, &serde_json::to_vec(&report)?)
                 .await?;
             print_json(&serde_json::json!({
                 "scan_id": scan_id,

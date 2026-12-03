@@ -11,6 +11,8 @@ use serde_json::Value;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Inventory {
+    pub format: String,
+    pub document_namespace: Option<String>,
     pub spec_version: String,
     pub document_version: u32,
     pub serial_number: Option<String>,
@@ -48,6 +50,25 @@ pub struct Dependency {
     pub source_ref: String,
     pub depends_on: Vec<String>,
     pub provides: Vec<String>,
+}
+
+pub fn parse_inventory(raw: &[u8]) -> Result<Inventory> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FormatHeader {
+        bom_format: Option<String>,
+        spdx_version: Option<String>,
+    }
+
+    let header: FormatHeader = serde_json::from_slice(raw).context("invalid SBOM JSON")?;
+    match (header.bom_format.as_deref(), header.spdx_version.as_deref()) {
+        (Some("CycloneDX"), None) => parse_cyclonedx(raw),
+        (None, Some("SPDX-2.3")) => crate::spdx::parse_spdx(raw),
+        (None, Some(_)) => anyhow::bail!("unsupported SPDX version; use SPDX-2.3 JSON"),
+        _ => anyhow::bail!(
+            "SBOM must identify one supported format: CycloneDX JSON or SPDX-2.3 JSON"
+        ),
+    }
 }
 
 pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
@@ -96,6 +117,8 @@ pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
     });
 
     Ok(Inventory {
+        format: "cyclonedx".into(),
+        document_namespace: None,
         spec_version: bom.spec_version.to_string(),
         document_version: bom.version,
         serial_number: bom.serial_number.map(|value| value.to_string()),
@@ -153,7 +176,7 @@ fn collect_component(
     Ok(())
 }
 
-fn usable_purl(
+pub(crate) fn usable_purl(
     reported: Option<&str>,
     declared_version: Option<&str>,
     version_range: bool,
@@ -164,7 +187,9 @@ fn usable_purl(
         .map_err(|_| "the reported package URL is invalid")?;
     let version = purl
         .version()
-        .filter(|version| !version.trim().is_empty())
+        .filter(|version| {
+            !version.trim().is_empty() && !matches!(*version, "NONE" | "NOASSERTION" | "UNKNOWN")
+        })
         .ok_or("the reported package URL has no version")?;
     if version_range {
         return Err("the component declares a version range");
