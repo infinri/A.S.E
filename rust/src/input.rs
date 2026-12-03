@@ -1,0 +1,28 @@
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+
+pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let metadata = path
+        .metadata()
+        .with_context(|| format!("could not inspect {}", path.display()))?;
+    ensure!(
+        metadata.is_file(),
+        "expected a regular file: {}",
+        path.display()
+    );
+    ensure!(
+        metadata.len() <= limit as u64,
+        "input exceeds {limit} bytes"
+    );
+
+    let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let mut input = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut input)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(input.len() <= limit, "input exceeds {limit} bytes");
+    Ok(input)
+}

@@ -36,3 +36,10 @@
 .DS_Store
 Thumbs.db
 .env.local.dtrack
+
+# Rust build and standalone state
+/target/
+/ase.db
+/ase.db-shm
+/ase.db-wal
+/ase.db.migrate.lock

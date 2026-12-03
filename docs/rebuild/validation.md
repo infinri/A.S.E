@@ -1,0 +1,60 @@
+# Validation evidence for the first Rust checkpoint
+
+## Legacy baseline
+
+PHP 8.4.27 on Debian 13 installed the existing Composer lockfile (36 packages).
+PHPUnit 13.1.0 passed 131 tests and 320 assertions. PHPStan 2.1.46 passed at a
+512 MiB memory ceiling. The live Composer advisory audit was skipped after
+automatic approval review rejected the external Packagist query. The historical
+[baseline GitHub Actions run](https://github.com/infinri/A.S.E/actions/runs/27564732310)
+passed its audit gate at the time.
+
+The PHP Composer SBOM builder processed the checked-in 96,368-byte lockfile
+with nine runtime packages. With one pinned CPU, three runs of 1,000 calls
+after 30 warm-ups each measured median 0.251–0.255 ms, p95 0.338–0.395 ms
+and peak process RSS 17,424–17,676 KiB. This in-process test included file
+reading, parsing and BOM assembly. The measurements excluded process startup,
+JSON serialization, I/O to Dependency-Track and its server/database resources.
+
+## Rust checks
+
+- Rust 1.100.1, Debian 13 x86-64. Release build, formatting and Clippy with warnings denied passed.
+- 23 offline tests passed, including CLI import/export, rejects and eight concurrent processes initializing the same fresh SQLite database. Cold-open stress reproduced a schema race before the lock was added.
+- The live Syft 1.57.2 npm-lockfile test passed. A local CLI discovery of the checked-in Composer manifest/lockfile detected all nine runtime packages and one lockfile evidence component. Syft omits the 27 Composer development packages from this fixture. [Syft Composer cataloger](https://github.com/anchore/syft/blob/v1.57.2/syft/pkg/cataloger/php/parse_composer_lock.go)
+- Two opt-in live OSV tests passed when rerun serially after one connection timeout in a combined run. Advisory-specific affected/fixed contrasts covered npm lodash 4.17.20 / 4.17.21, PyPI Flask 0.12.2 / 3.1.0, Maven Log4j 2.14.1 / 2.17.1, and Cargo regex 1.5.4 / 1.5.6. The end-to-end test verified persisted report provenance across an inventory change. The test checks the selected advisory rather than the absence of every vulnerability in the patched version.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo test --locked live_osv -- --ignored --test-threads=1
+ASE_TEST_SYFT_EXE=/absolute/path/to/syft ASE_TEST_SYFT_SHA256="$ASE_SYFT_SHA256" \
+  cargo test --locked discovers_a_local_lockfile_with_real_syft -- --ignored
+```
+
+## Standalone Rust resource sample
+
+Reproduce on Linux with Python 3.11+ and select a CPU allowed by the host.
+The process-per-operation sample includes CLI startup, JSON parsing, validation
+and SQLite I/O. It excludes Syft, OSV and all background services.
+
+```sh
+cargo build --release --locked
+taskset -c 0 python3 rust/bench/inventory.py target/release/ase
+```
+
+| Measure | Observed |
+| --- | --- |
+| Binary, optimized and stripped | 13,838,144 bytes |
+| Input, 1,000 synthetic CycloneDX components | 128,748 bytes |
+| Initialization, one run | 5.195 ms, 13,568 KiB max RSS |
+| First import, ten runs | 6.819 ms median, 14,432 KiB max RSS |
+| Identical reimport, ten runs | 6.595 ms median, 14,448 KiB max RSS |
+| SQLite file, ten target snapshots | 1,327,104 bytes |
+
+Artifact SHA-256 was
+`9e29b1a0bc8c92a88908dcac210fd551ffdcde5d6ea1fffb4e7d289e906287ae`.
+The host is Debian 13 with one CPU allowed by affinity and unrestricted host
+memory. This is a local smoke benchmark. The PHP and Rust measurements cover
+different workloads. The comparable full deployment baseline, Ubuntu 24.04
+1 vCPU / 2 GB run, multi-backend suites and enterprise workloads remain open.
