@@ -193,28 +193,6 @@ the feature tip byte for byte. The workflow retains the master push trigger.
 New work targets master directly. When a stack is necessary, document the
 merge order and verify each feature commit and its contents on master.
 
-### Continue from integrated master
-
-- Start with comparative offline-provider qualification. Replay the pinned
-  affected/fixed Debian test in [validation.md](validation.md), then add an
-  expired-cache fixture and another supported distro. Add a per-provider
-  freshness model and preserve conflicting or ambiguous observations across
-  providers. Qualify wider OCI platforms and repositories before expanding
-  coverage claims.
-- Qualify rematching across additional providers and deployment profiles.
-  Compare deployed inventory provenance, exact provider coverage and fixed
-  version evidence before introducing a resolved transition.
-- Implement notification outbox intent, leased dispatch and durable
-  per-destination results next. Keep credentials outside the database,
-  exercise approved inert test destinations, and prove retry and idempotency
-  behavior through crashes. Use evidence of a patched deployed version before
-  marking an occurrence resolved.
-- Qualify MariaDB, MySQL and PostgreSQL alongside SQLite against identical
-  migration, transaction, backup and recovery suites. Complete the guided
-  installer, API/dashboard, and the Ubuntu 1 vCPU / 2 GiB resource comparison
-  as part of V2 acceptance. Dependent V3 features start after that acceptance
-  evidence is recorded.
-
 ### Scheduled OSV rematching
 
 Migration 0006 adds an optional package-upload approval tied to the exact
@@ -232,3 +210,30 @@ occurrences for packages known to have been queried. Earlier reports without
 selector lists, skipped packages and different versions retain their historical
 state. This still leaves deployed remediation proof and cross-provider
 correlation to qualify. SQLite remains the implemented persistence adapter.
+
+### V2-M4 owner routing checkpoint
+
+Master at `368c9a7` contains integration PR #9, scheduled OSV rematching PR
+#10 and the leased notification outbox from PR #11. The Rust push workflow
+passed on Ubuntu 24.04, macOS and Windows at that commit.
+
+Migration 0008 adds occurrence and destination priority watermarks, plus
+priority metadata on automatic outbox rows. Scheduled rematching and risk
+reevaluation use the same transaction for the assessment, occurrence changes,
+watermarks and queued delivery. Owner routes are explicit and exact. P0
+escalates after P1, and every destination keeps its own delivery status.
+The high-water mark survives uncertain or incomplete intelligence; a future
+verified reopening transition can explicitly rearm a notification episode.
+
+Continue with email acceptance, hosted channels and lifecycle controls. Tie
+exception expiry and verified reopening to notification policy. Preserve
+source and coverage before introducing remediation based on a current deployed
+version. Qualify PostgreSQL and the SQLx MySQL protocol with each of MySQL and
+MariaDB against the same migration, concurrency and recovery scenarios as
+SQLite. The current store embeds SQLite-specific transactions and SQL, so
+adding driver feature flags alone does not supply database support.
+
+Complete remaining provider and ecosystem qualification, registry and
+organization discovery, the guided installer and health checks, the API and
+dashboard, and the Ubuntu 1 vCPU / 2 GiB comparison. Resume the V3 work order
+only after the full V2 gate in this ledger passes.

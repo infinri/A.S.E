@@ -1,4 +1,4 @@
-# Notification outbox preview
+# Notification routing and delivery
 
 A.S.E. can queue a saved advisory evaluation for multiple named destinations.
 Each destination gets its own durable delivery row, lease, next retry time,
@@ -43,14 +43,41 @@ retryable or terminal failures. A worker crash after remote acceptance can
 still lead to a duplicate. The idempotency key stays stable across retries
 for recipients that support it.
 
-This preview queues evaluations through an explicit command. Policy-triggered
-alert creation, escalation routing, and email delivery remain open. Tests
-cover the local HTTP contract with an inert receiver, typed Slack and Teams
-payloads, blocked destinations, redacted configuration errors, durable retries,
-and lease recovery. Hosted channel delivery remains unverified.
+## Automatic routing
+
+Set an exact owner key that matches the target's `--owner` value. P1 sends to
+the `p1` list. P0 sends to both lists, with an overlapping destination receiving
+one delivery. Scheduled evaluations use the existing urgent priority policy.
+
+```toml
+[notification_routes.platform]
+p1 = ["security"]
+p0 = ["audit"]
+```
+
+```sh
+ase --config ase.toml run-due --allow-advisory-lookup --allow-provider-upload
+ase --config ase.toml notify deliver --destination security --destination audit --allow-notification-delivery
+```
+
+Run the evaluation and delivery commands periodically under an external
+scheduler. The package upload flag enables rematching for schedules that
+already authorize the current inventory observation. Routing commits alongside
+the new evaluation and queues at most one message per destination for that
+evaluation. Each exact provider occurrence and destination retains its highest
+queued priority. A repeated P1 or P0 is quiet, while P1 to P0 queues an
+escalation. An unknown assessment or lack of a current match retains the
+saved priority. The first scheduled evaluation after owner routing is
+configured can send alerts for existing urgent occurrences. Targets with
+no matching owner route and manual evaluations can still be queued explicitly.
+
+Tests cover the local HTTP contract with an inert receiver, typed Slack and
+Teams payloads, blocked destinations, redacted configuration errors, durable
+retries, and lease recovery. Email and hosted channel delivery remain open.
 
 ```sh
 cargo test --locked notify::tests
 cargo test --locked store::notifications::tests
 cargo test --locked --test cli notification
+cargo test --locked scheduled_evaluations_route_once_per_destination_and_escalate
 ```

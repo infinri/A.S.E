@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+
+use crate::config::NotificationRoutes;
+
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use sqlx::{QueryBuilder, Sqlite};
@@ -14,6 +18,12 @@ pub struct EvaluationEvidence<'a> {
     pub matches: &'a [OccurrenceUpdate<'a>],
     /// Exact PURLs queried by the successful scan, when the report records them.
     pub queried_purls: Option<&'a [String]>,
+    pub routing: Option<RoutingEvidence<'a>>,
+}
+
+pub struct RoutingEvidence<'a> {
+    pub routes: &'a NotificationRoutes,
+    pub priorities: &'a BTreeMap<&'a str, i64>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -156,6 +166,12 @@ impl Store {
                 update.build().execute(&mut *transaction).await?;
             }
         }
+        if let Some(routing) = evidence.routing
+            && !routing.priorities.is_empty()
+            && !routing.routes.is_empty()
+        {
+            super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
+        }
         transaction.commit().await?;
         Ok(id)
     }
@@ -223,6 +239,7 @@ mod tests {
     const UNKNOWN_COVERAGE: EvaluationEvidence<'static> = EvaluationEvidence {
         matches: &[],
         queried_purls: None,
+        routing: None,
     };
 
     #[tokio::test]
@@ -257,6 +274,7 @@ mod tests {
                 EvaluationEvidence {
                     matches: std::slice::from_ref(&evidence),
                     queried_purls: None,
+                    routing: None,
                 },
                 None,
             )
@@ -309,6 +327,7 @@ mod tests {
                 EvaluationEvidence {
                     matches: &[],
                     queried_purls: Some(&[evidence.purl.to_owned()]),
+                    routing: None,
                 },
                 None,
             )
@@ -327,6 +346,7 @@ mod tests {
                 EvaluationEvidence {
                     matches: std::slice::from_ref(&evidence),
                     queried_purls: None,
+                    routing: None,
                 },
                 None,
             )
@@ -341,6 +361,7 @@ mod tests {
                 EvaluationEvidence {
                     matches: &[evidence],
                     queried_purls: None,
+                    routing: None,
                 },
                 None,
             )
@@ -421,6 +442,7 @@ mod tests {
                 EvaluationEvidence {
                     matches: &observations,
                     queried_purls: None,
+                    routing: None,
                 },
                 None,
             )
@@ -453,6 +475,7 @@ mod tests {
                 EvaluationEvidence {
                     matches: std::slice::from_ref(&observations[3]),
                     queried_purls: Some(&queried_purls),
+                    routing: None,
                 },
                 None,
             )
@@ -555,6 +578,118 @@ mod tests {
             store.lifecycle(target, 0, 100, false).await?.0.unwrap().id,
             committed
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scheduled_evaluations_route_once_per_destination_and_escalate() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("routing.db");
+        let store = Store::open(&path).await?;
+        let target = store.add_target("app", "test", Some("platform")).await?.id;
+        let snapshot = store
+            .import_inventory(
+                target,
+                b"selected",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        store.record_scan(&snapshot, "OSV", b"matched").await?;
+        let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
+        let routes = toml::from_str::<NotificationRoutes>(
+            r#"
+            [platform]
+            p1 = ["platform-chat"]
+            p0 = ["on-call", "platform-chat"]
+            [unrelated]
+            p1 = ["other-chat"]
+            "#,
+        )?;
+        let now = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?;
+        let mut previous = 0;
+        let mut first_id = 0;
+        for (rank, expected) in [
+            (Some(1), vec![("platform-chat", Some(1))]),
+            (Some(1), vec![]),
+            (None, vec![]),
+            (Some(1), vec![]),
+            (
+                Some(2),
+                vec![("on-call", Some(2)), ("platform-chat", Some(2))],
+            ),
+            (Some(2), vec![]),
+        ] {
+            store.schedule_evaluation(target, 300, now, None).await?;
+            let lease = store.claim_due_evaluation(now, false).await?.unwrap();
+            let priorities = rank.map(|rank| ("ADV-1", rank)).into_iter().collect();
+            let matches = [OccurrenceUpdate {
+                purl: "pkg:npm/example@1.0.0",
+                advisory_id: "ADV-1",
+                withdrawn: false,
+            }];
+            let record = || {
+                store.record_evaluation(
+                    target,
+                    &scan,
+                    previous,
+                    b"{}",
+                    EvaluationEvidence {
+                        matches: &matches,
+                        queried_purls: None,
+                        routing: Some(RoutingEvidence {
+                            routes: &routes,
+                            priorities: &priorities,
+                        }),
+                    },
+                    Some(&lease),
+                )
+            };
+            if expected.len() == 2 {
+                // Fail the second destination after writing the first. The
+                // evaluation and both watermarks must roll back together.
+                sqlx::query(
+                    "CREATE TRIGGER fail_second_delivery BEFORE INSERT ON notification_deliveries
+                     WHEN NEW.destination = 'platform-chat'
+                     BEGIN SELECT RAISE(ABORT, 'simulated outbox write failure'); END",
+                )
+                .execute(&store.pool)
+                .await?;
+                assert!(record().await.is_err());
+                assert_eq!(store.evaluation_generation(scan.id).await?, previous);
+                sqlx::query("DROP TRIGGER fail_second_delivery")
+                    .execute(&store.pool)
+                    .await?;
+            }
+            let id = record().await?;
+            if first_id == 0 {
+                first_id = id;
+                // Simulate the worker leaving after commit, before completing
+                // the lease. The next evaluation must preserve deduplication.
+            } else {
+                assert!(store.finish_evaluation(&lease, now, true).await?);
+            }
+            let deliveries = store.notification_deliveries(id).await?;
+            let routed = deliveries
+                .iter()
+                .map(|row| (row.destination.as_str(), row.urgent_priority))
+                .collect::<Vec<_>>();
+            assert_eq!(routed, expected);
+            previous = id;
+        }
+        drop(store);
+        let store = Store::open(&path).await?;
+        let destinations = ["platform-chat".to_owned()];
+        let delivery = store
+            .claim_notification(
+                i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?,
+                &destinations,
+            )
+            .await?
+            .unwrap();
+        assert_eq!(delivery.evaluation_id, first_id);
+        assert_eq!(delivery.urgent_priority, Some(1));
         Ok(())
     }
 

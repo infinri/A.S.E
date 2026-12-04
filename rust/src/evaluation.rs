@@ -4,11 +4,12 @@ use std::time::UNIX_EPOCH;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::config::NotificationRoutes;
 use crate::intelligence::{self, CveSignals, Intelligence};
 use crate::priority::{self, Assessment, Signals};
 use crate::providers::{Advisory, AdvisoryProvider, Finding};
 use crate::store::Store;
-use crate::store::lifecycle::{EvaluationEvidence, OccurrenceUpdate};
+use crate::store::lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence};
 use crate::store::schedule::EvaluationLease;
 
 #[derive(Deserialize)]
@@ -73,7 +74,7 @@ pub async fn evaluate(
     store: &Store,
     target: i64,
     provider: &impl AdvisoryProvider,
-    lease: Option<&EvaluationLease>,
+    schedule: Option<(&EvaluationLease, &NotificationRoutes)>,
     expected_scan: Option<i64>,
 ) -> Result<EvaluationOutcome> {
     let scan = store
@@ -171,6 +172,20 @@ pub async fn evaluate(
         advisories,
     };
     let raw = serde_json::to_vec(&report)?;
+    let priorities = report
+        .advisories
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                entry.advisory.id.as_str(),
+                entry.assessment.as_ref()?.urgent_rank()?,
+            ))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let routing = schedule.map(|(_, routes)| RoutingEvidence {
+        routes,
+        priorities: &priorities,
+    });
     let evaluation = store
         .record_evaluation(
             target,
@@ -180,13 +195,14 @@ pub async fn evaluate(
             EvaluationEvidence {
                 matches: &updates,
                 queried_purls: matches.queried_purls.as_deref(),
+                routing,
             },
-            lease,
+            schedule.map(|(lease, _)| lease),
         )
         .await?;
     Ok(EvaluationOutcome {
         evaluation_id: evaluation,
-        report: lease
+        report: schedule
             .is_none()
             .then(|| serde_json::to_value(report))
             .transpose()?,

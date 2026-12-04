@@ -30,6 +30,16 @@ pub struct Assessment {
     missing_signals: Vec<&'static str>,
 }
 
+impl Assessment {
+    pub fn urgent_rank(&self) -> Option<i64> {
+        match self.priority {
+            Priority::P0 => Some(2),
+            Priority::P1 => Some(1),
+            Priority::BelowThreshold | Priority::Undetermined => None,
+        }
+    }
+}
+
 pub fn assess(input: Signals) -> Result<Assessment> {
     ensure!(
         input.cvss.is_none() || input.vector.is_none(),

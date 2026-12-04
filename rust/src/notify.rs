@@ -75,17 +75,31 @@ impl Destination {
     }
 
     fn payload(&self, lease: &DeliveryLease) -> Value {
-        let message = format!(
+        let priority = match lease.urgent_priority {
+            Some(2) => Some("P0"),
+            Some(1) => Some("P1"),
+            _ => None,
+        };
+        let mut message = format!(
             "A.S.E. advisory evaluation #{} is available for target #{}.",
             lease.evaluation_id, lease.target_id
         );
+        if let Some(priority) = priority {
+            message = format!("{priority}: {message}");
+        }
         match self.provider {
-            Provider::Webhook => json!({
+            Provider::Webhook => {
+                let mut payload = json!({
                 "type": "ase.evaluation.saved",
                 "schema_version": 1,
                 "target_id": lease.target_id,
                 "evaluation_id": lease.evaluation_id,
-            }),
+                });
+                if let Some(priority) = priority {
+                    payload["priority"] = json!(priority);
+                }
+                payload
+            }
             Provider::Slack => json!({ "text": message }),
             Provider::Teams => json!({
                 "type": "message",
@@ -326,6 +340,7 @@ mod tests {
             target_id: 3,
             attempt: 1,
             expires_at: 100,
+            urgent_priority: None,
             idempotency_key: "stable".into(),
         };
         let mut destination = Destination {
@@ -382,6 +397,7 @@ mod tests {
             target_id: 12,
             attempt: 1,
             expires_at: 100,
+            urgent_priority: None,
             idempotency_key: "test-stable-key".into(),
         };
         let destination = Destination {
