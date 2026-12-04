@@ -1,11 +1,12 @@
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
-use super::Store;
+use super::{Snapshot, Store};
 
 const MIN_INTERVAL_SECONDS: u32 = 300;
 const MAX_INTERVAL_SECONDS: u32 = 604_800;
 const LEASE_SECONDS: i64 = 300;
+const REMATCH_LEASE_SECONDS: i64 = 600;
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct EvaluationSchedule {
@@ -20,6 +21,7 @@ pub struct EvaluationSchedule {
     pub last_failed_at: Option<i64>,
     pub consecutive_failures: i64,
     pub generation: i64,
+    pub rematch_observation_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -27,6 +29,7 @@ pub struct EvaluationLease {
     pub target_id: i64,
     pub generation: i64,
     pub expires_at: i64,
+    pub rematch_observation_id: Option<i64>,
 }
 
 impl Store {
@@ -35,6 +38,7 @@ impl Store {
         target: i64,
         interval_seconds: u32,
         now: i64,
+        rematch_observation_id: Option<i64>,
     ) -> Result<EvaluationSchedule> {
         validate_timestamp(now)?;
         ensure!(
@@ -42,22 +46,36 @@ impl Store {
             "evaluation interval must be between {MIN_INTERVAL_SECONDS} and {MAX_INTERVAL_SECONDS} seconds"
         );
         sqlx::query_as::<_, EvaluationSchedule>(
-            "INSERT INTO evaluation_schedules (target_id, interval_seconds, next_due_at)
-             SELECT id, ?, ? FROM targets WHERE id = ?
+            "INSERT INTO evaluation_schedules
+                (target_id, interval_seconds, next_due_at, rematch_observation_id)
+             SELECT id, ?1, ?2, ?3 FROM targets
+             WHERE id = ?4 AND (?3 IS NULL OR EXISTS (
+                 SELECT 1 FROM inventory_heads AS heads
+                 JOIN inventory_snapshots AS snapshots
+                   ON snapshots.target_id = heads.target_id AND snapshots.digest = heads.digest
+                 JOIN inventory_observations AS observations
+                   ON observations.id = heads.observation_id AND observations.snapshot_id = snapshots.id
+                 WHERE heads.target_id = targets.id AND heads.observation_id = ?3
+             ))
              ON CONFLICT(target_id) DO UPDATE SET
                 interval_seconds = excluded.interval_seconds,
                 enabled = 1,
                 next_due_at = excluded.next_due_at,
+                rematch_observation_id = excluded.rematch_observation_id,
                 lease_expires_at = NULL,
                 generation = evaluation_schedules.generation + 1
              RETURNING *",
         )
         .bind(interval_seconds)
         .bind(now)
+        .bind(rematch_observation_id)
         .bind(target)
         .fetch_optional(&self.pool)
         .await?
-        .with_context(|| format!("target {target} does not exist"))
+        .with_context(|| match rematch_observation_id {
+            Some(_) => format!("target {target} has no matching current inventory observation"),
+            None => format!("target {target} does not exist"),
+        })
     }
 
     pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
@@ -81,25 +99,94 @@ impl Store {
         .await?)
     }
 
-    pub async fn claim_due_evaluation(&self, now: i64) -> Result<Option<EvaluationLease>> {
+    pub async fn claim_due_evaluation(
+        &self,
+        now: i64,
+        allow_rematch: bool,
+    ) -> Result<Option<EvaluationLease>> {
         validate_timestamp(now)?;
         // Select and claim under the same SQLite write lock. A second process
         // observes the lease or claims a different due target.
         Ok(sqlx::query_as::<_, EvaluationLease>(
             "UPDATE evaluation_schedules
-             SET lease_expires_at = ?1, last_started_at = ?2, generation = generation + 1
+             SET lease_expires_at = ?1 + CASE WHEN rematch_observation_id IS NULL
+                    THEN ?2 ELSE ?3 END,
+                 last_started_at = ?1, generation = generation + 1
              WHERE target_id = (
                  SELECT target_id FROM evaluation_schedules
-                 WHERE enabled = 1 AND next_due_at <= ?2
-                   AND (lease_expires_at IS NULL OR lease_expires_at <= ?2)
+                 WHERE enabled = 1 AND next_due_at <= ?1
+                   AND (lease_expires_at IS NULL OR lease_expires_at <= ?1)
+                   AND (?4 OR rematch_observation_id IS NULL)
                  ORDER BY next_due_at, target_id LIMIT 1
              )
-             RETURNING target_id, generation, lease_expires_at AS expires_at",
+             RETURNING target_id, generation, lease_expires_at AS expires_at, rematch_observation_id",
         )
-        .bind(now + LEASE_SECONDS)
         .bind(now)
+        .bind(LEASE_SECONDS)
+        .bind(REMATCH_LEASE_SECONDS)
+        .bind(allow_rematch)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    pub async fn latest_osv_scan_id(&self, observation_id: i64) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT max(id) FROM provider_scans WHERE observation_id = ? AND provider = 'OSV'",
+        )
+        .bind(observation_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Publish a completed OSV scan only if the selection and last OSV scan
+    /// still agree with what the worker read before calling OSV.
+    pub async fn record_osv_scan(
+        &self,
+        snapshot: &Snapshot,
+        previous_scan_id: Option<i64>,
+        report: &[u8],
+        lease: Option<&EvaluationLease>,
+    ) -> Result<i64> {
+        ensure!(
+            lease.is_none_or(|lease| {
+                lease.target_id == snapshot.target_id
+                    && lease.rematch_observation_id == Some(snapshot.provenance.id)
+            }),
+            "OSV rematch is outside the lease's authorized inventory observation"
+        );
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO provider_scans (snapshot_id, provider, report, observation_id)
+             SELECT snapshots.id, 'OSV', ?1, observations.id
+             FROM inventory_snapshots AS snapshots
+             JOIN inventory_heads AS heads
+               ON heads.target_id = snapshots.target_id AND heads.digest = snapshots.digest
+             JOIN inventory_observations AS observations
+               ON observations.id = heads.observation_id AND observations.snapshot_id = snapshots.id
+             WHERE snapshots.id = ?2 AND snapshots.target_id = ?3 AND observations.id = ?4
+               AND ?5 IS (
+                   SELECT max(scans.id) FROM provider_scans AS scans
+                   WHERE scans.observation_id = observations.id AND scans.provider = 'OSV'
+               )
+               AND (?6 IS NULL OR EXISTS (
+                   SELECT 1 FROM evaluation_schedules AS schedule
+                   WHERE schedule.target_id = snapshots.target_id AND schedule.enabled = 1
+                     AND schedule.rematch_observation_id = observations.id
+                     AND schedule.generation = ?6 AND schedule.lease_expires_at = ?7
+                     AND schedule.lease_expires_at > unixepoch()
+                     AND schedule.last_started_at <= unixepoch()
+               ))
+             RETURNING id",
+        )
+        .bind(report)
+        .bind(snapshot.id)
+        .bind(snapshot.target_id)
+        .bind(snapshot.provenance.id)
+        .bind(previous_scan_id)
+        .bind(lease.map(|lease| lease.generation))
+        .bind(lease.map(|lease| lease.expires_at))
+        .fetch_optional(&self.pool)
+        .await?
+        .context("inventory selection, OSV scan or rematch schedule changed during matching")
     }
 
     pub async fn finish_evaluation(
@@ -146,6 +233,17 @@ fn validate_timestamp(now: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{InventoryContext, InventoryOrigin};
+
+    async fn select_inventory(
+        store: &Store,
+        target: i64,
+        context: InventoryContext,
+    ) -> Result<Snapshot> {
+        store
+            .import_inventory(target, b"inventory", 1, InventoryOrigin::Import, context)
+            .await
+    }
 
     #[tokio::test]
     async fn competing_connections_claim_a_due_target_once() -> Result<()> {
@@ -154,22 +252,22 @@ mod tests {
         let first = Store::open(&path).await?;
         let second = Store::open(&path).await?;
         let target = first.add_target("Example app", "test", None).await?.id;
-        first.schedule_evaluation(target, 900, 1_000).await?;
-        assert!(first.claim_due_evaluation(999).await?.is_none());
+        first.schedule_evaluation(target, 900, 1_000, None).await?;
+        assert!(first.claim_due_evaluation(999, false).await?.is_none());
 
         let (left, right) = tokio::join!(
-            first.claim_due_evaluation(1_000),
-            second.claim_due_evaluation(1_000),
+            first.claim_due_evaluation(1_000, false),
+            second.claim_due_evaluation(1_000, false),
         );
         let (left, right) = (left?, right?);
         assert_ne!(left.is_some(), right.is_some());
         let original = left.or(right).unwrap();
         assert_eq!(original.target_id, target);
         assert_eq!(original.expires_at, 1_300);
-        assert!(second.claim_due_evaluation(1_299).await?.is_none());
+        assert!(second.claim_due_evaluation(1_299, false).await?.is_none());
         assert!(!first.finish_evaluation(&original, 1_300, true).await?);
 
-        let reclaimed = second.claim_due_evaluation(1_300).await?.unwrap();
+        let reclaimed = second.claim_due_evaluation(1_300, false).await?.unwrap();
         assert!(reclaimed.generation > original.generation);
         assert!(!first.finish_evaluation(&original, 1_301, true).await?);
         assert!(first.finish_evaluation(&reclaimed, 1_301, true).await?);
@@ -184,28 +282,28 @@ mod tests {
         let target = store.add_target("Example app", "test", None).await?.id;
         assert!(store.evaluation_schedule(target).await?.is_none());
         assert!(!store.pause_evaluation_schedule(target).await?);
-        store.schedule_evaluation(target, 300, 100).await?;
-        let original = store.claim_due_evaluation(101).await?.unwrap();
+        store.schedule_evaluation(target, 300, 100, None).await?;
+        let original = store.claim_due_evaluation(101, false).await?.unwrap();
         assert!(store.finish_evaluation(&original, 102, false).await?);
 
-        let prior = store.claim_due_evaluation(162).await?.unwrap();
+        let prior = store.claim_due_evaluation(162, false).await?.unwrap();
         assert!(store.pause_evaluation_schedule(target).await?);
         assert!(!store.pause_evaluation_schedule(target).await?);
         assert!(!store.finish_evaluation(&prior, 164, false).await?);
-        assert!(store.claim_due_evaluation(165).await?.is_none());
+        assert!(store.claim_due_evaluation(165, false).await?.is_none());
 
-        let schedule = store.schedule_evaluation(target, 600, 166).await?;
+        let schedule = store.schedule_evaluation(target, 600, 166, None).await?;
         assert!(schedule.enabled);
         assert_eq!(schedule.next_due_at, 166);
         assert_eq!(schedule.last_failed_at, Some(102));
-        let previously_current = store.claim_due_evaluation(166).await?.unwrap();
-        store.schedule_evaluation(target, 900, 167).await?;
+        let previously_current = store.claim_due_evaluation(166, false).await?.unwrap();
+        store.schedule_evaluation(target, 900, 167, None).await?;
         assert!(
             !store
                 .finish_evaluation(&previously_current, 168, true)
                 .await?
         );
-        assert!(store.claim_due_evaluation(168).await?.is_some());
+        assert!(store.claim_due_evaluation(168, false).await?.is_some());
         Ok(())
     }
 
@@ -215,28 +313,33 @@ mod tests {
         let path = dir.path().join("schedule.db");
         let store = Store::open(&path).await?;
         let target = store.add_target("Example app", "test", None).await?.id;
-        assert!(store.schedule_evaluation(target, 299, 100).await.is_err());
         assert!(
             store
-                .schedule_evaluation(target, 604_801, 100)
+                .schedule_evaluation(target, 299, 100, None)
                 .await
                 .is_err()
         );
         assert!(
             store
-                .schedule_evaluation(target + 1, 300, 100)
+                .schedule_evaluation(target, 604_801, 100, None)
                 .await
                 .is_err()
         );
-        assert!(store.claim_due_evaluation(-1).await.is_err());
-        store.schedule_evaluation(target, 300, 100).await?;
+        assert!(
+            store
+                .schedule_evaluation(target + 1, 300, 100, None)
+                .await
+                .is_err()
+        );
+        assert!(store.claim_due_evaluation(-1, false).await.is_err());
+        store.schedule_evaluation(target, 300, 100, None).await?;
 
         let mut due = 100;
         for delay in [60, 120, 240, 300, 300] {
-            let lease = store.claim_due_evaluation(due).await?.unwrap();
+            let lease = store.claim_due_evaluation(due, false).await?.unwrap();
             assert!(store.finish_evaluation(&lease, due + 1, false).await?);
             due += 1 + delay;
-            assert!(store.claim_due_evaluation(due - 1).await?.is_none());
+            assert!(store.claim_due_evaluation(due - 1, false).await?.is_none());
         }
 
         store.pool.close().await;
@@ -245,7 +348,7 @@ mod tests {
         assert_eq!(schedule.consecutive_failures, 5);
         assert_eq!(schedule.last_failed_at, Some(due - 300));
         assert_eq!(schedule.next_due_at, due);
-        let lease = store.claim_due_evaluation(due).await?.unwrap();
+        let lease = store.claim_due_evaluation(due, false).await?.unwrap();
         assert!(store.finish_evaluation(&lease, due + 1, true).await?);
 
         let schedule = store.evaluation_schedule(target).await?.unwrap();
@@ -254,6 +357,157 @@ mod tests {
         assert_eq!(schedule.last_succeeded_at, Some(due + 1));
         assert_eq!(schedule.last_failed_at, Some(due - 300));
         assert!(schedule.lease_expires_at.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rematch_requires_current_observation_and_claim_permission() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("schedule.db");
+        let store = Store::open(&path).await?;
+        let rematch_target = store.add_target("Rematch", "rematch", None).await?.id;
+        let evaluate_target = store.add_target("Evaluate", "evaluate", None).await?.id;
+        let old = select_inventory(&store, rematch_target, InventoryContext::Declared).await?;
+        let current = select_inventory(&store, rematch_target, InventoryContext::Deployed).await?;
+        let other = select_inventory(&store, evaluate_target, InventoryContext::Deployed).await?;
+
+        for invalid in [old.provenance.id, other.provenance.id] {
+            assert!(
+                store
+                    .schedule_evaluation(rematch_target, 300, 100, Some(invalid))
+                    .await
+                    .is_err()
+            );
+        }
+        store
+            .schedule_evaluation(rematch_target, 300, 100, Some(current.provenance.id))
+            .await?;
+        store
+            .schedule_evaluation(evaluate_target, 300, 101, None)
+            .await?;
+        store.pool.close().await;
+        let store = Store::open(&path).await?;
+
+        let evaluator = store.claim_due_evaluation(101, false).await?.unwrap();
+        assert_eq!(evaluator.target_id, evaluate_target);
+        assert_eq!(evaluator.expires_at, 401);
+        assert_eq!(evaluator.rematch_observation_id, None);
+        assert!(store.claim_due_evaluation(101, false).await?.is_none());
+
+        let rematch = store.claim_due_evaluation(101, true).await?.unwrap();
+        assert_eq!(rematch.target_id, rematch_target);
+        assert_eq!(rematch.expires_at, 701);
+        assert_eq!(rematch.rematch_observation_id, Some(current.provenance.id));
+
+        store
+            .schedule_evaluation(rematch_target, 300, 102, None)
+            .await?;
+        assert!(!store.finish_evaluation(&rematch, 103, true).await?);
+        let replaced = store.claim_due_evaluation(103, false).await?.unwrap();
+        assert_eq!(replaced.target_id, rematch_target);
+        assert_eq!(replaced.rematch_observation_id, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_osv_scan_writes_check_current_selection_and_previous_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("schedule.db");
+        let first = Store::open(&path).await?;
+        let second = Store::open(&path).await?;
+        let target = first.add_target("Example app", "test", None).await?.id;
+        let snapshot = select_inventory(&first, target, InventoryContext::Declared).await?;
+        let (left, right) = tokio::join!(
+            first.record_osv_scan(&snapshot, None, b"first", None),
+            second.record_osv_scan(&snapshot, None, b"second", None),
+        );
+        assert_ne!(left.is_ok(), right.is_ok());
+        let previous = left.or(right)?;
+
+        first.record_scan(&snapshot, "grype", b"other").await?;
+        let current = first
+            .record_osv_scan(&snapshot, Some(previous), b"newer", None)
+            .await?;
+        let updated = select_inventory(&first, target, InventoryContext::Deployed).await?;
+        assert_eq!(updated.id, snapshot.id);
+        assert!(
+            first
+                .record_osv_scan(&snapshot, Some(current), b"stale", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            first
+                .record_osv_scan(&updated, Some(current), b"stale prior ID", None)
+                .await
+                .is_err()
+        );
+        first
+            .record_osv_scan(&updated, None, b"updated", None)
+            .await?;
+        assert_eq!(
+            &first
+                .latest_scan(target, Some("OSV"))
+                .await?
+                .unwrap()
+                .report,
+            b"updated"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rematch_writes_are_fenced_after_expiry_and_pause() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("schedule.db")).await?;
+        let target = store.add_target("Example app", "test", None).await?.id;
+        let snapshot = select_inventory(&store, target, InventoryContext::Deployed).await?;
+        let now = sqlx::query_scalar::<_, i64>("SELECT unixepoch()")
+            .fetch_one(&store.pool)
+            .await?;
+        let expired_start = now - REMATCH_LEASE_SECONDS;
+        store
+            .schedule_evaluation(target, 300, expired_start, Some(snapshot.provenance.id))
+            .await?;
+        let expired = store
+            .claim_due_evaluation(expired_start, true)
+            .await?
+            .unwrap();
+        assert!(
+            store
+                .record_osv_scan(&snapshot, None, b"expired", Some(&expired))
+                .await
+                .is_err()
+        );
+
+        let lease = store.claim_due_evaluation(now, true).await?.unwrap();
+        let scan_id = store
+            .record_osv_scan(&snapshot, None, b"current", Some(&lease))
+            .await?;
+        assert!(store.pause_evaluation_schedule(target).await?);
+        assert!(
+            store
+                .record_osv_scan(&snapshot, Some(scan_id), b"paused", Some(&lease))
+                .await
+                .is_err()
+        );
+        store.schedule_evaluation(target, 300, now, None).await?;
+        let evaluate_only = store.claim_due_evaluation(now, true).await?.unwrap();
+        assert!(
+            store
+                .record_osv_scan(
+                    &snapshot,
+                    Some(scan_id),
+                    b"unapproved",
+                    Some(&evaluate_only)
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store.latest_scan(target, Some("OSV")).await?.unwrap().id,
+            scan_id
+        );
         Ok(())
     }
 }

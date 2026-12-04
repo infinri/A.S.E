@@ -187,8 +187,7 @@ target-scoped upload authorization and provider-specific coverage handling.
 ### Consolidation of the stacked PRs
 
 Master at `3880bf3` contained PRs #5 and #6. PRs #7 and #8 landed on the
-feature branch at `9e57c80`. This integration merges that tip into master
-history. The integrated Rust code, migrations, tests and Cargo files match
+feature branch at `9e57c80`. PR #9 merged that tip into master at `9277740`. The integrated Rust code, migrations, tests and Cargo files match
 the feature tip byte for byte. The workflow retains the master push trigger.
 
 New work targets master directly. When a stack is necessary, document the
@@ -202,10 +201,9 @@ merge order and verify each feature commit and its contents on master.
   freshness model and preserve conflicting or ambiguous observations across
   providers. Qualify wider OCI platforms and repositories before expanding
   coverage claims.
-- Extend migration 0005 with distinct matching jobs only after deciding how
-  to store target-scoped upload authorization and how an incomplete scan
-  affects lifecycle. Reuse the existing schedule fencing and evidence
-  storage. Verify interrupted and overlapping attempts with a real engine.
+- Qualify rematching across additional providers and deployment profiles.
+  Compare deployed inventory provenance, exact provider coverage and fixed
+  version evidence before introducing a resolved transition.
 - Implement notification outbox intent, leased dispatch and durable
   per-destination results next. Keep credentials outside the database,
   exercise approved inert test destinations, and prove retry and idempotency
@@ -216,3 +214,21 @@ merge order and verify each feature commit and its contents on master.
   installer, API/dashboard, and the Ubuntu 1 vCPU / 2 GiB resource comparison
   as part of V2 acceptance. Dependent V3 features start after that acceptance
   evidence is recorded.
+
+### Scheduled OSV rematching
+
+Migration 0006 adds an optional package-upload approval tied to the exact
+inventory observation. Migrated schedules continue with advisory lookup only.
+An explicitly opted-in runner can match approved packages again and evaluate
+new advisory IDs. The user must approve a different inventory observation
+before a runner can upload it. The OSV result write checks the selected
+snapshot, latest OSV report and active lease. Scheduled evaluation also checks
+that it follows the scan just written. A failed enrichment can leave a valid
+new scan and records a retry. A rematch lease lasts ten minutes to cover both
+operations.
+
+New scans retain their exact queried selectors. Absence changes only
+occurrences for packages known to have been queried. Earlier reports without
+selector lists, skipped packages and different versions retain their historical
+state. This still leaves deployed remediation proof and cross-provider
+correlation to qualify. SQLite remains the implemented persistence adapter.
