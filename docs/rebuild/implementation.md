@@ -260,6 +260,16 @@ organization discovery, the guided installer and health checks, the API and
 dashboard, and the Ubuntu 1 vCPU / 2 GiB comparison. Resume the V3 work order
 only after the full V2 gate in this ledger passes.
 
+### PostgreSQL inventory persistence
+
+The [PostgreSQL inventory profile](postgresql-inventory.md) uses SQLx's
+native PostgreSQL implementation with verified TLS and a separate migration
+set. The SQLite and PostgreSQL profiles share the CLI inventory contract.
+PostgreSQL uses target-row locks and declarative foreign keys for atomic
+snapshot and observation publication. Advisory lifecycle, schedules and
+notifications continue to use SQLite while their server transactions
+await implementation and matrix validation.
+
 ### V2-M4 exception checkpoint
 
 Migration 0009 stores bounded, target-scoped exceptions with grant and

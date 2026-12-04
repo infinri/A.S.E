@@ -4,6 +4,8 @@ pub mod notifications;
 pub mod remediation;
 pub mod schedule;
 
+pub mod postgres;
+
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::Path;

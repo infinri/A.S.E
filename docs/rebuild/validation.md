@@ -179,6 +179,13 @@ passed all 62 tests with the nine opt-in cases enabled. The live npm CLI
 case exercised manual and scheduled reevaluations against the same saved
 scan.
 
+### Database inventory contract
+
+The [PostgreSQL inventory profile](postgresql-inventory.md) describes the
+fixture configuration and shared SQLite and PostgreSQL CLI contract. The
+merge baseline passed the [Ubuntu, macOS and Windows Rust matrix](https://github.com/infinri/A.S.E/actions/runs/47407806989/attempts/2).
+This does not qualify server-backed scheduling or notification behavior.
+
 ### Standalone import smoke on the combined branch
 
 With CPU affinity set to one Debian host CPU, the stripped CLI binary was
