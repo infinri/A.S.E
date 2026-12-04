@@ -1,4 +1,5 @@
 pub mod lifecycle;
+pub mod schedule;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
@@ -300,7 +301,11 @@ impl Store {
         })
     }
 
-    pub async fn latest_scan(&self, target_id: i64) -> Result<Option<StoredScan>> {
+    pub async fn latest_scan(
+        &self,
+        target_id: i64,
+        provider: Option<&str>,
+    ) -> Result<Option<StoredScan>> {
         let row = sqlx::query(
             "SELECT scans.id, scans.snapshot_id, scans.provider, scans.report, scans.completed_at,
                     EXISTS (
@@ -320,7 +325,7 @@ impl Store {
                  SELECT candidate.id FROM inventory_snapshots AS snapshots
                  JOIN provider_scans AS candidate ON candidate.snapshot_id = snapshots.id
                  LEFT JOIN inventory_heads AS selected ON selected.target_id = snapshots.target_id
-                 WHERE snapshots.target_id = targets.id
+                 WHERE snapshots.target_id = targets.id AND (? IS NULL OR candidate.provider = ?)
                  ORDER BY (candidate.observation_id = selected.observation_id) DESC, candidate.id DESC
                  LIMIT 1
              )
@@ -328,6 +333,8 @@ impl Store {
                  ON observation.id = scans.observation_id AND observation.snapshot_id = scans.snapshot_id
              WHERE targets.id = ?",
         )
+        .bind(provider)
+        .bind(provider)
         .bind(target_id)
         .fetch_optional(&self.pool)
         .await?
@@ -549,7 +556,7 @@ mod tests {
         let target = store.add_target("Application", "/srv/app", None).await?;
         let other = store.add_target("Other", "/srv/other", None).await?;
         assert!(store.current_snapshot(target.id).await?.is_none());
-        assert!(store.latest_scan(target.id).await?.is_none());
+        assert!(store.latest_scan(target.id, None).await?.is_none());
 
         let first = store
             .import_inventory(
@@ -579,19 +586,19 @@ mod tests {
         let completed = store
             .record_scan(&pending_scan, "first-provider", b"report")
             .await?;
-        let latest = store.latest_scan(target.id).await?.unwrap();
+        let latest = store.latest_scan(target.id, None).await?.unwrap();
         assert_eq!(latest.id, completed);
         assert_eq!(latest.snapshot_id, pending_scan.id);
         assert_ne!(latest.snapshot_id, current.id);
         assert_eq!(latest.provider, "first-provider");
         assert_eq!(latest.report, b"report");
         assert!(!latest.completed_at.is_empty());
-        assert!(store.latest_scan(other.id).await?.is_none());
+        assert!(store.latest_scan(other.id, None).await?.is_none());
 
         let follow_up = store
             .record_scan(&current, "second-provider", b"fresh")
             .await?;
-        let latest = store.latest_scan(target.id).await?.unwrap();
+        let latest = store.latest_scan(target.id, None).await?.unwrap();
         assert_eq!(latest.id, follow_up);
         assert_eq!(latest.snapshot_id, current.id);
         assert_eq!(latest.report, b"fresh");
@@ -628,7 +635,7 @@ mod tests {
         assert_ne!(declared.provenance.id, deployed.provenance.id);
 
         store.record_scan(&declared, "test", b"report").await?;
-        let result = store.latest_scan(target.id).await?.unwrap();
+        let result = store.latest_scan(target.id, None).await?.unwrap();
         assert_eq!(result.provenance.context, "declared");
         assert!(result.current_inventory);
         assert!(!result.current_provenance);
@@ -645,7 +652,7 @@ mod tests {
         assert_eq!(declared.provenance.id, restored.provenance.id);
         assert!(
             store
-                .latest_scan(target.id)
+                .latest_scan(target.id, None)
                 .await?
                 .unwrap()
                 .current_provenance
@@ -702,7 +709,7 @@ mod tests {
         assert_eq!(snapshot.provenance.origin, "legacy");
         assert_eq!(snapshot.provenance.context, "unknown");
         assert_eq!(upgraded.inventory_for_snapshot(42).await?, raw);
-        let result = upgraded.latest_scan(7).await?.unwrap();
+        let result = upgraded.latest_scan(7, None).await?.unwrap();
         assert_eq!(result.id, 10);
         assert_eq!(result.report, b"historical report");
         assert_eq!(result.provenance.id, snapshot.provenance.id);
@@ -751,8 +758,8 @@ mod tests {
                 .to_string()
                 .contains("inventory provenance does not belong")
         );
-        assert!(store.latest_scan(target.id).await?.is_none());
-        assert!(store.latest_scan(target.id + 1).await.is_err());
+        assert!(store.latest_scan(target.id, None).await?.is_none());
+        assert!(store.latest_scan(target.id + 1, None).await.is_err());
         Ok(())
     }
 }

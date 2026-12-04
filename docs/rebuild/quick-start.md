@@ -100,7 +100,7 @@ without automatic advisory enrichment or notification.
 This preview covers manual registration, trusted local discovery, CycloneDX and
 SPDX JSON, OSV matching and enrichment, persisted observations, and the
 standalone SQLite profile. Repository organization and registry discovery, native
-legacy migration, scheduled reevaluation, notification outbox, remaining
+legacy migration, scheduled package rematching, notification outbox, remaining
 database providers, API/dashboard, enterprise integrations and production
 artifacts are pending.
 
@@ -153,3 +153,58 @@ original identity and first evaluation. Current selection requires the
 evaluated scan to still belong to the selected inventory and provenance.
 Order and page occurrences by ID using `--after` with the returned
 `next_after`. Use `--report` to include the complete saved evaluation.
+
+## Scan a local CycloneDX inventory with Grype
+
+Use this profile for distro advisories from a stored Syft inventory. Verify
+the Grype release download and the official database archive. Preseed a
+dedicated schema 6 database cache under your control. Keep application
+updates, database updates and external source enrichment disabled at scan
+time. Grype validates database hash and age on every scan.
+[Grype scan targets](https://oss.anchore.com/docs/guides/vulnerability/scan-targets/) ·
+[Grype database configuration](https://oss.anchore.com/docs/reference/grype/configuration/)
+
+```sh
+target/release/ase scan --target 2 --provider grype \
+  --grype /opt/tools/grype --grype-sha256 "$ASE_GRYPE_SHA256" \
+  --grype-db-cache /opt/ase/grype-db --trusted-provider-data
+target/release/ase findings --target 2 --provider grype
+```
+
+The scan uses the selected CycloneDX bytes from SQLite, with the same raw
+snapshot and provenance links as OSV. The report includes distro identity,
+database version/build date, exact or CPE match evidence, and available fix
+versions. Grype's report counts describe its results and its ignored matches.
+Its distro matches are separate from the OSV enrichment and lifecycle flow.
+
+The tested profile uses Grype 0.122.0 on Linux amd64. It runs with the local
+account's OS permissions and trusts the operator-controlled binary and cache
+paths. Use OS-level network or filesystem isolation when required by your
+deployment. The provider is optional and the tested preseeded database
+occupies 3.46 GiB.
+
+## Run scheduled evaluations
+
+Start with an OSV scan for the target's selected inventory. Enable an
+interval between 300 and 604,800 seconds. The first evaluation is due
+immediately.
+
+```sh
+target/release/ase schedule set --target 1 --every-seconds 3600 --allow-advisory-lookup
+target/release/ase run-due --max-jobs 4 --allow-advisory-lookup
+target/release/ase schedule show --target 1
+target/release/ase schedule pause --target 1
+```
+
+A local service timer can call `run-due` periodically with an absolute
+database path. Each invocation claims at most the configured number of
+due evaluations and exits. Workers coordinate through SQLite leases.
+A failed attempt records its outcome and retries with bounded backoff.
+Pausing prevents new claims and rejects stale evaluation commits. A lookup
+that started before the pause can finish its provider requests.
+
+This schedule refreshes risk evidence for saved matches and sends public
+advisory identifiers through the same consent-gated evaluation path. After
+an inventory or selection change, run a new OSV scan so the schedule has
+current match evidence. An operator or separate owned job can periodically
+rerun matching to discover newly published advisories.

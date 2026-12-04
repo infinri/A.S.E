@@ -98,9 +98,69 @@ export ASE_TEST_OCI_ARCHIVE="$ase_fixture_dir/fixture.oci.tar"
 export ASE_TEST_ROOTFS="$ase_fixture_dir/rootfs"
 export ASE_TEST_SYFT_EXE=/absolute/path/to/syft
 export ASE_TEST_SYFT_SHA256="$ASE_SYFT_SHA256"
-cargo test --locked -- --include-ignored --test-threads=1
+cargo test --locked -- --include-ignored --test-threads=1 --skip grype
 ```
 
 The opt-in tests contact public advisory services with public test data. Verify
 the provider release checksum before setting the executable digest. The
 test image contains package metadata only.
+
+## Offline distro advisory provider
+
+- Linux release build, formatting, Clippy, and 48 offline tests passed.
+- Grype 0.122.0 was verified against its published release checksum. Its
+  preseeded schema 6.1.10 database built at 2026-12-03T06:27:31Z was
+  imported from the official archive
+  `vulnerability-db_v6.1.10_2026-12-03T00:28:24Z_1796279251.tar.zst`
+  with SHA-256
+  `3030378cd7719f1e50ff2117e9a339e033f9c0a656785843df45ab3d99c65811`. The archive occupied 204 MiB and the
+  expanded database occupied 3.46 GiB. A disconnected provider-only spike
+  took 1.57–1.65 seconds on the Debian fixtures with roughly 86 MiB maximum
+  child RSS. A.S.E. staging overhead and database provisioning are outside
+  that spike measurement.
+- The CLI reproduced the Debian CVE-2024-2511 affected/fixed distinction
+  with OpenSSL 3.0.11-1~deb12u2 and 3.0.14-1~deb12u1. It stored the exact
+  snapshot and selected provider, and a subsequent corrupted-cache attempt
+  left the previous report available. Another test verified a valid empty
+  inventory report. These tests ran inside a disconnected Linux network
+  namespace. [Debian fixed-version evidence](https://security-tracker.debian.org/tracker/CVE-2024-2511)
+
+Generate the second OCI fixture and export the verified local provider paths
+and digests before the opt-in run.
+
+```sh
+python3 rust/tests/fixtures/local_oci.py "$ase_fixture_dir-fixed" \
+  --openssl-version '3.0.14-1~deb12u1'
+export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$ase_fixture_dir-fixed/fixture.oci.tar"
+export ASE_TEST_GRYPE_EXE=/absolute/path/to/grype
+export ASE_TEST_GRYPE_SHA256="$ASE_GRYPE_SHA256"
+export ASE_TEST_GRYPE_CACHE=/absolute/path/to/preseeded/cache
+cargo build --locked --tests
+unshare -Urn cargo test --locked --test cli grype_matches_affected -- --ignored
+```
+
+Use the fixture and Syft exports in the previous section. The preseeded
+database must still meet Grype's age check for a live replay.
+
+## Leased scheduling
+
+Linux formatting, Clippy, 53 offline tests and the locked release build
+passed. Scheduler acceptance tests use separate SQLite connections,
+simulated lease expiry, pause and reschedule, repeated failures and
+database reopen. The lifecycle test verifies that a paused worker cannot
+commit after losing its lease. The command-line test runs a complete
+scheduled evaluation for an inert empty report, then changes the selected
+inventory context to exercise retry and pause. The complete Linux suite
+passed all 62 tests with the nine opt-in cases enabled. The live npm CLI
+case exercised manual and scheduled reevaluations against the same saved
+scan.
+
+### Standalone import smoke on the combined branch
+
+With CPU affinity set to one Debian host CPU, the stripped CLI binary was
+14,857,272 bytes. Ten runs importing 1,000 synthetic CycloneDX components
+had a 6.934 ms median and 15,176 KiB peak process RSS. Ten identical
+reimports had a 7.077 ms median and the same peak. The benchmark uses the
+process-per-operation recipe above. It excludes the operating-system
+provider processes and their database and is separate from the constrained
+Ubuntu deployment acceptance test.
