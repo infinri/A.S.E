@@ -1,0 +1,442 @@
+use std::collections::BTreeMap;
+use std::time::{Duration, UNIX_EPOCH};
+
+use anyhow::{Context, Result, ensure};
+use clap::Subcommand;
+use reqwest::{Client, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::store::{
+    Store,
+    notifications::{DeliveryLease, DeliveryOutcome, is_destination_name},
+};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Provider {
+    Webhook,
+    Slack,
+    Teams,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Destination {
+    provider: Provider,
+    endpoint_env: String,
+    allowed_host: String,
+}
+
+impl Destination {
+    fn endpoint(&self) -> Result<Url> {
+        let name = &self.endpoint_env;
+        ensure!(
+            !name.is_empty()
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'),
+            "invalid endpoint environment variable name"
+        );
+        let secret = std::env::var(name)
+            .context("notification endpoint environment variable is unavailable")?;
+        self.validate(&secret)
+    }
+
+    fn validate(&self, secret: &str) -> Result<Url> {
+        ensure!(
+            secret.len() <= 4096 && !secret.chars().any(char::is_control),
+            "invalid notification endpoint"
+        );
+        let endpoint =
+            Url::parse(secret).map_err(|_| anyhow::anyhow!("invalid notification endpoint"))?;
+        ensure!(
+            endpoint.scheme() == "https"
+                && endpoint.port_or_known_default() == Some(443)
+                && endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && endpoint.fragment().is_none()
+                && self.allowed_host.contains('.')
+                && self.allowed_host.len() <= 253
+                && endpoint.domain() == Some(self.allowed_host.as_str()),
+            "notification endpoint is outside its approved HTTPS host"
+        );
+        if matches!(self.provider, Provider::Slack) {
+            ensure!(
+                matches!(
+                    self.allowed_host.as_str(),
+                    "hooks.slack.com" | "hooks.slack-gov.com"
+                ),
+                "Slack destination must use a Slack incoming webhook host"
+            );
+        }
+        Ok(endpoint)
+    }
+
+    fn payload(&self, lease: &DeliveryLease) -> Value {
+        let message = format!(
+            "A.S.E. advisory evaluation #{} is available for target #{}.",
+            lease.evaluation_id, lease.target_id
+        );
+        match self.provider {
+            Provider::Webhook => json!({
+                "type": "ase.evaluation.saved",
+                "schema_version": 1,
+                "target_id": lease.target_id,
+                "evaluation_id": lease.evaluation_id,
+            }),
+            Provider::Slack => json!({ "text": message }),
+            Provider::Teams => json!({
+                "type": "message",
+                "attachments": [{
+                    "contentType": "application/vnd.microsoft.card.adaptive",
+                    "content": {
+                        "type": "AdaptiveCard",
+                        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                        "version": "1.0",
+                        "body": [{"type": "TextBlock", "text": message, "wrap": true}],
+                    },
+                }],
+            }),
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum NotifyCommand {
+    /// Explicitly enqueue a saved evaluation for configured destinations.
+    Enqueue {
+        #[arg(long)]
+        evaluation: i64,
+        #[arg(long, required = true, action = clap::ArgAction::Append)]
+        destination: Vec<String>,
+    },
+    /// Show persisted per-destination status for an evaluation.
+    Status {
+        #[arg(long)]
+        evaluation: i64,
+    },
+    /// Send due deliveries to the explicitly selected destinations.
+    Deliver {
+        #[arg(long, required = true, action = clap::ArgAction::Append)]
+        destination: Vec<String>,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=16))]
+        max_jobs: u8,
+        #[arg(long)]
+        allow_notification_delivery: bool,
+    },
+}
+
+pub async fn enqueue(
+    store: &Store,
+    configured: &BTreeMap<String, Destination>,
+    evaluation: i64,
+    names: Vec<String>,
+) -> Result<Value> {
+    for name in &names {
+        ensure!(
+            is_destination_name(name) && configured.contains_key(name),
+            "unknown notification destination"
+        );
+    }
+    let ids = store
+        .enqueue_notification(evaluation, &names, now()?)
+        .await?;
+    Ok(json!({ "evaluation_id": evaluation, "delivery_ids": ids }))
+}
+
+#[derive(Serialize)]
+pub struct DeliverySummary {
+    blocked_destinations: Vec<String>,
+    attempts: Vec<DeliveryAttempt>,
+}
+
+impl DeliverySummary {
+    pub fn clean(&self) -> bool {
+        self.blocked_destinations.is_empty()
+            && self
+                .attempts
+                .iter()
+                .all(|attempt| attempt.status == "delivered")
+    }
+}
+
+#[derive(Serialize)]
+struct DeliveryAttempt {
+    id: i64,
+    destination: String,
+    status: &'static str,
+}
+
+pub async fn deliver(
+    store: &Store,
+    configured: &BTreeMap<String, Destination>,
+    names: Vec<String>,
+    limit: u8,
+) -> Result<DeliverySummary> {
+    ensure!(names.len() <= 64, "at most 64 destinations may be selected");
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("could not initialize the notification HTTPS client")?;
+
+    let mut blocked_destinations = Vec::new();
+    let mut endpoints = BTreeMap::new();
+    for name in names {
+        ensure!(
+            is_destination_name(&name),
+            "invalid notification destination name"
+        );
+        if endpoints.contains_key(&name) || blocked_destinations.contains(&name) {
+            continue;
+        }
+        let destination = configured.get(&name);
+        match destination
+            .and_then(|destination| destination.endpoint().ok().map(|url| (destination, url)))
+        {
+            Some(endpoint) => {
+                endpoints.insert(name, endpoint);
+            }
+            None => blocked_destinations.push(name),
+        }
+    }
+
+    let allowed = endpoints.keys().cloned().collect::<Vec<_>>();
+    let mut attempts = Vec::new();
+    for _ in 0..limit {
+        let Some(lease) = store.claim_notification(now()?, &allowed).await? else {
+            break;
+        };
+        let (destination, endpoint) = endpoints
+            .get(&lease.destination)
+            .context("claimed notification destination is unavailable")?;
+        let outcome = send(&client, destination, endpoint, &lease).await;
+        let applied = store.complete_notification(&lease, now()?, outcome).await?;
+        let status = match (applied, outcome) {
+            (true, DeliveryOutcome::Delivered) => "delivered",
+            (true, DeliveryOutcome::Retry { .. }) => "retryable_failure",
+            (true, DeliveryOutcome::PermanentFailure) => "permanent_failure",
+            (false, _) => "lease_lost",
+        };
+        attempts.push(DeliveryAttempt {
+            id: lease.id,
+            destination: lease.destination,
+            status,
+        });
+    }
+    Ok(DeliverySummary {
+        blocked_destinations,
+        attempts,
+    })
+}
+
+async fn send(
+    client: &Client,
+    destination: &Destination,
+    endpoint: &Url,
+    lease: &DeliveryLease,
+) -> DeliveryOutcome {
+    let response = client
+        .post(endpoint.clone())
+        .header("Idempotency-Key", &lease.idempotency_key)
+        .json(&destination.payload(lease))
+        .send()
+        .await;
+    let Ok(mut response) = response else {
+        return DeliveryOutcome::Retry { retry_after: None };
+    };
+    let retry = retry_after(response.headers().get(reqwest::header::RETRY_AFTER));
+    let status = response.status().as_u16();
+    let outcome = classify(status, retry);
+    if matches!(destination.provider, Provider::Slack)
+        && matches!(outcome, DeliveryOutcome::Delivered)
+    {
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if chunk.len() <= 16 - body.len() => body.extend_from_slice(&chunk),
+                Ok(None) if body.trim_ascii() == b"ok" => break,
+                _ => return DeliveryOutcome::Retry { retry_after: retry },
+            }
+        }
+    }
+    outcome
+}
+
+fn retry_after(header: Option<&reqwest::header::HeaderValue>) -> Option<u32> {
+    let value = header?.to_str().ok()?;
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.min(3600) as u32);
+    }
+    let due = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .timestamp();
+    Some(due.saturating_sub(now().ok()?).clamp(0, 3600) as u32)
+}
+
+fn classify(status: u16, retry_after: Option<u32>) -> DeliveryOutcome {
+    match status {
+        200..=299 => DeliveryOutcome::Delivered,
+        408 | 425 | 429 | 500..=599 => DeliveryOutcome::Retry { retry_after },
+        _ => DeliveryOutcome::PermanentFailure,
+    }
+}
+
+fn now() -> Result<i64> {
+    Ok(i64::try_from(UNIX_EPOCH.elapsed()?.as_secs())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sends_only_to_the_exact_approved_tls_authority() {
+        let destination = Destination {
+            provider: Provider::Webhook,
+            endpoint_env: "ASE_TEST_ENDPOINT".into(),
+            allowed_host: "notify.example.org".into(),
+        };
+        assert!(
+            destination
+                .validate("https://notify.example.org/ase?token=secret")
+                .is_ok()
+        );
+        for rejected in [
+            "http://notify.example.org/ase",
+            "https://notify.example.org.evil.invalid/ase",
+            "https://user:pass@notify.example.org/ase",
+            "https://notify.example.org:8443/ase",
+            "https://notify.example.org/ase#credential",
+        ] {
+            assert!(destination.validate(rejected).is_err());
+        }
+    }
+
+    #[test]
+    fn renders_each_contract_without_endpoint_or_credentials() {
+        let lease = DeliveryLease {
+            id: 1,
+            destination: "route".into(),
+            evaluation_id: 2,
+            target_id: 3,
+            attempt: 1,
+            expires_at: 100,
+            idempotency_key: "stable".into(),
+        };
+        let mut destination = Destination {
+            provider: Provider::Webhook,
+            endpoint_env: "ASE_SECRET".into(),
+            allowed_host: "url.example.org".into(),
+        };
+        assert_eq!(destination.payload(&lease)["evaluation_id"], 2);
+        destination.provider = Provider::Slack;
+        assert!(
+            destination.payload(&lease)["text"]
+                .as_str()
+                .unwrap()
+                .contains("target #3")
+        );
+        destination.provider = Provider::Teams;
+        let message = destination.payload(&lease);
+        assert_eq!(message["attachments"][0]["content"]["type"], "AdaptiveCard");
+        assert!(!message.to_string().contains("ASE_SECRET"));
+    }
+
+    #[tokio::test]
+    async fn delivers_expected_request_to_an_inert_receiving_server() -> Result<()> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = Url::parse(&format!("http://{}/fixture", listener.local_addr()?))?;
+        let server = std::thread::spawn(move || -> std::io::Result<(String, String)> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut reader = BufReader::new(&mut stream);
+            let mut headers = String::new();
+            let mut content_length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = length.trim().parse::<usize>().unwrap();
+                }
+                headers.push_str(&line);
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body)?;
+            stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 45\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+            Ok((headers, String::from_utf8(body).unwrap()))
+        });
+        let lease = DeliveryLease {
+            id: 9,
+            destination: "inert".into(),
+            evaluation_id: 11,
+            target_id: 12,
+            attempt: 1,
+            expires_at: 100,
+            idempotency_key: "test-stable-key".into(),
+        };
+        let destination = Destination {
+            provider: Provider::Webhook,
+            endpoint_env: "ASE_TEST_ENDPOINT".into(),
+            allowed_host: "notify.example.org".into(),
+        };
+        // Use an inert loopback receiver to test the HTTP contract. The CLI
+        // constructs its own HTTPS-only, non-redirecting client.
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        let outcome = send(&client, &destination, &url, &lease).await;
+        assert!(matches!(
+            outcome,
+            DeliveryOutcome::Retry {
+                retry_after: Some(45)
+            }
+        ));
+        let (headers, body) = server.join().unwrap()?;
+        assert!(headers.starts_with("POST /fixture HTTP/1.1"));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("idempotency-key: test-stable-key")
+        );
+        assert_eq!(serde_json::from_str::<Value>(&body)?["evaluation_id"], 11);
+        Ok(())
+    }
+
+    #[test]
+    fn classifies_http_outcomes_and_bounds_retry_after() {
+        assert!(matches!(classify(202, None), DeliveryOutcome::Delivered));
+        assert!(matches!(
+            classify(302, None),
+            DeliveryOutcome::PermanentFailure
+        ));
+        assert!(matches!(
+            classify(403, None),
+            DeliveryOutcome::PermanentFailure
+        ));
+        assert!(matches!(
+            classify(429, Some(40)),
+            DeliveryOutcome::Retry {
+                retry_after: Some(40)
+            }
+        ));
+        assert!(matches!(
+            classify(503, None),
+            DeliveryOutcome::Retry { retry_after: None }
+        ));
+        assert_eq!(
+            retry_after(Some(&reqwest::header::HeaderValue::from_static("100000"))),
+            Some(3600)
+        );
+    }
+}

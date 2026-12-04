@@ -1,0 +1,451 @@
+use std::collections::BTreeSet;
+
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use sqlx::{QueryBuilder, Sqlite};
+
+use super::Store;
+
+const MAX_DESTINATIONS: usize = 64;
+const MAX_ATTEMPTS: u32 = 5;
+const LEASE_SECONDS: i64 = 120;
+const RETRY_START_SECONDS: u32 = 30;
+const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct DeliveryLease {
+    pub id: i64,
+    pub destination: String,
+    pub evaluation_id: i64,
+    pub target_id: i64,
+    pub attempt: u32,
+    pub expires_at: i64,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Copy)]
+pub enum DeliveryOutcome {
+    Delivered,
+    Retry { retry_after: Option<u32> },
+    PermanentFailure,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct DeliveryStatus {
+    pub id: i64,
+    pub destination: String,
+    pub evaluation_id: i64,
+    pub target_id: i64,
+    pub idempotency_key: String,
+    pub state: String,
+    pub attempts: u32,
+    pub queued_at: i64,
+    pub next_attempt_at: Option<i64>,
+    pub lease_expires_at: Option<i64>,
+    pub last_attempt_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub last_outcome: Option<String>,
+}
+
+impl Store {
+    pub async fn enqueue_notification(
+        &self,
+        evaluation_id: i64,
+        destinations: &[String],
+        now: i64,
+    ) -> Result<Vec<i64>> {
+        validate_timestamp(now)?;
+        let destinations = validate_destinations(destinations)?;
+        ensure!(
+            !destinations.is_empty(),
+            "at least one notification destination is required"
+        );
+        let mut transaction = self.pool.begin().await?;
+        let mut ids = Vec::with_capacity(destinations.len());
+        for destination in destinations {
+            sqlx::query(
+                "INSERT INTO notification_deliveries
+                   (evaluation_id, destination, queued_at, next_attempt_at)
+                 SELECT id, ?, ?, ? FROM advisory_evaluations WHERE id = ?
+                 ON CONFLICT (evaluation_id, destination) DO NOTHING",
+            )
+            .bind(destination)
+            .bind(now)
+            .bind(now)
+            .bind(evaluation_id)
+            .execute(&mut *transaction)
+            .await?;
+            let id = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM notification_deliveries WHERE evaluation_id = ? AND destination = ?",
+            )
+            .bind(evaluation_id)
+            .bind(destination)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .with_context(|| format!("evaluation {evaluation_id} does not exist"))?;
+            ids.push(id);
+        }
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM notification_deliveries WHERE evaluation_id = ?",
+        )
+        .bind(evaluation_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        ensure!(
+            count <= MAX_DESTINATIONS as i64,
+            "an evaluation can have at most {MAX_DESTINATIONS} notification destinations"
+        );
+        transaction.commit().await?;
+        Ok(ids)
+    }
+
+    pub async fn claim_notification(
+        &self,
+        now: i64,
+        enabled_destinations: &[String],
+    ) -> Result<Option<DeliveryLease>> {
+        validate_timestamp(now)?;
+        let enabled = validate_destinations(enabled_destinations)?;
+        let mut transaction = self.pool.begin().await?;
+        // Completing or dropping a process may leave the final attempt in
+        // flight. Its expired lease is terminal even if its route is disabled.
+        sqlx::query(
+            "UPDATE notification_deliveries
+             SET state = 'failed', finished_at = lease_expires_at, lease_expires_at = NULL,
+                 last_outcome = 'lease_expired'
+             WHERE state = 'leased' AND attempts = ? AND lease_expires_at <= ?",
+        )
+        .bind(MAX_ATTEMPTS)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+
+        if enabled.is_empty() {
+            transaction.commit().await?;
+            return Ok(None);
+        }
+
+        let mut claim = QueryBuilder::<Sqlite>::new(
+            "UPDATE notification_deliveries SET
+                 last_outcome = CASE WHEN state = 'leased' THEN 'lease_expired' ELSE last_outcome END,
+                 state = 'leased', attempts = attempts + 1, last_attempt_at = ",
+        );
+        claim
+            .push_bind(now)
+            .push(", lease_expires_at = ")
+            .push_bind(now + LEASE_SECONDS)
+            .push(
+                ", next_attempt_at = NULL WHERE id = (
+                SELECT id FROM notification_deliveries WHERE attempts < ",
+            )
+            .push_bind(MAX_ATTEMPTS)
+            .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
+            .push_bind(now)
+            .push(") OR (state = 'leased' AND lease_expires_at <= ")
+            .push_bind(now)
+            .push(")) AND destination IN (");
+        let mut names = claim.separated(", ");
+        for destination in enabled {
+            names.push_bind(destination);
+        }
+        names.push_unseparated(
+            ") ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 1)
+             RETURNING id, destination, evaluation_id, attempts AS attempt,
+                lease_expires_at AS expires_at, idempotency_key,
+                (SELECT snapshots.target_id FROM advisory_evaluations AS evaluations
+                 JOIN provider_scans AS scans ON scans.id = evaluations.scan_id
+                 JOIN inventory_snapshots AS snapshots ON snapshots.id = scans.snapshot_id
+                 WHERE evaluations.id = notification_deliveries.evaluation_id) AS target_id",
+        );
+        let lease = claim
+            .build_query_as::<DeliveryLease>()
+            .fetch_optional(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(lease)
+    }
+
+    pub async fn complete_notification(
+        &self,
+        lease: &DeliveryLease,
+        now: i64,
+        outcome: DeliveryOutcome,
+    ) -> Result<bool> {
+        validate_timestamp(now)?;
+        let (state, next_attempt_at, last_outcome) = match outcome {
+            DeliveryOutcome::Delivered => ("delivered", None, "delivered"),
+            DeliveryOutcome::PermanentFailure => ("failed", None, "permanent_failure"),
+            DeliveryOutcome::Retry { retry_after } if lease.attempt < MAX_ATTEMPTS => {
+                let backoff = RETRY_START_SECONDS << lease.attempt.saturating_sub(1);
+                let delay = backoff.max(retry_after.unwrap_or(0).min(MAX_RETRY_AFTER_SECONDS));
+                (
+                    "retry_wait",
+                    Some(now + i64::from(delay)),
+                    "retry_requested",
+                )
+            }
+            DeliveryOutcome::Retry { .. } => ("failed", None, "attempts_exhausted"),
+        };
+        let changed = sqlx::query(
+            "UPDATE notification_deliveries
+             SET state = ?, next_attempt_at = ?, last_outcome = ?, finished_at = ?, lease_expires_at = NULL
+             WHERE id = ? AND idempotency_key = ? AND state = 'leased' AND attempts = ?
+               AND lease_expires_at = ? AND lease_expires_at > ? AND last_attempt_at <= ?",
+        )
+        .bind(state)
+        .bind(next_attempt_at)
+        .bind(last_outcome)
+        .bind(next_attempt_at.is_none().then_some(now))
+        .bind(lease.id)
+        .bind(&lease.idempotency_key)
+        .bind(lease.attempt)
+        .bind(lease.expires_at)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(changed.rows_affected() == 1)
+    }
+
+    pub async fn notification_deliveries(&self, evaluation_id: i64) -> Result<Vec<DeliveryStatus>> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query_scalar::<_, i64>("SELECT id FROM advisory_evaluations WHERE id = ?")
+            .bind(evaluation_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .with_context(|| format!("evaluation {evaluation_id} does not exist"))?;
+        let rows = sqlx::query_as::<_, DeliveryStatus>(
+            "SELECT deliveries.*, snapshots.target_id FROM notification_deliveries AS deliveries
+             JOIN advisory_evaluations AS evaluations ON evaluations.id = deliveries.evaluation_id
+             JOIN provider_scans AS scans ON scans.id = evaluations.scan_id
+             JOIN inventory_snapshots AS snapshots ON snapshots.id = scans.snapshot_id
+             WHERE deliveries.evaluation_id = ? ORDER BY deliveries.id",
+        )
+        .bind(evaluation_id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(rows)
+    }
+}
+
+pub(crate) fn is_destination_name(destination: &str) -> bool {
+    destination.len() <= 64
+        && destination
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && destination
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn validate_destinations(destinations: &[String]) -> Result<Vec<&str>> {
+    ensure!(
+        destinations.len() <= MAX_DESTINATIONS,
+        "notification destination list exceeds {MAX_DESTINATIONS} entries"
+    );
+    let mut seen = BTreeSet::new();
+    let mut unique = Vec::new();
+    for (index, name) in destinations.iter().map(String::as_str).enumerate() {
+        ensure!(
+            is_destination_name(name),
+            "invalid notification destination at position {}",
+            index + 1
+        );
+        if seen.insert(name) {
+            unique.push(name);
+        }
+    }
+    Ok(unique)
+}
+
+fn validate_timestamp(now: i64) -> Result<()> {
+    ensure!(
+        (0..=i64::MAX - i64::from(MAX_RETRY_AFTER_SECONDS)).contains(&now),
+        "notification delivery time is outside the supported Unix timestamp range"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{InventoryContext, InventoryOrigin};
+
+    fn names(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    async fn evaluation(store: &Store) -> Result<(i64, i64)> {
+        let target = store.add_target("Example app", "test", None).await?.id;
+        let snapshot = store
+            .import_inventory(
+                target,
+                b"inventory",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        store.record_scan(&snapshot, "OSV", b"scan").await?;
+        let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
+        let evaluation = store
+            .record_evaluation(target, &scan, 0, b"{}", &[], None)
+            .await?;
+        Ok((target, evaluation))
+    }
+
+    #[tokio::test]
+    async fn validates_enqueue_and_preserves_existing_publication_rows() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("notifications.db")).await?;
+        let (target, evaluation) = evaluation(&store).await?;
+        assert!(
+            store
+                .enqueue_notification(evaluation + 1, &names(&["team-a"]), 100)
+                .await
+                .is_err()
+        );
+        assert!(store.notification_deliveries(evaluation + 1).await.is_err());
+        assert!(
+            store
+                .enqueue_notification(evaluation, &names(&["team-a", "https://sample.test"]), 100)
+                .await
+                .is_err()
+        );
+        assert!(store.notification_deliveries(evaluation).await?.is_empty());
+
+        let destinations = names(&["team-b", "team-a", "team-b"]);
+        let ids = store
+            .enqueue_notification(evaluation, &destinations, 100)
+            .await?;
+        assert_eq!(ids.len(), 2);
+        let lease = store.claim_notification(100, &destinations).await?.unwrap();
+        assert_eq!(lease.target_id, target);
+        assert_eq!(lease.destination, "team-b");
+        assert!(
+            store
+                .complete_notification(&lease, 101, DeliveryOutcome::Delivered)
+                .await?
+        );
+        assert_eq!(
+            store
+                .enqueue_notification(evaluation, &destinations, 200)
+                .await?,
+            ids
+        );
+        let deliveries = store.notification_deliveries(evaluation).await?;
+        assert_ne!(deliveries[0].idempotency_key, deliveries[1].idempotency_key);
+        assert_eq!(deliveries[0].idempotency_key, lease.idempotency_key);
+        assert_eq!(deliveries[0].state, "delivered");
+        assert_eq!(deliveries[0].finished_at, Some(101));
+        assert_eq!(deliveries[1].state, "pending");
+        assert_eq!(deliveries[1].next_attempt_at, Some(100));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retries_only_the_failed_route_after_reopening() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("notifications.db");
+        let store = Store::open(&path).await?;
+        let (_, evaluation) = evaluation(&store).await?;
+        let all = names(&["team-a", "team-b"]);
+        store.enqueue_notification(evaluation, &all, 100).await?;
+        assert!(
+            store
+                .claim_notification(100, &names(&["disabled"]))
+                .await?
+                .is_none()
+        );
+        let a = store.claim_notification(100, &all).await?.unwrap();
+        let b = store.claim_notification(100, &all).await?.unwrap();
+        assert!(
+            store
+                .complete_notification(&a, 101, DeliveryOutcome::Delivered)
+                .await?
+        );
+        assert!(
+            store
+                .complete_notification(
+                    &b,
+                    101,
+                    DeliveryOutcome::Retry {
+                        retry_after: Some(7_200)
+                    }
+                )
+                .await?
+        );
+        store.pool.close().await;
+
+        let reopened = Store::open(&path).await?;
+        assert!(reopened.claim_notification(3_700, &all).await?.is_none());
+        let retry = reopened.claim_notification(3_701, &all).await?.unwrap();
+        assert_eq!(retry.destination, "team-b");
+        assert_eq!(retry.attempt, 2);
+        assert_eq!(retry.idempotency_key, b.idempotency_key);
+        assert!(
+            !reopened
+                .complete_notification(&b, 3_702, DeliveryOutcome::Delivered)
+                .await?
+        );
+        assert!(
+            reopened
+                .complete_notification(&retry, 3_702, DeliveryOutcome::PermanentFailure)
+                .await?
+        );
+        let rows = reopened.notification_deliveries(evaluation).await?;
+        assert_eq!(rows[0].last_outcome.as_deref(), Some("delivered"));
+        assert_eq!(rows[1].last_outcome.as_deref(), Some("permanent_failure"));
+        assert!(reopened.claim_notification(4_000, &all).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fences_competing_workers_and_marks_an_expired_final_lease_terminal() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("notifications.db");
+        let left = Store::open(&path).await?;
+        let right = Store::open(&path).await?;
+        let (_, evaluation) = evaluation(&left).await?;
+        let destinations = names(&["team-a"]);
+        left.enqueue_notification(evaluation, &destinations, 100)
+            .await?;
+        let (a, b) = tokio::join!(
+            left.claim_notification(100, &destinations),
+            right.claim_notification(100, &destinations)
+        );
+        let (a, b) = (a?, b?);
+        assert_ne!(a.is_some(), b.is_some());
+        let mut lease = a.or(b).unwrap();
+        while lease.attempt < MAX_ATTEMPTS {
+            let now = lease.expires_at;
+            let replacement = right.claim_notification(now, &destinations).await?.unwrap();
+            assert!(
+                !left
+                    .complete_notification(&lease, now, DeliveryOutcome::Delivered)
+                    .await?
+            );
+            assert_eq!(replacement.attempt, lease.attempt + 1);
+            assert_eq!(replacement.idempotency_key, lease.idempotency_key);
+            lease = replacement;
+        }
+        assert!(
+            left.claim_notification(lease.expires_at, &[])
+                .await?
+                .is_none()
+        );
+        let statuses = right.notification_deliveries(evaluation).await?;
+        assert_eq!(statuses[0].state, "failed");
+        assert_eq!(statuses[0].finished_at, Some(lease.expires_at));
+        assert_eq!(statuses[0].last_outcome.as_deref(), Some("lease_expired"));
+        assert!(
+            right
+                .claim_notification(lease.expires_at + 1, &destinations)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+}

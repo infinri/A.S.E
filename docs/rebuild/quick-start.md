@@ -1,5 +1,7 @@
 # Rust development preview
 
+See [notification outbox](notifications.md) for explicitly routing saved evaluations.
+
 Run from this checkout with Rust 1.100.1, a C toolchain for bundled SQLite,
 and access to the locked Rust dependencies. A.S.E. can read inventories and
 evaluate manually supplied risk signals without PHP, Dependency-Track or a
