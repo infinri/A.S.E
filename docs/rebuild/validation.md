@@ -142,6 +142,30 @@ unshare -Urn cargo test --locked --test cli grype_matches_affected -- --ignored
 Use the fixture and Syft exports in the previous section. The preseeded
 database must still meet Grype's age check for a live replay.
 
+### Local provider management
+
+```sh
+cargo test --locked --test cli provider_configuration_checks_pins_without_running_or_opening_storage
+cargo test --locked --test cli local_provider_requires_trust_before_opening_database
+cargo test --locked discovery::tests
+```
+
+The provider configuration test uses inert bytes and a synthetic schema 6
+cache layout. It verifies the executable pin, tampered bytes, a missing
+cache file, and rejection of a single-sided CLI override. It verifies that
+these checks and a rejected trust request leave the database absent. The
+opt-in Grype regression above also runs configured Syft and Grype against
+the covered Debian fixtures. Filesystem verification and cache data
+integrity remain independently exercised.
+
+Linux verification passed the default 74 tests, formatting, strict Clippy
+and the locked release build with Rust 1.100.1. The opt-in Debian regression passed in a
+disconnected network namespace using the published-checksum-verified Linux
+archives for Syft 1.57.2 and Grype 0.122.0 and the schema 6.1.10 cache noted
+above. It checked configured discovery and scanning, distinguished the
+affected and fixed fixture, and retained the saved report after a corrupt
+cache attempt.
+
 ## Leased scheduling
 
 Linux formatting, Clippy, 53 offline tests and the locked release build

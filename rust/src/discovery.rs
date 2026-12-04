@@ -144,6 +144,34 @@ pub(crate) fn stage_verified_provider(
     temp: &Path,
     name: &'static str,
 ) -> Result<PathBuf> {
+    // Execute the private copy so checking and opening an operator path are
+    // never performed against two separate versions of the executable.
+    let executable = temp.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let mut staged =
+        File::create_new(&executable).with_context(|| format!("staging {name} executable"))?;
+    copy_verified_provider(provider, expected_sha256, name, &mut staged)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(executable)
+}
+
+pub(crate) fn verify_provider(
+    provider: &Path,
+    expected_sha256: &str,
+    name: &'static str,
+) -> Result<()> {
+    copy_verified_provider(provider, expected_sha256, name, &mut std::io::sink())
+}
+
+fn copy_verified_provider(
+    provider: &Path,
+    expected_sha256: &str,
+    name: &'static str,
+    destination: &mut impl Write,
+) -> Result<()> {
     ensure!(
         provider.is_absolute(),
         "{name} executable path must be absolute"
@@ -164,11 +192,6 @@ pub(crate) fn stage_verified_provider(
         "{name} provider must be a regular file of at most 256 MiB"
     );
 
-    // Execute the private copy so checking and opening an operator path are
-    // never performed against two separate versions of the executable.
-    let executable = temp.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let mut staged =
-        File::create_new(&executable).with_context(|| format!("staging {name} executable"))?;
     let mut hasher = Sha256::new();
     let mut chunk = [0; 16 * 1024];
     let mut remaining = PROVIDER_LIMIT;
@@ -183,7 +206,7 @@ pub(crate) fn stage_verified_provider(
             .checked_sub(count as u64)
             .with_context(|| format!("{name} provider exceeded the 256 MiB size limit"))?;
         hasher.update(&chunk[..count]);
-        staged
+        destination
             .write_all(&chunk[..count])
             .with_context(|| format!("writing verified copy of {name}"))?;
     }
@@ -191,12 +214,7 @@ pub(crate) fn stage_verified_provider(
         format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected_sha256),
         "{name} executable SHA-256 did not match its configured digest"
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        staged.set_permissions(fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(executable)
+    Ok(())
 }
 
 fn syft_command(executable: &Path, temp: &Path, kind: SourceKind, path: &Path) -> Command {

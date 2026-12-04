@@ -218,7 +218,7 @@ pub async fn scan_cyclonedx(
     parse_report(&output, &cache, inventory_components)
 }
 
-fn resolve_cache(path: &Path) -> Result<PathBuf> {
+pub(crate) fn resolve_cache(path: &Path) -> Result<PathBuf> {
     ensure!(
         path.is_absolute(),
         "Grype database cache path must be absolute"

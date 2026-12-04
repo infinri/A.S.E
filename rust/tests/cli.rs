@@ -497,6 +497,66 @@ fn reevaluates_a_saved_match_without_reimporting_or_rescanning() {
 }
 
 #[test]
+fn provider_configuration_checks_pins_without_running_or_opening_storage() {
+    use sha2::{Digest, Sha256};
+
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    let executable = dir.join("inert-provider");
+    let cache = dir.join("cache");
+    let fixture = b"fixture bytes, deliberately not an executable";
+    fs::write(&executable, fixture).unwrap();
+    fs::create_dir_all(cache.join("6")).unwrap();
+    let digest = format!("{:x}", Sha256::digest(fixture));
+    let config = toml::to_string(&json!({
+        "providers": {
+            "syft": { "executable": executable, "sha256": digest },
+            "grype": { "executable": executable, "sha256": digest, "db_cache": cache }
+        }
+    }))
+    .unwrap();
+    fs::write(dir.join("ase.toml"), config).unwrap();
+    let command = |args: &[&str]| {
+        let mut full = vec!["--config", "ase.toml"];
+        full.extend_from_slice(args);
+        run(dir, &full)
+    };
+    let listed = json_output(command(&["provider", "list"]));
+    assert_eq!(listed["syft"]["configured"], true);
+    assert_eq!(listed["grype"]["configured"], true);
+    let syft = json_output(command(&["provider", "verify", "syft"]));
+    assert_eq!(syft["sha256_verified"], true);
+    assert_eq!(syft["grype_cache_layout_checked"], false);
+    let missing = command(&["provider", "verify", "grype"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("preseed Grype"));
+    fs::write(cache.join("6/vulnerability.db"), b"cache layout fixture").unwrap();
+    let grype = json_output(command(&["provider", "verify", "grype"]));
+    assert_eq!(grype["sha256_verified"], true);
+    assert_eq!(grype["grype_cache_layout_checked"], true);
+
+    let denied = command(&["discover", ".", "--target", "1"]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--trusted-source"));
+    let split_pin = command(&[
+        "discover",
+        ".",
+        "--target",
+        "1",
+        "--trusted-source",
+        "--syft",
+        executable.to_str().unwrap(),
+    ]);
+    assert!(!split_pin.status.success());
+    assert!(String::from_utf8_lossy(&split_pin.stderr).contains("--syft-sha256"));
+    fs::write(&executable, b"changed provider bytes").unwrap();
+    let tampered = command(&["provider", "verify", "syft"]);
+    assert!(!tampered.status.success());
+    assert!(String::from_utf8_lossy(&tampered.stderr).contains("SHA-256 did not match"));
+    assert!(!dir.join("ase.db").exists());
+}
+
+#[test]
 fn local_provider_requires_trust_before_opening_database() {
     let temporary = tempdir().unwrap();
     let dir = temporary.path();
@@ -534,22 +594,31 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     let cache = setting("ASE_TEST_GRYPE_CACHE");
     let affected = setting("ASE_TEST_OCI_ARCHIVE");
     let fixed = setting("ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE");
+    fs::write(
+        dir.join("ase.toml"),
+        toml::to_string(&json!({
+            "providers": {
+                "syft": { "executable": syft, "sha256": syft_sha },
+                "grype": { "executable": grype, "sha256": grype_sha, "db_cache": cache }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     json_output(run(dir, &["add", "demo:debian-12"]));
 
     let discover = |archive: &str| {
         json_output(run(
             dir,
             &[
+                "--config",
+                "ase.toml",
                 "discover",
                 archive,
                 "--target",
                 "1",
                 "--source-kind",
                 "oci-archive",
-                "--syft",
-                &syft,
-                "--syft-sha256",
-                &syft_sha,
                 "--trusted-source",
             ],
         ))
@@ -582,7 +651,19 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
             })
     };
     let first_snapshot = discover(&affected);
-    let first = json_output(run(dir, &grype_args(&cache)));
+    let first = json_output(run(
+        dir,
+        &[
+            "--config",
+            "ase.toml",
+            "scan",
+            "--target",
+            "1",
+            "--provider",
+            "grype",
+            "--trusted-provider-data",
+        ],
+    ));
     assert!(matched(&first));
     assert_eq!(first["report"]["snapshot_id"], first_snapshot["id"]);
     assert_eq!(

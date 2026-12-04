@@ -10,6 +10,7 @@ mod inventory;
 mod notify;
 mod osv;
 mod priority;
+mod provider_setup;
 mod providers;
 mod remediation;
 mod scan;
@@ -27,6 +28,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::inventory::{Inventory, parse_inventory};
+use crate::provider_setup::LocalProvider;
 use crate::providers::{AdvisoryProvider, Osv};
 use crate::scan::require_snapshot;
 use crate::schedule::ScheduleCommand;
@@ -73,6 +75,11 @@ impl ScanProvider {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect configuration and executable pins for local providers.
+    Provider {
+        #[command(subcommand)]
+        command: provider_setup::ProviderCommand,
+    },
     /// Queue, inspect, and deliver notifications for saved advisory evaluations.
     Notify {
         #[command(subcommand)]
@@ -113,11 +120,12 @@ enum Command {
         source_kind: DiscoverySource,
         #[arg(long)]
         target: i64,
-        #[arg(long)]
-        syft: PathBuf,
+        /// Override the configured Syft executable.
+        #[arg(long, requires = "syft_sha256")]
+        syft: Option<PathBuf>,
         /// Expected SHA-256 of the extracted Syft executable.
-        #[arg(long)]
-        syft_sha256: String,
+        #[arg(long, requires = "syft")]
+        syft_sha256: Option<String>,
         /// Approve running the verified provider with local user permissions and this trusted source.
         #[arg(long, visible_alias = "trusted-directory")]
         trusted_source: bool,
@@ -216,13 +224,13 @@ enum Command {
         #[arg(long)]
         allow_provider_upload: bool,
         /// Absolute path to a verified Grype executable.
-        #[arg(long, required_if_eq("provider", "grype"))]
+        #[arg(long, requires = "grype_sha256")]
         grype: Option<PathBuf>,
         /// Expected SHA-256 of the extracted Grype executable.
-        #[arg(long, required_if_eq("provider", "grype"))]
+        #[arg(long, requires = "grype")]
         grype_sha256: Option<String>,
         /// Absolute path to a trusted, preseeded Grype schema 6 cache.
-        #[arg(long, required_if_eq("provider", "grype"))]
+        #[arg(long)]
         grype_db_cache: Option<PathBuf>,
         /// Approve running Grype against the selected local inventory and cache.
         #[arg(long)]
@@ -358,10 +366,15 @@ async fn run(cli: Cli) -> Result<()> {
     };
 
     let config = Config::load(cli.config.as_deref())?;
+    if let Command::Provider { command } = command {
+        return print_json(&config.providers.execute(command).await?);
+    }
     let path = cli.database.as_deref().unwrap_or(config.database_path());
     let store = Store::open(path).await?;
     match command {
-        Command::Prioritize { .. } => unreachable!("handled before opening storage"),
+        Command::Prioritize { .. } | Command::Provider { .. } => {
+            unreachable!("handled before opening storage")
+        }
         Command::Notify { command } => match command {
             notify::NotifyCommand::Enqueue {
                 evaluation,
@@ -421,13 +434,18 @@ async fn run(cli: Cli) -> Result<()> {
             syft_sha256,
             ..
         } => {
+            let (syft, syft_sha256) = config.providers.executable(
+                LocalProvider::Syft,
+                syft.as_deref(),
+                syft_sha256.as_deref(),
+            )?;
             store.current_snapshot(target).await?;
             let raw = match source_kind {
                 DiscoverySource::Directory => {
-                    discovery::discover_directory(&path, &syft, &syft_sha256).await?
+                    discovery::discover_directory(&path, syft, syft_sha256).await?
                 }
                 DiscoverySource::OciArchive => {
-                    discovery::discover_oci_archive(&path, &syft, &syft_sha256).await?
+                    discovery::discover_oci_archive(&path, syft, syft_sha256).await?
                 }
             };
             save_inventory(
@@ -528,19 +546,15 @@ async fn run(cli: Cli) -> Result<()> {
             grype_db_cache,
             ..
         } => {
+            let (grype, grype_sha256) = config.providers.executable(
+                LocalProvider::Grype,
+                grype.as_deref(),
+                grype_sha256.as_deref(),
+            )?;
+            let cache = config.providers.grype_cache(grype_db_cache.as_deref())?;
             let snapshot = require_snapshot(&store, target).await?;
             let inventory = store.inventory_for_snapshot(snapshot.id).await?;
-            let output = grype::scan_cyclonedx(
-                &inventory,
-                grype.as_deref().context("Grype executable is required")?,
-                grype_sha256
-                    .as_deref()
-                    .context("Grype executable digest is required")?,
-                grype_db_cache
-                    .as_deref()
-                    .context("Grype database cache is required")?,
-            )
-            .await?;
+            let output = grype::scan_cyclonedx(&inventory, grype, grype_sha256, cache).await?;
             let report = serde_json::json!({
                 "target": target,
                 "snapshot_id": snapshot.id,

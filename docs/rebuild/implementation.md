@@ -167,6 +167,20 @@ beyond CycloneDX JSON, additional architecture and platform provider runs,
 and cross-provider enrichment and attribution. Retain provider provenance and
 explicit coverage in any future unified lifecycle.
 
+### V2 local provider configuration checkpoint
+
+Syft and Grype settings support persistent local executable pins.
+The provider management CLI checks configured executable digests without
+running the binaries or opening the database. Grype also checks the approved
+cache layout. Discovery and scanning still stage verified copies, require
+the appropriate trust flags and validate provider output. Installation and
+updates use the operator's independently verified release artifacts.
+See [provider setup](local-providers.md) for provenance checks and commands.
+
+This checkpoint covers local configuration and verification. Guided
+installation and live qualification of provider executables and cache
+versions across supported platforms remain in the V2 acceptance scope.
+
 ### Leased evaluation schedule checkpoint
 
 The SQLite schedule records one OSV evaluation interval per target. A

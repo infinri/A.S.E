@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::input::read_limited;
 use crate::notify::Destination;
+use crate::provider_setup::LocalProviders;
 use crate::store::notifications::{MAX_DESTINATIONS, is_destination_name};
 
 pub type NotificationRoutes = BTreeMap<String, OwnerRoute>;
@@ -33,6 +34,7 @@ const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     database: Database,
+    pub providers: LocalProviders,
     pub notifications: BTreeMap<String, Destination>,
     pub notification_routes: NotificationRoutes,
 }
