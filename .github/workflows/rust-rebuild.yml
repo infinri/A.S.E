@@ -2,7 +2,7 @@ name: Rust rebuild checks
 
 on:
   push:
-    branches: ['ase/**']
+    branches: ['master', 'ase/**']
   pull_request:
     paths:
       - 'Cargo.*'
