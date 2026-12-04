@@ -1,8 +1,9 @@
-# PostgreSQL inventory profile
+# PostgreSQL inventory and advisory evidence
 
 A.S.E. can register targets and import, inspect and export SBOMs in a dedicated
-PostgreSQL database. Use SQLite for scanning, scheduling, advisory lifecycle
-and notification work.
+PostgreSQL database. It also stores OSV and Grype scan reports, manual
+OSV evaluations, occurrence history, and time-limited exceptions. Use SQLite
+for scheduled evaluation, notifications and verified remediation.
 
 Create a dedicated database and own it with the A.S.E. account. Give that
 account access to create and migrate objects in the dedicated public schema.
@@ -57,9 +58,8 @@ The shared test starts concurrent initializers, races two imports that use
 the same content with different contexts, retries both imports, and verifies
 exact bytes and persisted provenance from later invocations. It also checks
 that invalid inventory leaves the current head intact. The PostgreSQL
-profile is an inventory milestone. Server-backed scan and advisory
-transactions, scheduling, notifications, and the MariaDB and MySQL adapters
-remain part of the database acceptance gate.
+advisory contract is documented below. Scheduling, notifications, remediation
+and four-database parity remain part of the database acceptance gate.
 
 The contract passed on PostgreSQL 17.12 with a dedicated loopback TLS endpoint
 and SCRAM authentication. An additional fixture test constrained
@@ -84,3 +84,38 @@ target, then drop the constraint and retry the same import.
 ```sql
 ALTER TABLE inventory_heads DROP CONSTRAINT reject_fixture_inventory_head;
 ```
+
+## Advisory evidence and exception contract
+
+Use the same provider-upload and advisory-lookup options as SQLite.
+For offline Grype reports, configure a verified provider and cache and use
+the explicit trusted-provider-data option.
+
+```sh
+ase --config ase.toml scan --target 1 --allow-provider-upload
+ase --config ase.toml findings --target 1
+ase --config ase.toml evaluate --target 1 --allow-advisory-lookup
+ase --config ase.toml lifecycle --target 1 --report
+ase --config ase.toml exception list --target 1 --occurrence 1
+```
+
+PostgreSQL migrations 0002 and 0003 add scan evidence, evaluations,
+occurrences, and expiring exceptions. They preserve existing inventory
+rows and provenance. Same-target writers take the inventory target lock
+before comparing the selected observation, scan generation or active
+exception. These writes explicitly use read-committed isolation so a worker
+waiting for the lock observes the preceding commit even if the database
+default is repeatable read. The lifecycle view reads evaluations and occurrences from a
+single database snapshot. SQLite and PostgreSQL share CLI orchestration,
+risk calculations, exception validation and report rendering.
+
+```sh
+cargo test --locked sqlite_advisory_persistence_contract
+cargo test --locked postgres_advisory_persistence_contract -- --ignored
+```
+
+The shared contract races OSV result writes and evaluation commits, rejects
+an evaluation superseded by a new scan, checks exact-selector absence,
+and tests concurrent exception grants and scoped revocation. Hosted
+notification delivery and scheduled PostgreSQL evaluation need their
+remaining persistence and parity work.

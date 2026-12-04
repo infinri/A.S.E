@@ -294,3 +294,20 @@ no notifications.
 
 On Linux with Rust 1.100.1, formatting, strict Clippy, 75 default tests
 and the opt-in live rollback scenario passed.
+
+### Shared advisory and exception contract
+
+Run the SQLite and opt-in PostgreSQL advisory contracts listed in
+[postgresql-inventory.md](postgresql-inventory.md). These tests use inert
+provider evidence and a disposable database. They cover competing scan
+publications, concurrent evaluations, stale evaluation fencing, exact
+selector absence, active exception visibility and target-scoped revocation.
+
+Rust 1.100.1 on Linux passed strict Clippy and 79 default tests.
+The advisory and inventory contracts also passed against PostgreSQL 17.12
+using a local TLS certificate chain and SCRAM authentication.
+
+The inventory and advisory contracts also passed with the PostgreSQL
+fixture's database default set to repeatable read. The writer pins read
+committed before taking the target lock. A separate CLI smoke persisted
+a public OSV scan and evaluation and verified exception grant and revocation.

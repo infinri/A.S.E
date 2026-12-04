@@ -319,3 +319,20 @@ per supported provider. Follow the hosted delivery procedure in
 [notifications.md](notifications.md) with approved endpoints and credentials.
 Server database parity, remaining discovery, guided installation, operations,
 API/dashboard and V2 performance and security gates remain open.
+
+### PostgreSQL advisory evidence
+
+Master at `4497ee7` contains PRs #14, #15 and #16. Its [combined Rust
+matrix](https://github.com/infinri/A.S.E/actions/runs/47422888270) passed on
+Ubuntu 24.04, macOS and Windows.
+
+The PostgreSQL evidence checkpoint uses the same scan, assessment and
+exception command paths as SQLite. PostgreSQL-specific transactional
+operations and migrations persist current and historical evidence.
+[PostgreSQL validation](postgresql-inventory.md) gives the shared test
+commands and operational scope. Next port the leased schedule and verify
+rematch fencing before connecting notification routing to that transaction.
+Then port the outbox, per-destination lease recovery and verified
+remediation transitions. Run the shared contracts on each adopted backend
+before claiming four-database parity. Remaining discovery, provider
+installation, guided setup, API/dashboard and V2 qualification remain open.

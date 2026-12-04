@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::inventory::{Inventory, parse_inventory};
 use crate::providers::AdvisoryProvider;
-use crate::store::{Snapshot, Store, schedule::EvaluationLease};
+use crate::store::{Snapshot, advisory::AdvisoryStore, schedule::EvaluationLease};
 
 #[derive(Serialize)]
 struct Coverage {
@@ -53,10 +53,17 @@ fn provider_inputs(
     (inputs, coverage)
 }
 
-pub async fn require_snapshot(store: &Store, target: i64) -> Result<Snapshot> {
-    store.current_snapshot(target).await?.with_context(|| {
-        format!("target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file")
-    })
+pub async fn require_snapshot<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
+    target: i64,
+) -> Result<Snapshot> {
+    store
+        .into()
+        .current_snapshot(target)
+        .await?
+        .with_context(|| {
+            format!("target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file")
+        })
 }
 
 pub struct MatchOutcome {
@@ -64,12 +71,13 @@ pub struct MatchOutcome {
     pub report: Value,
 }
 
-pub async fn match_osv(
-    store: &Store,
+pub async fn match_osv<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
     target: i64,
     provider: &impl AdvisoryProvider,
     lease: Option<&EvaluationLease>,
 ) -> Result<MatchOutcome> {
+    let store = store.into();
     let snapshot = require_snapshot(store, target).await?;
     if let Some(lease) = lease {
         ensure!(

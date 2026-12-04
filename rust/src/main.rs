@@ -32,6 +32,7 @@ use crate::provider_setup::LocalProvider;
 use crate::providers::{AdvisoryProvider, Osv};
 use crate::scan::require_snapshot;
 use crate::schedule::ScheduleCommand;
+use crate::store::advisory::AdvisoryStore;
 use crate::store::{
     InventoryContext, InventoryOrigin, Snapshot, Store, postgres::PostgresInventory,
 };
@@ -255,7 +256,7 @@ async fn save_inventory(
 }
 
 async fn persist_scan(
-    store: &Store,
+    store: AdvisoryStore<'_>,
     snapshot: &Snapshot,
     provider: &str,
     report: serde_json::Value,
@@ -373,7 +374,18 @@ async fn run(cli: Cli) -> Result<()> {
     }
     let path = cli.database.as_deref().unwrap_or(config.database_path());
     if let Some(postgres) = config.postgres() {
-        return run_postgres_inventory(command, postgres).await;
+        return match command {
+            Command::Exception { .. }
+            | Command::Findings { .. }
+            | Command::Scan { .. }
+            | Command::Evaluate { .. }
+            | Command::Lifecycle { .. } => {
+                let store =
+                    PostgresInventory::open(&postgres.url_env, postgres.tls_ca.as_deref()).await?;
+                run_advisory(command, (&store).into(), &config).await
+            }
+            _ => run_postgres_inventory(command, postgres).await,
+        };
     }
     let store = Store::open(path).await?;
     match command {
@@ -405,9 +417,6 @@ async fn run(cli: Cli) -> Result<()> {
                 Ok(())
             }
         },
-        Command::Exception { command } => {
-            print_json(&store::exceptions::execute(&store, command).await?)
-        }
         Command::Init => print_json(&serde_json::json!({ "database": path, "driver": "sqlite" })),
         Command::Add {
             source,
@@ -462,6 +471,44 @@ async fn run(cli: Cli) -> Result<()> {
             let input = store.inventory_for_snapshot(snapshot.id).await?;
             print_inventory(snapshot, &input, raw)
         }
+        Command::Schedule { command } => print_json(&schedule::configure(&store, command).await?),
+        Command::RunDue {
+            max_jobs,
+            allow_provider_upload,
+            ..
+        } => {
+            let result = schedule::run_due(
+                &store,
+                max_jobs,
+                allow_provider_upload,
+                &Osv,
+                &config.notification_routes,
+            )
+            .await?;
+            print_json(&result)?;
+            ensure!(
+                result.clean(),
+                "one or more scheduled evaluations did not complete"
+            );
+            Ok(())
+        }
+        Command::Remediate {
+            target, occurrence, ..
+        } => print_json(&remediation::verify(&store, target, occurrence).await?),
+        Command::RemediationHistory {
+            target,
+            occurrence,
+            after,
+        } => print_json(&store.remediation_history(target, occurrence, after).await?),
+        command => run_advisory(command, (&store).into(), &config).await,
+    }
+}
+
+async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Config) -> Result<()> {
+    match command {
+        Command::Exception { command } => {
+            print_json(&store::exceptions::execute(store, command).await?)
+        }
         Command::Findings { target, provider } => {
             let Some(scan) = store
                 .latest_scan(target, provider.map(ScanProvider::name))
@@ -487,43 +534,14 @@ async fn run(cli: Cli) -> Result<()> {
             }))
         }
         Command::Evaluate { target, .. } => {
-            print_json(&evaluation::evaluate(&store, target, &Osv, None, None).await?)
-        }
-        Command::Schedule { command } => print_json(&schedule::configure(&store, command).await?),
-        Command::RunDue {
-            max_jobs,
-            allow_provider_upload,
-            ..
-        } => {
-            let result = schedule::run_due(
-                &store,
-                max_jobs,
-                allow_provider_upload,
-                &Osv,
-                &config.notification_routes,
-            )
-            .await?;
-            print_json(&result)?;
-            ensure!(
-                result.clean(),
-                "one or more scheduled evaluations did not complete"
-            );
-            Ok(())
+            print_json(&evaluation::evaluate(store, target, &Osv, None, None).await?)
         }
         Command::Lifecycle {
             target,
             after,
             limit,
             report,
-        } => print_json(&evaluation::lifecycle(&store, target, after, limit, report).await?),
-        Command::Remediate {
-            target, occurrence, ..
-        } => print_json(&remediation::verify(&store, target, occurrence).await?),
-        Command::RemediationHistory {
-            target,
-            occurrence,
-            after,
-        } => print_json(&store.remediation_history(target, occurrence, after).await?),
+        } => print_json(&evaluation::lifecycle(store, target, after, limit, report).await?),
         Command::Scan {
             target,
             provider: ScanProvider::Grype,
@@ -538,7 +556,7 @@ async fn run(cli: Cli) -> Result<()> {
                 grype_sha256.as_deref(),
             )?;
             let cache = config.providers.grype_cache(grype_db_cache.as_deref())?;
-            let snapshot = require_snapshot(&store, target).await?;
+            let snapshot = require_snapshot(store, target).await?;
             let inventory = store.inventory_for_snapshot(snapshot.id).await?;
             let output = grype::scan_cyclonedx(&inventory, grype, grype_sha256, cache).await?;
             let report = serde_json::json!({
@@ -548,14 +566,14 @@ async fn run(cli: Cli) -> Result<()> {
                 "status": "provider_report",
                 "provider_report": output,
             });
-            persist_scan(&store, &snapshot, grype::NAME, report).await
+            persist_scan(store, &snapshot, grype::NAME, report).await
         }
         Command::Scan {
             target,
             provider: ScanProvider::Osv,
             ..
         } => {
-            let outcome = scan::match_osv(&store, target, &Osv, None).await?;
+            let outcome = scan::match_osv(store, target, &Osv, None).await?;
             match outcome.scan_id {
                 Some(id) => {
                     print_json(&serde_json::json!({"scan_id": id, "report": outcome.report}))
@@ -563,6 +581,7 @@ async fn run(cli: Cli) -> Result<()> {
                 None => print_json(&outcome.report),
             }
         }
+        _ => unreachable!("non-advisory commands are handled by their database dispatcher"),
     }
 }
 
@@ -604,7 +623,7 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
                 | Command::Import { .. }
                 | Command::Inventory { .. }
         ),
-        "this command requires SQLite; the current PostgreSQL profile supports inventory registration, import and inspection"
+        "this command requires SQLite; PostgreSQL supports inventory, scans, advisory evidence and exceptions"
     );
     let store = PostgresInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
     match command {

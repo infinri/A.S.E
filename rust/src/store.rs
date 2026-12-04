@@ -1,3 +1,4 @@
+pub mod advisory;
 pub mod exceptions;
 pub mod lifecycle;
 pub mod notifications;

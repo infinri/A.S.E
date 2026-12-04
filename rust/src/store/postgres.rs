@@ -5,7 +5,10 @@ use anyhow::{Context, Result, anyhow, ensure};
 use reqwest::Url;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{FromRow, PgPool, Row};
+use sqlx::{FromRow, PgConnection, PgPool, Row};
+
+mod advisory;
+mod exceptions;
 
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target};
 
@@ -78,11 +81,7 @@ impl PostgresInventory {
 
         // The target row lock orders same-target writes, including retries with
         // different observations of identical bytes. Other targets can proceed.
-        sqlx::query_scalar::<_, i64>("SELECT id FROM targets WHERE id = $1 FOR UPDATE")
-            .bind(target_id)
-            .fetch_optional(&mut *transaction)
-            .await?
-            .with_context(|| format!("target {target_id} does not exist"))?;
+        lock_target(&mut transaction, target_id).await?;
 
         sqlx::query(
             "INSERT INTO inventory_snapshots (target_id, digest, raw, component_count)
@@ -169,6 +168,20 @@ impl PostgresInventory {
             .await?
             .with_context(|| format!("inventory snapshot {snapshot_id} does not exist"))
     }
+}
+
+async fn lock_target(connection: &mut PgConnection, target: i64) -> Result<()> {
+    // A writer waiting on the target row must see the preceding writer's
+    // snapshot and advisory updates, even with a stricter server default.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query_scalar::<_, i64>("SELECT id FROM targets WHERE id = $1 FOR UPDATE")
+        .bind(target)
+        .fetch_optional(connection)
+        .await?
+        .with_context(|| format!("target {target} does not exist"))?;
+    Ok(())
 }
 
 fn connection_options(dsn: &str) -> Result<PgConnectOptions> {
