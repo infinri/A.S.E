@@ -44,7 +44,8 @@ pub struct Config {
 struct Database {
     driver: Driver,
     path: Option<PathBuf>,
-    postgresql: Option<PostgresConfig>,
+    postgresql: Option<ServerDatabaseConfig>,
+    mysql: Option<ServerDatabaseConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +53,8 @@ struct Database {
 enum Driver {
     Sqlite,
     Postgresql,
+    Mysql,
+    Mariadb,
 }
 
 impl Default for Database {
@@ -60,16 +63,19 @@ impl Default for Database {
             driver: Driver::Sqlite,
             path: None,
             postgresql: None,
+            mysql: None,
         }
     }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PostgresConfig {
+pub struct ServerDatabaseConfig {
     pub url_env: String,
     pub tls_ca: Option<PathBuf>,
 }
+
+pub type PostgresConfig = ServerDatabaseConfig;
 
 impl Config {
     pub fn load(path: Option<&Path>) -> Result<Self> {
@@ -87,40 +93,56 @@ impl Config {
             }
         })?;
         let base = path.parent().context("configuration path has no parent")?;
-        match config.database.driver {
-            Driver::Sqlite => {
-                ensure!(
-                    config.database.postgresql.is_none(),
-                    "PostgreSQL settings require driver = \"postgresql\""
-                );
-                let database = config.database.path.get_or_insert_with(|| "ase.db".into());
-                if !database.is_absolute() {
-                    *database = base.join(&database);
+        ensure!(
+            config.database.postgresql.is_none()
+                || matches!(config.database.driver, Driver::Postgresql),
+            "PostgreSQL settings require driver = \"postgresql\""
+        );
+        ensure!(
+            config.database.mysql.is_none()
+                || matches!(config.database.driver, Driver::Mysql | Driver::Mariadb),
+            "MySQL settings require driver = \"mysql\" or \"mariadb\""
+        );
+        let server =
+            match config.database.driver {
+                Driver::Sqlite => {
+                    let database = config.database.path.get_or_insert_with(|| "ase.db".into());
+                    if !database.is_absolute() {
+                        *database = base.join(&database);
+                    }
+                    None
                 }
-            }
-            Driver::Postgresql => {
-                ensure!(
-                    config.database.path.is_none(),
-                    "PostgreSQL uses a URL environment variable instead of a database path"
-                );
-                let postgres =
+                Driver::Postgresql => Some((
+                    "PostgreSQL",
                     config.database.postgresql.as_mut().context(
                         "PostgreSQL requires a database.postgresql configuration section",
-                    )?;
-                ensure!(
-                    !postgres.url_env.is_empty()
-                        && postgres.url_env.len() <= 128
-                        && postgres.url_env.bytes().all(|byte| byte == b'_'
-                            || byte.is_ascii_uppercase()
-                            || byte.is_ascii_digit())
-                        && !postgres.url_env.as_bytes()[0].is_ascii_digit(),
-                    "invalid PostgreSQL URL environment variable name"
-                );
-                if let Some(path) = &mut postgres.tls_ca
-                    && !path.is_absolute()
-                {
-                    *path = base.join(&path);
-                }
+                    )?,
+                )),
+                Driver::Mysql | Driver::Mariadb => Some((
+                    "MySQL or MariaDB",
+                    config.database.mysql.as_mut().context(
+                        "MySQL and MariaDB require a database.mysql configuration section",
+                    )?,
+                )),
+            };
+        if let Some((name, server)) = server {
+            ensure!(
+                config.database.path.is_none(),
+                "{name} uses a URL environment variable instead of a database path"
+            );
+            ensure!(
+                !server.url_env.is_empty()
+                    && server.url_env.len() <= 128
+                    && server.url_env.bytes().all(|byte| byte == b'_'
+                        || byte.is_ascii_uppercase()
+                        || byte.is_ascii_digit())
+                    && !server.url_env.as_bytes()[0].is_ascii_digit(),
+                "invalid {name} URL environment variable name"
+            );
+            if let Some(path) = &mut server.tls_ca
+                && !path.is_absolute()
+            {
+                *path = base.join(&path);
             }
         }
         for (owner, route) in &config.notification_routes {
@@ -150,5 +172,14 @@ impl Config {
 
     pub fn postgres(&self) -> Option<&PostgresConfig> {
         self.database.postgresql.as_ref()
+    }
+
+    pub fn mysql(&self) -> Option<(&'static str, &ServerDatabaseConfig)> {
+        let driver = match self.database.driver {
+            Driver::Mysql => "mysql",
+            Driver::Mariadb => "mariadb",
+            _ => return None,
+        };
+        self.database.mysql.as_ref().map(|config| (driver, config))
     }
 }

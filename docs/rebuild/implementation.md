@@ -298,6 +298,16 @@ before the wider V2 installation, provider management and API acceptance
 work. Hosted notification and deployment verification need approved
 endpoints, relay credentials and representative deployed artifacts.
 
+### MySQL-protocol inventory checkpoint
+
+MySQL and MariaDB share one SQLx adapter and InnoDB migration for target and
+inventory persistence. Both also use the existing server inventory commands
+and the same test contract as SQLite and PostgreSQL. The
+[MySQL/MariaDB inventory guide](mysql-inventory.md) covers TLS, credentials,
+migration recovery and contract reproduction. Scan, intelligence, scheduling,
+exceptions, remediation, and notification parity remain open across the server
+profiles.
+
 ### Verified OSV remediation checkpoint
 
 Master at `29bd452` contains owner routing and TLS SMTP deliveries from

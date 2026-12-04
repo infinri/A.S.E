@@ -1,0 +1,56 @@
+# MySQL and MariaDB inventory profiles
+
+Both profiles use one SQLx MySQL-protocol adapter and InnoDB migration. The
+inventory contract is shared with SQLite and PostgreSQL. It covers target
+registration, SBOM import, provenance inspection and exact raw export.
+Use SQLite for other workflows while server persistence parity is in progress.
+
+Create a dedicated database with a user permitted to migrate and write it.
+Use a certificate matching the server hostname. Set the connection URL in
+the environment, for example `mysql://user:password@db.example.org:3306/ase`.
+Percent-encode special characters in credentials. The optional `tls_ca`
+path is relative to the config. If omitted, the system trust store is used.
+Query and fragment parameters are rejected so the connection URL cannot
+override hostname verification or select a local socket.
+
+```toml
+[database]
+driver = "mariadb" # use "mysql" for MySQL
+
+[database.mysql]
+url_env = "ASE_MYSQL_URL"
+tls_ca = "database-ca.pem"
+```
+
+```sh
+ase --config ase.toml init
+ase --config ase.toml add repo:storefront --owner commerce
+ase --config ase.toml import deployment.cdx.json --target 1 --context deployed
+ase --config ase.toml inventory --target 1 --raw > stored.cdx.json
+```
+
+The SQLx migrator serializes concurrent initialization. InnoDB transactions
+serialize writes by target and commit the snapshot, observation and selected
+head together. MySQL-protocol DDL can commit separately from bookkeeping.
+SQLx records an interrupted migration as dirty and later invocations fail
+closed. Restore the dedicated database from a known-good backup, or rebuild
+a disposable testing database before retrying. Provision `max_allowed_packet`
+above the maximum accepted SBOM payload and protocol overhead.
+
+## Reproduce the shared contract
+
+Set `ASE_TEST_MYSQL_URL` and `ASE_TEST_MARIADB_URL` to dedicated TLS test
+databases. Set `ASE_TEST_MYSQL_CA_FILE` and `ASE_TEST_MARIADB_CA_FILE` when
+the fixture certificates use a private CA.
+
+```sh
+cargo test --locked --test cli sqlite_inventory_database_contract
+cargo test --locked --test cli postgres_inventory_database_contract -- --ignored
+cargo test --locked --test cli mysql_inventory_database_contract -- --ignored
+cargo test --locked --test cli mariadb_inventory_database_contract -- --ignored
+```
+
+The contract runs concurrent first initialization, races imports of the same
+SBOM with different observation contexts, retries imports, and checks that
+subsequent invocations preserve the selected provenance and exact raw bytes.
+It verifies that malformed input leaves the current head intact.
