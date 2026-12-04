@@ -273,3 +273,25 @@ Qualify parity and concurrency across SQLite, PostgreSQL, MySQL and MariaDB
 before the wider V2 installation, provider management and API acceptance
 work. Hosted notification and deployment verification need approved
 endpoints, relay credentials and representative deployed artifacts.
+
+### Verified OSV remediation checkpoint
+
+Master at `29bd452` contains owner routing and TLS SMTP deliveries from
+PR #12 and transactional exception suppression from PR #13. The push
+workflow covers Ubuntu 24.04, macOS and Windows.
+
+Migration 0010 adds remediation history. Resolution requires a current
+complete OSV scan of a newer deployed observation and positive matching
+package/version evidence from a published fixed event. The selected scan
+and affected evaluation are fenced from concurrent changes. Later matched
+deployed evidence reopens the episode and rearms routed notifications in
+the same transaction. A clean scan or declaration alone cannot resolve a
+finding. The procedure and coverage limits are in [remediation.md](remediation.md).
+
+Continue with provider-qualified verification of later fixed releases,
+Grype distro evidence and cross-provider reopening. Preserve scan provenance
+and the exact advisory decision; add affected, fixed and rollback fixtures
+per supported provider. Follow the hosted delivery procedure in
+[notifications.md](notifications.md) with approved endpoints and credentials.
+Server database parity, remaining discovery, guided installation, operations,
+API/dashboard and V2 performance and security gates remain open.

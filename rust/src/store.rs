@@ -1,6 +1,7 @@
 pub mod exceptions;
 pub mod lifecycle;
 pub mod notifications;
+pub mod remediation;
 pub mod schedule;
 
 use std::fs::{File, OpenOptions, TryLockError};

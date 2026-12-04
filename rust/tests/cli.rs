@@ -197,6 +197,95 @@ fn live_osv_distinguishes_fixed_version_and_keeps_snapshot_provenance() {
     assert_eq!(findings["current_inventory"], true);
 }
 
+#[test]
+#[ignore = "queries public OSV, KEV and EPSS endpoints for a public npm fixture"]
+fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    json_output(run(dir, &["add", "fixture:remediation"]));
+    let publish = |version| {
+        fs::write(dir.join("deployment.json"), sbom("npm", "lodash", version)).unwrap();
+        json_output(run(
+            dir,
+            &[
+                "import",
+                "deployment.json",
+                "--target",
+                "1",
+                "--context",
+                "deployed",
+            ],
+        ));
+        json_output(run(
+            dir,
+            &["scan", "--target", "1", "--allow-provider-upload"],
+        ));
+    };
+    let evaluate = ["evaluate", "--target", "1", "--allow-advisory-lookup"];
+    let lifecycle = ["lifecycle", "--target", "1"];
+    let advisory_id = "GHSA-35jh-r3h4-6jhm";
+    let occurrence = |view: Value| {
+        view["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["advisory_id"] == advisory_id)
+            .unwrap()
+            .clone()
+    };
+    publish("4.17.20");
+    json_output(run(dir, &evaluate));
+    let occurrence_id = occurrence(json_output(run(dir, &lifecycle)))["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    assert!(
+        !run(
+            dir,
+            &["remediate", "--target", "1", "--occurrence", &occurrence_id]
+        )
+        .status
+        .success()
+    );
+    publish("4.17.21");
+    let resolution = json_output(run(
+        dir,
+        &[
+            "remediate",
+            "--target",
+            "1",
+            "--occurrence",
+            &occurrence_id,
+            "--allow-advisory-lookup",
+        ],
+    ));
+    assert_eq!(resolution["fixed_purls"], json!(["pkg:npm/lodash@4.17.21"]));
+    assert_eq!(
+        occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
+        "resolved"
+    );
+    publish("4.17.20");
+    let latest = json_output(run(dir, &evaluate));
+    assert_eq!(
+        occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
+        "reopened"
+    );
+    let history = json_output(run(
+        dir,
+        &[
+            "remediation-history",
+            "--target",
+            "1",
+            "--occurrence",
+            &occurrence_id,
+        ],
+    ));
+    assert_eq!(
+        history["remediations"][0]["reopened_evaluation_id"],
+        latest["evaluation_id"]
+    );
+}
+
 fn spdx_fixture(name: &str, version: &str) -> Value {
     json!({
         "spdxVersion": "SPDX-2.3",
