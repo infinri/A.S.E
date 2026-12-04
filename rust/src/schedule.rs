@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use serde::Serialize;
 
+use crate::config::NotificationRoutes;
 use crate::evaluation;
 use crate::providers::AdvisoryProvider;
 use crate::scan;
@@ -103,6 +104,7 @@ pub async fn run_due(
     limit: u8,
     allow_rematch: bool,
     provider: &impl AdvisoryProvider,
+    routes: &NotificationRoutes,
 ) -> Result<RunSummary> {
     let mut attempts = Vec::new();
     for _ in 0..limit {
@@ -120,7 +122,14 @@ pub async fn run_due(
                         .context("selected inventory has no OSV-eligible packages")?,
                 );
             }
-            evaluation::evaluate(store, lease.target_id, provider, Some(&lease), scan_id).await
+            evaluation::evaluate(
+                store,
+                lease.target_id,
+                provider,
+                Some((&lease, routes)),
+                scan_id,
+            )
+            .await
         }
         .await;
         let retained = store
@@ -227,22 +236,23 @@ mod tests {
         };
         authorize().await?;
         let provider = ScriptedMatcher(Cell::new(0));
+        let routes = NotificationRoutes::new();
 
         assert!(
-            run_due(&store, 1, false, &provider)
+            run_due(&store, 1, false, &provider, &routes)
                 .await?
                 .attempts
                 .is_empty()
         );
         assert_eq!(provider.0.get(), 0);
-        let first = run_due(&store, 1, true, &provider).await?;
+        let first = run_due(&store, 1, true, &provider, &routes).await?;
         assert!(first.clean());
         let first = first.attempts[0].scan_id.unwrap();
         let before = evaluation::lifecycle(&store, target, 0, 10, true).await?;
         assert_eq!(before["occurrences"], serde_json::json!([]));
 
         authorize().await?;
-        let updated = run_due(&store, 1, true, &provider).await?;
+        let updated = run_due(&store, 1, true, &provider, &routes).await?;
         assert!(updated.clean());
         let next = updated.attempts[0].scan_id.unwrap();
         assert!(next > first);
@@ -261,7 +271,7 @@ mod tests {
                 InventoryContext::Deployed,
             )
             .await?;
-        let blocked = run_due(&store, 1, true, &provider).await?;
+        let blocked = run_due(&store, 1, true, &provider, &routes).await?;
         assert_eq!(blocked.attempts[0].status, "retry_scheduled");
         assert_eq!(provider.0.get(), 2);
         assert!(blocked.attempts[0].scan_id.is_none());

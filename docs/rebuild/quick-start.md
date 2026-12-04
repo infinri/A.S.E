@@ -102,7 +102,7 @@ without automatic advisory enrichment or notification.
 This preview covers manual registration, trusted local discovery, CycloneDX and
 SPDX JSON, OSV matching and enrichment, persisted observations, and the
 standalone SQLite profile. Repository organization and registry discovery, native
-legacy migration, scheduled package rematching, notification outbox, remaining
+legacy migration, additional advisory providers, remaining
 database providers, API/dashboard, enterprise integrations and production
 artifacts are pending.
 

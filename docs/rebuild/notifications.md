@@ -1,4 +1,4 @@
-# Notification outbox preview
+# Notification routing and delivery
 
 A.S.E. can queue a saved advisory evaluation for multiple named destinations.
 Each destination gets its own durable delivery row, lease, next retry time,
@@ -43,14 +43,84 @@ retryable or terminal failures. A worker crash after remote acceptance can
 still lead to a duplicate. The idempotency key stays stable across retries
 for recipients that support it.
 
-This preview queues evaluations through an explicit command. Policy-triggered
-alert creation, escalation routing, and email delivery remain open. Tests
-cover the local HTTP contract with an inert receiver, typed Slack and Teams
-payloads, blocked destinations, redacted configuration errors, durable retries,
-and lease recovery. Hosted channel delivery remains unverified.
+## Automatic routing
+
+Set an exact owner key that matches the target's `--owner` value. P1 sends to
+the `p1` list. P0 sends to both lists, with an overlapping destination receiving
+one delivery. Scheduled evaluations use the existing urgent priority policy.
+
+```toml
+[notification_routes.platform]
+p1 = ["security"]
+p0 = ["audit"]
+```
+
+```sh
+ase --config ase.toml run-due --allow-advisory-lookup --allow-provider-upload
+ase --config ase.toml notify deliver --destination security --destination audit --allow-notification-delivery
+```
+
+Run the evaluation and delivery commands periodically under an external
+scheduler. The package upload flag enables rematching for schedules that
+already authorize the current inventory observation. Routing commits alongside
+the new evaluation and queues at most one message per destination for that
+evaluation. Each exact provider occurrence and destination retains its highest
+queued priority. A repeated P1 or P0 is quiet, while P1 to P0 queues an
+escalation. An unknown assessment or lack of a current match retains the
+saved priority. The first scheduled evaluation after owner routing is
+configured can send alerts for existing urgent occurrences. Targets with
+no matching owner route and manual evaluations can still be queued explicitly.
+
+Tests cover the local HTTP contract with an inert receiver, typed Slack and
+Teams payloads, blocked destinations, redacted configuration errors, durable
+retries, and lease recovery. Hosted channel delivery remains open.
 
 ```sh
 cargo test --locked notify::tests
 cargo test --locked store::notifications::tests
 cargo test --locked --test cli notification
+cargo test --locked scheduled_evaluations_route_once_per_destination_and_escalate
 ```
+
+## Email over a verified SMTP relay
+
+Configure one recipient per destination so each mailbox has independent
+delivery and retry state. Use separate destination names for separate
+mailboxes.
+
+```toml
+[notifications.triage_mail]
+provider = "email"
+smtp_host = "smtp.example.org"
+tls = "starttls"
+from = "ase@example.org"
+to = "triage@example.org"
+username_env = "ASE_SMTP_USERNAME"
+password_env = "ASE_SMTP_PASSWORD"
+```
+
+The worker loads SMTP credentials from its environment. Use
+`tls = "implicit"` for port 465 or `tls = "starttls"` for mandatory
+STARTTLS on port 587. Both modes verify the certificate against the
+configured relay hostname and use the system trust store. A connection
+that cannot upgrade stops before authentication or message submission.
+[Lettre SMTP TLS modes](https://docs.rs/lettre/0.11.25/lettre/transport/smtp/struct.AsyncSmtpTransport.html)
+
+The same `notify enqueue`, `notify deliver`, and `notify status` commands
+work with email destinations. SMTP 4xx and transport errors retry with
+bounded backoff, and definitive SMTP 5xx responses record terminal failure.
+Acceptance by the relay records the delivery as delivered. The saved
+delivery key determines a stable Message-ID across retries. SMTP relay
+acceptance can be followed by delivery to the inbox, filtering or a
+bounce. A worker interruption around relay acceptance can cause a duplicate.
+
+```sh
+cargo test --locked notify::email::tests
+cargo test --locked --test cli notification
+```
+
+The loopback fixture checks SMTP acceptance, temporary and permanent error
+classification, stable Message-ID, and rejection when the relay omits
+STARTTLS. The CLI fixture confirms missing credentials leave the configured
+email route queued without consuming an attempt. Hosted SMTP and inbox
+delivery still require qualification.

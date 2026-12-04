@@ -460,7 +460,14 @@ async fn run(cli: Cli) -> Result<()> {
             allow_provider_upload,
             ..
         } => {
-            let result = schedule::run_due(&store, max_jobs, allow_provider_upload, &Osv).await?;
+            let result = schedule::run_due(
+                &store,
+                max_jobs,
+                allow_provider_upload,
+                &Osv,
+                &config.notification_routes,
+            )
+            .await?;
             print_json(&result)?;
             ensure!(
                 result.clean(),

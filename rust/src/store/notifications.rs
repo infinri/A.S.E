@@ -2,11 +2,13 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{QueryBuilder, Sqlite};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+
+use super::lifecycle::RoutingEvidence;
 
 use super::Store;
 
-const MAX_DESTINATIONS: usize = 64;
+pub(crate) const MAX_DESTINATIONS: usize = 64;
 const MAX_ATTEMPTS: u32 = 5;
 const LEASE_SECONDS: i64 = 120;
 const RETRY_START_SECONDS: u32 = 30;
@@ -21,6 +23,8 @@ pub struct DeliveryLease {
     pub attempt: u32,
     pub expires_at: i64,
     pub idempotency_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urgent_priority: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +41,8 @@ pub struct DeliveryStatus {
     pub evaluation_id: i64,
     pub target_id: i64,
     pub idempotency_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urgent_priority: Option<i64>,
     pub state: String,
     pub attempts: u32,
     pub queued_at: i64,
@@ -151,7 +157,7 @@ impl Store {
         names.push_unseparated(
             ") ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 1)
              RETURNING id, destination, evaluation_id, attempts AS attempt,
-                lease_expires_at AS expires_at, idempotency_key,
+                lease_expires_at AS expires_at, idempotency_key, urgent_priority,
                 (SELECT snapshots.target_id FROM advisory_evaluations AS evaluations
                  JOIN provider_scans AS scans ON scans.id = evaluations.scan_id
                  JOIN inventory_snapshots AS snapshots ON snapshots.id = scans.snapshot_id
@@ -229,6 +235,55 @@ impl Store {
     }
 }
 
+pub(super) async fn route_evaluation(
+    connection: &mut SqliteConnection,
+    target: i64,
+    evaluation: i64,
+    routing: RoutingEvidence<'_>,
+) -> Result<()> {
+    let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM targets WHERE id = ?")
+        .bind(target)
+        .fetch_one(&mut *connection)
+        .await?;
+    let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
+        return Ok(());
+    };
+    let priorities = serde_json::to_string(routing.priorities)?;
+    for (destination, threshold) in route.thresholds() {
+        let advanced = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority)
+             SELECT occurrence.id, ?, ranks.value
+             FROM advisory_occurrences AS occurrence
+             JOIN json_each(?) AS ranks ON ranks.key = occurrence.advisory_id
+             WHERE occurrence.last_match_evaluation_id = ? AND occurrence.state = 'observed'
+               AND ranks.value >= ?
+             ON CONFLICT (occurrence_id, destination) DO UPDATE SET
+                 urgent_priority = excluded.urgent_priority
+                 WHERE excluded.urgent_priority > notification_watermarks.urgent_priority
+             RETURNING urgent_priority",
+        )
+        .bind(destination)
+        .bind(&priorities)
+        .bind(evaluation)
+        .bind(threshold)
+        .fetch_all(&mut *connection)
+        .await?;
+        if let Some(highest) = advanced.into_iter().max() {
+            sqlx::query(
+                "INSERT INTO notification_deliveries
+                     (evaluation_id, destination, queued_at, next_attempt_at, urgent_priority)
+                 VALUES (?, ?, unixepoch(), unixepoch(), ?)",
+            )
+            .bind(evaluation)
+            .bind(destination)
+            .bind(highest)
+            .execute(&mut *connection)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn is_destination_name(destination: &str) -> bool {
     destination.len() <= 64
         && destination
@@ -297,6 +352,65 @@ mod tests {
         .fetch_one(&store.pool)
         .await?;
         Ok((target, evaluation))
+    }
+
+    #[tokio::test]
+    async fn routing_migration_preserves_an_existing_retry() -> Result<()> {
+        use std::borrow::Cow;
+
+        use sqlx::migrate::Migrator;
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("upgrade.db");
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new().connect_with(options).await?;
+        Migrator {
+            migrations: Cow::Owned(
+                super::super::MIGRATOR
+                    .iter()
+                    .filter(|migration| migration.version <= 7)
+                    .cloned()
+                    .collect(),
+            ),
+            ..Migrator::DEFAULT
+        }
+        .run(&pool)
+        .await?;
+        let original = Store { pool };
+        let (_, evaluation) = evaluation(&original).await?;
+        let destinations = names(&["operations"]);
+        original
+            .enqueue_notification(evaluation, &destinations, 100)
+            .await?;
+        // Read the v0007 lease fields without the new priority column.
+        let lease = sqlx::query_as::<_, (i64, String)>(
+            "UPDATE notification_deliveries
+             SET state = 'retry_wait', attempts = 1, last_attempt_at = 100,
+                 next_attempt_at = 130, last_outcome = 'retry_requested'
+             RETURNING id, idempotency_key",
+        )
+        .fetch_one(&original.pool)
+        .await?;
+        original.pool.close().await;
+
+        let upgraded = Store::open(&path).await?;
+        assert!(
+            upgraded
+                .claim_notification(129, &destinations)
+                .await?
+                .is_none()
+        );
+        let retry = upgraded
+            .claim_notification(130, &destinations)
+            .await?
+            .unwrap();
+        assert_eq!((retry.id, retry.idempotency_key), lease);
+        assert_eq!(retry.attempt, 2);
+        assert_eq!(retry.urgent_priority, None);
+        Ok(())
     }
 
     #[tokio::test]

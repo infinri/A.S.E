@@ -185,3 +185,46 @@ cargo test --locked schedule::
 cargo test --locked store::lifecycle::
 cargo test --locked --test cli reevaluates_a_saved_match -- --ignored --test-threads=1
 ```
+
+### Integrated master and notification routing
+
+The combined [Rust master run for `368c9a7`](https://github.com/infinri/A.S.E/actions/runs/47323315195)
+completed successfully on Ubuntu 24.04, macOS and Windows. That baseline
+includes migrations 0005 through 0007, scheduled evaluation and rematching,
+the notification outbox, and corresponding tests and documentation.
+
+On Linux with Rust 1.100.1, the local default suite passed 69 tests with nine
+opt-in tests skipped. Reproduce the routing and outbox checks with the
+following commands.
+
+```sh
+cargo test --locked scheduled_evaluations_route_once_per_destination_and_escalate
+cargo test --locked store::notifications::tests
+cargo test --locked notify::tests
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+The routing test uses leased SQLite evaluations with synthetic priority
+signals. It verifies exact owner routing, repeated evaluation deduplication,
+an intervening unknown assessment, priority escalation, atomic rollback when
+a destination cannot be queued, and queue persistence after reopening the
+database. The migration test preserves an existing retry's due time and
+idempotency key across an upgrade from migration 0007. No hosted notifications are sent in these tests.
+
+### Combined routing and SMTP dispatch
+
+The combined default suite on Debian 13 with Rust 1.100.1 passed 72 tests
+(63 unit and 9 CLI), with nine opt-in tests skipped. Formatting and Clippy
+with warnings denied passed. The SMTP receiver fixture covers 250 acceptance,
+451 retry, 550 terminal failure, urgent priority in the subject and body,
+and a stable Message-ID. The STARTTLS fixture verifies that the transport
+does not send authentication or message commands to a relay that omits
+STARTTLS. The CLI keeps missing-credential email routes pending without
+consuming an attempt. Hosted channel and SMTP inbox delivery remain open.
+
+```sh
+cargo test --locked notify::email::tests
+cargo test --locked --test cli notification
+```
