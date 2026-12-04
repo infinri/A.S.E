@@ -352,3 +352,130 @@ fn reevaluates_a_saved_match_without_reimporting_or_rescanning() {
         second["evaluation_id"]
     );
 }
+
+#[test]
+fn local_provider_requires_trust_before_opening_database() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    let denied = run(
+        dir,
+        &[
+            "scan",
+            "--target",
+            "1",
+            "--provider",
+            "grype",
+            "--grype",
+            "tool",
+            "--grype-sha256",
+            "digest",
+            "--grype-db-cache",
+            "cache",
+        ],
+    );
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--trusted-provider-data"));
+    assert!(!dir.join("ase.db").exists());
+}
+
+#[test]
+#[ignore = "requires verified local Syft and Grype releases, a preseeded cache, and two OCI fixtures"]
+fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    let setting = |name| std::env::var(name).expect("missing configured test fixture");
+    let syft = setting("ASE_TEST_SYFT_EXE");
+    let syft_sha = setting("ASE_TEST_SYFT_SHA256");
+    let grype = setting("ASE_TEST_GRYPE_EXE");
+    let grype_sha = setting("ASE_TEST_GRYPE_SHA256");
+    let cache = setting("ASE_TEST_GRYPE_CACHE");
+    let affected = setting("ASE_TEST_OCI_ARCHIVE");
+    let fixed = setting("ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE");
+    json_output(run(dir, &["add", "demo:debian-12"]));
+
+    let discover = |archive: &str| {
+        json_output(run(
+            dir,
+            &[
+                "discover",
+                archive,
+                "--target",
+                "1",
+                "--source-kind",
+                "oci-archive",
+                "--syft",
+                &syft,
+                "--syft-sha256",
+                &syft_sha,
+                "--trusted-source",
+            ],
+        ))
+    };
+    let grype_args = |cache| {
+        [
+            "scan",
+            "--target",
+            "1",
+            "--provider",
+            "grype",
+            "--grype",
+            &grype,
+            "--grype-sha256",
+            &grype_sha,
+            "--grype-db-cache",
+            cache,
+            "--trusted-provider-data",
+        ]
+    };
+    let matched = |report: &Value| {
+        report["report"]["provider_report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["vulnerability"]["id"] == "CVE-2024-2511"
+                    && finding["vulnerability"]["namespace"] == "debian:distro:debian:12"
+                    && finding["artifact"]["name"] == "openssl"
+            })
+    };
+    let first_snapshot = discover(&affected);
+    let first = json_output(run(dir, &grype_args(&cache)));
+    assert!(matched(&first));
+    assert_eq!(first["report"]["snapshot_id"], first_snapshot["id"]);
+    assert_eq!(
+        first["report"]["provider_report"]["distro"]["version"],
+        "12"
+    );
+
+    let broken = dir.join("bad-cache");
+    fs::create_dir_all(broken.join("6")).unwrap();
+    fs::write(broken.join("6/vulnerability.db"), b"invalid SQLite fixture").unwrap();
+    assert!(
+        !run(dir, &grype_args(broken.to_str().unwrap()))
+            .status
+            .success()
+    );
+    let persisted = json_output(run(
+        dir,
+        &["findings", "--target", "1", "--provider", "grype"],
+    ));
+    assert_eq!(persisted["scan_id"], first["scan_id"]);
+
+    let second_snapshot = discover(&fixed);
+    assert_ne!(second_snapshot["id"], first_snapshot["id"]);
+    let second = json_output(run(dir, &grype_args(&cache)));
+    assert!(!matched(&second));
+    let persisted = json_output(run(
+        dir,
+        &["findings", "--target", "1", "--provider", "grype"],
+    ));
+    assert_eq!(persisted["snapshot_id"], second_snapshot["id"]);
+    assert_eq!(persisted["current_inventory"], true);
+    assert_eq!(
+        json_output(run(
+            dir,
+            &["findings", "--target", "1", "--provider", "osv"]
+        ))["status"],
+        "no_stored_scan"
+    );
+}

@@ -104,3 +104,37 @@ cargo test --locked -- --include-ignored --test-threads=1
 The opt-in tests contact public advisory services with public test data. Verify
 the provider release checksum before setting the executable digest. The
 test image contains package metadata only.
+
+## Offline distro advisory provider
+
+- Linux release build, formatting, Clippy, and 48 offline tests passed.
+- Grype 0.122.0 was verified against its published release checksum. Its
+  preseeded schema 6.1.10 database built on 2026-12-03 was imported from the
+  checksum-verified official archive. The archive occupied 204 MiB and the
+  expanded database occupied 3.46 GiB. A disconnected provider-only spike
+  took 1.57–1.65 seconds on the Debian fixtures with roughly 86 MiB maximum
+  child RSS. A.S.E. staging overhead and database provisioning are outside
+  that spike measurement.
+- The CLI reproduced the Debian CVE-2024-2511 affected/fixed distinction
+  with OpenSSL 3.0.11-1~deb12u2 and 3.0.14-1~deb12u1. It stored the exact
+  snapshot and selected provider, and a subsequent corrupted-cache attempt
+  left the previous report available. Another test verified a valid empty
+  inventory report. These tests ran inside a disconnected Linux network
+  namespace. [Debian fixed-version evidence](https://security-tracker.debian.org/tracker/CVE-2024-2511)
+
+Generate the second OCI fixture and export the verified local provider paths
+and digests before the opt-in run.
+
+```sh
+python3 rust/tests/fixtures/local_oci.py "$ase_fixture_dir-fixed" \
+  --openssl-version '3.0.14-1~deb12u1'
+export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$ase_fixture_dir-fixed/fixture.oci.tar"
+export ASE_TEST_GRYPE_EXE=/absolute/path/to/grype
+export ASE_TEST_GRYPE_SHA256="$ASE_GRYPE_SHA256"
+export ASE_TEST_GRYPE_CACHE=/absolute/path/to/preseeded/cache
+cargo build --locked --tests
+unshare -Urn cargo test --locked --test cli grype_matches_affected -- --ignored
+```
+
+Use the fixture and Syft exports in the previous section. The preseeded
+database must still meet Grype's age check for a live replay.

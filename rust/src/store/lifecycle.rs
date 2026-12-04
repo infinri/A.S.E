@@ -67,7 +67,8 @@ impl Store {
                    SELECT 1 FROM provider_scans AS newer
                    JOIN inventory_snapshots AS other ON other.id = newer.snapshot_id
                    WHERE other.target_id = snapshots.target_id
-                     AND newer.observation_id = scans.observation_id AND newer.id > scans.id
+                     AND newer.observation_id = scans.observation_id
+                     AND newer.provider = scans.provider AND newer.id > scans.id
                )
                AND ? = (SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = scans.id)
              RETURNING id",
@@ -150,7 +151,8 @@ impl Store {
                         SELECT 1 FROM provider_scans AS newer
                         JOIN inventory_snapshots AS other ON other.id = newer.snapshot_id
                         WHERE other.target_id = snapshots.target_id
-                     AND newer.observation_id = scans.observation_id AND newer.id > scans.id
+                     AND newer.observation_id = scans.observation_id
+                     AND newer.provider = scans.provider AND newer.id > scans.id
                      )) AS current
              FROM advisory_evaluations AS evaluations
              JOIN provider_scans AS scans ON scans.id = evaluations.scan_id
@@ -201,7 +203,7 @@ mod tests {
             )
             .await?;
         let original_id = store.record_scan(&snapshot, "OSV", b"original").await?;
-        let original = store.latest_scan(target).await?.unwrap();
+        let original = store.latest_scan(target, Some("OSV")).await?.unwrap();
         let mut evidence = OccurrenceUpdate {
             purl: "pkg:npm/example@1.0.0",
             advisory_id: "TEST-1",
@@ -247,7 +249,7 @@ mod tests {
                 .current
         );
 
-        let current = store.latest_scan(target).await?.unwrap();
+        let current = store.latest_scan(target, Some("OSV")).await?.unwrap();
         let absent = store
             .record_evaluation(target, &current, 0, b"absent", &[])
             .await?;
@@ -333,11 +335,18 @@ mod tests {
             .await?;
         let current = store.record_scan(&selected, "OSV", b"current").await?;
         store.record_scan(&previous, "OSV", b"late").await?;
-        let scan = store.latest_scan(target).await?.unwrap();
+        let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
         assert_eq!(scan.id, current);
         store
             .record_evaluation(target, &scan, 0, b"report", &[])
             .await?;
+        store.record_scan(&selected, "grype", b"local").await?;
+        let selected_osv_scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
+        assert_eq!(selected_osv_scan.id, current);
+        assert_eq!(
+            store.latest_scan(target, None).await?.unwrap().provider,
+            "grype"
+        );
         let evaluation = store.lifecycle(target, 0, 10, false).await?.0.unwrap();
         assert!(evaluation.current);
         assert!(evaluation.report.is_none());
