@@ -1009,24 +1009,52 @@ fn sqlite_inventory_database_contract() {
 #[test]
 #[ignore = "requires a dedicated TLS PostgreSQL test database and optional CA file"]
 fn postgres_inventory_database_contract() {
+    exercise_server_inventory(
+        "postgresql",
+        "postgresql",
+        "ASE_TEST_POSTGRES_URL",
+        "ASE_TEST_POSTGRES_CA_FILE",
+    );
+}
+
+#[test]
+#[ignore = "requires a dedicated TLS MySQL test database and optional CA file"]
+fn mysql_inventory_database_contract() {
+    exercise_server_inventory(
+        "mysql",
+        "mysql",
+        "ASE_TEST_MYSQL_URL",
+        "ASE_TEST_MYSQL_CA_FILE",
+    );
+}
+
+#[test]
+#[ignore = "requires a dedicated TLS MariaDB test database and optional CA file"]
+fn mariadb_inventory_database_contract() {
+    exercise_server_inventory(
+        "mariadb",
+        "mysql",
+        "ASE_TEST_MARIADB_URL",
+        "ASE_TEST_MARIADB_CA_FILE",
+    );
+}
+
+fn exercise_server_inventory(driver: &str, section: &str, url_env: &str, ca_env: &str) {
     let temp = tempdir().unwrap();
     let directory = temp.path();
-    std::env::var_os("ASE_TEST_POSTGRES_URL").expect("configure a dedicated PostgreSQL database");
-    let mut postgres = toml::Table::new();
-    postgres.insert(
-        "url_env".into(),
-        toml::Value::String("ASE_TEST_POSTGRES_URL".into()),
-    );
-    if let Some(ca) = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE") {
+    std::env::var_os(url_env).expect("configure a dedicated database");
+    let mut server = toml::Table::new();
+    server.insert("url_env".into(), toml::Value::String(url_env.into()));
+    if let Some(ca) = std::env::var_os(ca_env) {
         let ca = fs::canonicalize(ca).unwrap();
-        postgres.insert(
+        server.insert(
             "tls_ca".into(),
             toml::Value::String(ca.to_str().unwrap().into()),
         );
     }
     let database = toml::Table::from_iter([
-        ("driver".into(), toml::Value::String("postgresql".into())),
-        ("postgresql".into(), toml::Value::Table(postgres)),
+        ("driver".into(), toml::Value::String(driver.into())),
+        (section.into(), toml::Value::Table(server)),
     ]);
     let config = toml::Table::from_iter([("database".into(), toml::Value::Table(database))]);
     fs::write(
@@ -1137,4 +1165,37 @@ url_env = "ASE_FIXTURE_PG_INVALID"
     assert!(error.contains("without query or fragment"));
     assert!(!error.contains("secret-fixture-password"));
     assert!(!directory.join("ase.db").exists());
+}
+
+#[test]
+fn mysql_and_mariadb_profiles_reject_unsupported_commands_and_url_overrides() {
+    let temp = tempdir().unwrap();
+    for driver in ["mysql", "mariadb"] {
+        let directory = temp.path();
+        fs::write(directory.join("ase.toml"), format!(
+            "[database]\ndriver = \"{driver}\"\n[database.mysql]\nurl_env = \"ASE_FIXTURE_MYSQL_INVALID\"\n"
+        )).unwrap();
+        let out = run(
+            directory,
+            &["--config", "ase.toml", "lifecycle", "--target", "1"],
+        );
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!("current {driver} profile"))
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_ase"))
+            .current_dir(directory)
+            .args(["--config", "ase.toml", "init"])
+            .env(
+                "ASE_FIXTURE_MYSQL_INVALID",
+                "mysql://fixture:secret-fixture-password@localhost/test?sslmode=disabled",
+            )
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("without query or fragment"));
+        assert!(!error.contains("secret-fixture-password"));
+        assert!(!directory.join("ase.db").exists());
+    }
 }

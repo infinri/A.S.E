@@ -1,8 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, ensure};
-use reqwest::Url;
+use anyhow::{Context, Result, anyhow};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{FromRow, PgConnection, PgPool, Row};
@@ -10,7 +9,7 @@ use sqlx::{FromRow, PgConnection, PgPool, Row};
 mod advisory;
 mod exceptions;
 
-use super::{InventoryContext, InventoryOrigin, Snapshot, Target};
+use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./rust/migrations/postgresql");
 
@@ -186,18 +185,7 @@ async fn lock_target(connection: &mut PgConnection, target: i64) -> Result<()> {
 
 fn connection_options(dsn: &str) -> Result<PgConnectOptions> {
     const INVALID: &str = "PostgreSQL URL must include a TCP host, database, username and password without query or fragment";
-    ensure!(dsn.len() <= 4096, INVALID);
-    let url = Url::parse(dsn).map_err(|_| anyhow!(INVALID))?;
-    ensure!(
-        matches!(url.scheme(), "postgresql" | "postgres")
-            && url.host_str().is_some_and(|host| !host.contains('%'))
-            && !url.username().is_empty()
-            && url.password().is_some_and(|password| !password.is_empty())
-            && !url.path().trim_start_matches('/').is_empty()
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        INVALID
-    );
+    let url = validate_server_url(dsn, &["postgresql", "postgres"], INVALID)?;
     let options = dsn
         .parse::<PgConnectOptions>()
         .map_err(|_| anyhow!(INVALID))?;

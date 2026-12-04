@@ -5,6 +5,7 @@ pub mod notifications;
 pub mod remediation;
 pub mod schedule;
 
+pub mod mysql;
 pub mod postgres;
 
 use std::fs::{File, OpenOptions, TryLockError};
@@ -387,6 +388,22 @@ async fn lock_migrations(path: &Path) -> Result<File> {
     })
     .await
     .context("timed out waiting for the SQLite migration lock")?
+}
+
+fn validate_server_url(dsn: &str, schemes: &[&str], invalid: &'static str) -> Result<reqwest::Url> {
+    ensure!(dsn.len() <= 4096, invalid);
+    let url = reqwest::Url::parse(dsn).map_err(|_| anyhow::anyhow!(invalid))?;
+    ensure!(
+        schemes.contains(&url.scheme())
+            && url.host_str().is_some_and(|host| !host.contains('%'))
+            && !url.username().is_empty()
+            && url.password().is_some_and(|password| !password.is_empty())
+            && !url.path().trim_start_matches('/').is_empty()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        invalid
+    );
+    Ok(url)
 }
 
 #[cfg(test)]

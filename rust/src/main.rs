@@ -26,7 +26,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::config::{Config, PostgresConfig};
+use crate::config::{Config, PostgresConfig, ServerDatabaseConfig};
 use crate::inventory::{Inventory, parse_inventory};
 use crate::provider_setup::LocalProvider;
 use crate::providers::{AdvisoryProvider, Osv};
@@ -36,6 +36,7 @@ use crate::store::advisory::AdvisoryStore;
 use crate::store::{
     InventoryContext, InventoryOrigin, Snapshot, Store, postgres::PostgresInventory,
 };
+use store::mysql::MysqlInventory;
 
 const MAX_SBOM_BYTES: usize = 16 * 1024 * 1024;
 
@@ -372,6 +373,9 @@ async fn run(cli: Cli) -> Result<()> {
     if let Command::Provider { command } = command {
         return print_json(&config.providers.execute(command).await?);
     }
+    if let Some((driver, mysql)) = config.mysql() {
+        return run_mysql_inventory(command, driver, mysql).await;
+    }
     let path = cli.database.as_deref().unwrap_or(config.database_path());
     if let Some(postgres) = config.postgres() {
         return match command {
@@ -626,9 +630,99 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
         "this command requires SQLite; PostgreSQL supports inventory, scans, advisory evidence and exceptions"
     );
     let store = PostgresInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
+    run_server_inventory(command, "postgresql", ServerInventory::Postgres(&store)).await
+}
+
+async fn run_mysql_inventory(
+    command: Command,
+    driver: &str,
+    config: &ServerDatabaseConfig,
+) -> Result<()> {
+    ensure!(
+        matches!(
+            command,
+            Command::Init
+                | Command::Add { .. }
+                | Command::Targets
+                | Command::Import { .. }
+                | Command::Inventory { .. }
+        ),
+        "this command requires SQLite; the current {driver} profile supports inventory registration, import and inspection"
+    );
+    let store = MysqlInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
+    run_server_inventory(command, driver, ServerInventory::Mysql(&store)).await
+}
+
+enum ServerInventory<'a> {
+    Postgres(&'a PostgresInventory),
+    Mysql(&'a MysqlInventory),
+}
+
+impl ServerInventory<'_> {
+    async fn add_target(
+        &self,
+        name: &str,
+        source: &str,
+        owner: Option<&str>,
+    ) -> Result<store::Target> {
+        match self {
+            Self::Postgres(store) => store.add_target(name, source, owner).await,
+            Self::Mysql(store) => store.add_target(name, source, owner).await,
+        }
+    }
+
+    async fn list_targets(&self) -> Result<Vec<store::Target>> {
+        match self {
+            Self::Postgres(store) => store.list_targets().await,
+            Self::Mysql(store) => store.list_targets().await,
+        }
+    }
+
+    async fn import_inventory(
+        &self,
+        target: i64,
+        raw: &[u8],
+        count: usize,
+        origin: InventoryOrigin,
+        context: InventoryContext,
+    ) -> Result<Snapshot> {
+        match self {
+            Self::Postgres(store) => {
+                store
+                    .import_inventory(target, raw, count, origin, context)
+                    .await
+            }
+            Self::Mysql(store) => {
+                store
+                    .import_inventory(target, raw, count, origin, context)
+                    .await
+            }
+        }
+    }
+
+    async fn current_snapshot(&self, target: i64) -> Result<Option<Snapshot>> {
+        match self {
+            Self::Postgres(store) => store.current_snapshot(target).await,
+            Self::Mysql(store) => store.current_snapshot(target).await,
+        }
+    }
+
+    async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
+        match self {
+            Self::Postgres(store) => store.inventory_for_snapshot(snapshot).await,
+            Self::Mysql(store) => store.inventory_for_snapshot(snapshot).await,
+        }
+    }
+}
+
+async fn run_server_inventory(
+    command: Command,
+    driver: &str,
+    store: ServerInventory<'_>,
+) -> Result<()> {
     match command {
         Command::Init => {
-            print_json(&serde_json::json!({ "driver": "postgresql", "profile": "inventory" }))
+            print_json(&serde_json::json!({ "driver": driver, "profile": "inventory" }))
         }
         Command::Add {
             source,
@@ -666,7 +760,7 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
             let input = store.inventory_for_snapshot(snapshot.id).await?;
             print_inventory(snapshot, &input, raw)
         }
-        _ => unreachable!("unsupported PostgreSQL command was rejected before opening storage"),
+        _ => unreachable!("unsupported server command was rejected before opening storage"),
     }
 }
 
