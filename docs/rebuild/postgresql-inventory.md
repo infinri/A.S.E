@@ -103,7 +103,9 @@ PostgreSQL migrations 0002 and 0003 add scan evidence, evaluations,
 occurrences, and expiring exceptions. They preserve existing inventory
 rows and provenance. Same-target writers take the inventory target lock
 before comparing the selected observation, scan generation or active
-exception. The lifecycle view reads evaluations and occurrences from a
+exception. These writes explicitly use read-committed isolation so a worker
+waiting for the lock observes the preceding commit even if the database
+default is repeatable read. The lifecycle view reads evaluations and occurrences from a
 single database snapshot. SQLite and PostgreSQL share CLI orchestration,
 risk calculations, exception validation and report rendering.
 

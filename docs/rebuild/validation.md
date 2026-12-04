@@ -306,3 +306,8 @@ selector absence, active exception visibility and target-scoped revocation.
 Rust 1.100.1 on Linux passed strict Clippy and 79 default tests.
 The advisory and inventory contracts also passed against PostgreSQL 17.12
 using a local TLS certificate chain and SCRAM authentication.
+
+The inventory and advisory contracts also passed with the PostgreSQL
+fixture's database default set to repeatable read. The writer pins read
+committed before taking the target lock. A separate CLI smoke persisted
+a public OSV scan and evaluation and verified exception grant and revocation.
