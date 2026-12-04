@@ -3,6 +3,7 @@
 mod config;
 mod discovery;
 mod evaluation;
+mod grype;
 mod input;
 mod intelligence;
 mod inventory;
@@ -48,6 +49,21 @@ struct Cli {
 enum DiscoverySource {
     Directory,
     OciArchive,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ScanProvider {
+    Osv,
+    Grype,
+}
+
+impl ScanProvider {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Osv => Osv.name(),
+            Self::Grype => grype::NAME,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -99,10 +115,12 @@ enum Command {
         #[arg(long)]
         raw: bool,
     },
-    /// Show the latest stored OSV report and its inventory provenance.
+    /// Show the latest stored provider report and its inventory provenance.
     Findings {
         #[arg(long)]
         target: i64,
+        #[arg(long, value_enum)]
+        provider: Option<ScanProvider>,
     },
     /// Enrich stored matches and persist a new advisory evaluation.
     Evaluate {
@@ -139,13 +157,27 @@ enum Command {
         #[arg(long)]
         installed: Option<bool>,
     },
-    /// Match supported packages in an inventory against the public OSV service.
+    /// Match a stored inventory using a selected advisory provider.
     Scan {
         #[arg(long)]
         target: i64,
-        /// Authorize sending package names and versions to api.osv.dev for this run.
+        #[arg(long, value_enum, default_value = "osv")]
+        provider: ScanProvider,
+        /// Authorize sending package names and versions to OSV.
         #[arg(long)]
         allow_provider_upload: bool,
+        /// Absolute path to a verified Grype executable.
+        #[arg(long, required_if_eq("provider", "grype"))]
+        grype: Option<PathBuf>,
+        /// Expected SHA-256 of the extracted Grype executable.
+        #[arg(long, required_if_eq("provider", "grype"))]
+        grype_sha256: Option<String>,
+        /// Absolute path to a trusted, preseeded Grype schema 6 cache.
+        #[arg(long, required_if_eq("provider", "grype"))]
+        grype_db_cache: Option<PathBuf>,
+        /// Approve running Grype against the selected local inventory and cache.
+        #[arg(long)]
+        trusted_provider_data: bool,
     },
 }
 
@@ -214,6 +246,18 @@ async fn save_inventory(
     print_json(&snapshot)
 }
 
+async fn persist_scan(
+    store: &Store,
+    snapshot: &Snapshot,
+    provider: &str,
+    report: serde_json::Value,
+) -> Result<()> {
+    let scan_id = store
+        .record_scan(snapshot, provider, &serde_json::to_vec(&report)?)
+        .await?;
+    print_json(&serde_json::json!({ "scan_id": scan_id, "report": report }))
+}
+
 fn print_json(value: &impl Serialize) -> Result<()> {
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, value)?;
@@ -241,12 +285,36 @@ async fn run(cli: Cli) -> Result<()> {
             })?);
         }
         Command::Scan {
+            provider: ScanProvider::Osv,
             allow_provider_upload: false,
             ..
         } => {
             bail!(
                 "OSV receives package names and versions; authorize this run with --allow-provider-upload"
             );
+        }
+        Command::Scan {
+            provider: ScanProvider::Grype,
+            trusted_provider_data: false,
+            ..
+        } => {
+            bail!(
+                "Grype reads the selected inventory and trusted local cache; authorize with --trusted-provider-data"
+            );
+        }
+        Command::Scan {
+            provider: ScanProvider::Osv,
+            grype,
+            grype_sha256,
+            grype_db_cache,
+            trusted_provider_data,
+            ..
+        } if grype.is_some()
+            || grype_sha256.is_some()
+            || grype_db_cache.is_some()
+            || trusted_provider_data =>
+        {
+            bail!("Grype options require --provider grype");
         }
         Command::Discover {
             trusted_source: false,
@@ -338,8 +406,11 @@ async fn run(cli: Cli) -> Result<()> {
                 })
             }
         }
-        Command::Findings { target } => {
-            let Some(scan) = store.latest_scan(target).await? else {
+        Command::Findings { target, provider } => {
+            let Some(scan) = store
+                .latest_scan(target, provider.map(ScanProvider::name))
+                .await?
+            else {
                 return print_json(&serde_json::json!({
                     "target": target,
                     "status": "no_stored_scan",
@@ -368,7 +439,41 @@ async fn run(cli: Cli) -> Result<()> {
             limit,
             report,
         } => print_json(&evaluation::lifecycle(&store, target, after, limit, report).await?),
-        Command::Scan { target, .. } => {
+        Command::Scan {
+            target,
+            provider: ScanProvider::Grype,
+            grype,
+            grype_sha256,
+            grype_db_cache,
+            ..
+        } => {
+            let snapshot = require_snapshot(&store, target).await?;
+            let inventory = store.inventory_for_snapshot(snapshot.id).await?;
+            let output = grype::scan_cyclonedx(
+                &inventory,
+                grype.as_deref().context("Grype executable is required")?,
+                grype_sha256
+                    .as_deref()
+                    .context("Grype executable digest is required")?,
+                grype_db_cache
+                    .as_deref()
+                    .context("Grype database cache is required")?,
+            )
+            .await?;
+            let report = serde_json::json!({
+                "target": target,
+                "snapshot_id": snapshot.id,
+                "inventory_provenance": snapshot.provenance,
+                "status": "provider_report",
+                "provider_report": output,
+            });
+            persist_scan(&store, &snapshot, grype::NAME, report).await
+        }
+        Command::Scan {
+            target,
+            provider: ScanProvider::Osv,
+            ..
+        } => {
             let provider = Osv;
             let snapshot = require_snapshot(&store, target).await?;
             let inventory = parse_inventory(&store.inventory_for_snapshot(snapshot.id).await?)?;
@@ -393,13 +498,7 @@ async fn run(cli: Cli) -> Result<()> {
                 "coverage": coverage,
                 "provider_report": report,
             });
-            let scan_id = store
-                .record_scan(&snapshot, provider, &serde_json::to_vec(&report)?)
-                .await?;
-            print_json(&serde_json::json!({
-                "scan_id": scan_id,
-                "report": report,
-            }))
+            persist_scan(&store, &snapshot, provider, report).await
         }
     }
 }

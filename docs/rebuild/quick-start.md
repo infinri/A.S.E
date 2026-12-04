@@ -153,3 +153,32 @@ original identity and first evaluation. Current selection requires the
 evaluated scan to still belong to the selected inventory and provenance.
 Order and page occurrences by ID using `--after` with the returned
 `next_after`. Use `--report` to include the complete saved evaluation.
+
+## Scan a local CycloneDX inventory with Grype
+
+Use this profile for distro advisories from a stored Syft inventory. Verify
+the Grype release download and the official database archive. Preseed a
+dedicated schema 6 database cache under your control. Keep application
+updates, database updates and external source enrichment disabled at scan
+time. Grype validates database hash and age on every scan.
+[Grype scan targets](https://oss.anchore.com/docs/guides/vulnerability/scan-targets/) ·
+[Grype database configuration](https://oss.anchore.com/docs/reference/grype/configuration/)
+
+```sh
+target/release/ase scan --target 2 --provider grype \
+  --grype /opt/tools/grype --grype-sha256 "$ASE_GRYPE_SHA256" \
+  --grype-db-cache /opt/ase/grype-db --trusted-provider-data
+target/release/ase findings --target 2 --provider grype
+```
+
+The scan uses the selected CycloneDX bytes from SQLite, with the same raw
+snapshot and provenance links as OSV. The report includes distro identity,
+database version/build date, exact or CPE match evidence, and available fix
+versions. Grype's report counts describe its results and its ignored matches.
+Its distro matches are separate from the OSV enrichment and lifecycle flow.
+
+The tested profile uses Grype 0.122.0 on Linux amd64. It runs with the local
+account's OS permissions and trusts the operator-controlled binary and cache
+paths. Use OS-level network or filesystem isolation when required by your
+deployment. The provider is optional and the tested preseeded database
+occupies 3.46 GiB.

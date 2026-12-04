@@ -173,3 +173,20 @@ separate from package-specific installation evidence.
 6. Complete V2 acceptance (including the 1 vCPU / 2 GiB Ubuntu deployment and
    full comparative baseline) before dependent V3 expansion. Keep the product
    independently installable and retain paired automated/live evidence.
+
+### Optional distro provider checkpoint
+
+Grype can consume the exact CycloneDX JSON from a Syft OCI or root filesystem
+snapshot. The `scan --provider grype` adapter verifies the executable, stages
+the saved SBOM, and checks effective offline and database integrity settings
+reported by Grype. The separately qualified Linux run used Grype 0.122.0 and
+schema 6.1.10 in a disconnected network namespace. Affected and fixed Debian
+package metadata produced the expected difference for CVE-2024-2511.
+The corrupt local cache test left previously saved evidence intact.
+
+OSV and Grype reports can be viewed separately per target. A Grype scan does
+not supersede OSV's evaluation of the same selection. Items for qualification
+include reproducible expired-cache and multiple distros tests, SBOM formats
+beyond CycloneDX JSON, additional architecture and platform provider runs,
+and cross-provider enrichment and attribution. Retain provider provenance and
+explicit coverage in any future unified lifecycle.

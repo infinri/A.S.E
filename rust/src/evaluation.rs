@@ -65,7 +65,7 @@ pub async fn evaluate(
     provider: &impl AdvisoryProvider,
 ) -> Result<serde_json::Value> {
     let scan = store
-        .latest_scan(target)
+        .latest_scan(target, Some(provider.name()))
         .await?
         .context("target has no provider report; run scan first")?;
     ensure!(
