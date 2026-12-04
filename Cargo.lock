@@ -87,6 +87,7 @@ name = "ase"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "cvss",
  "cyclonedx-bom",

@@ -127,3 +127,49 @@ discovery targets such as OCI artifacts and repository organizations, format
 coverage beyond the implemented JSON import and exact export, and wider
 ecosystem qualification. Advisory lifecycle, scheduled reevaluation and
 notification delivery remain separate V2 work.
+
+## V2-M2 and V2-M3 discovery and intelligence increment
+
+Master was synchronized to `b72339f`, the merge of PR #4 containing
+`b18d07d`. The Rust master push trigger is tracked in PR #5. The trigger
+can be verified on the first push to master containing that workflow.
+
+| Scope | Implemented evidence | Acceptance still open |
+| --- | --- | --- |
+| V2-M2 local discovery | Trusted directory and OCI archive inventory through SHA-verified Syft, preserving distro coordinates in CycloneDX. Linux npm, Debian rootfs and OCI fixtures passed | Registry, multi-platform image coverage, wider infrastructure identification and cross-platform provider smoke |
+| V2-M3 provider boundary | Matching and metadata lookup use shared report types and a Rust advisory provider contract. OSV is the implemented online adapter | Independent qualification of more advisory providers and cross-provider correlation |
+| V2-M3 intelligence | Explicit OSV CVE/GHSA aliases and CVSS vectors, CISA KEV catalog and FIRST EPSS with separate evidence and coverage. Direct CISA feed returned 403 in the executor. The official CISA mirror was available | Pinned snapshots and drift tests for supported providers, shared caches, aggregate coverage and alias graph qualification |
+| V2-M3 lifecycle | SQLite migration 0004 stores immutable evaluations and paginated occurrence states. Selection and evaluation generations reject stale commits. A late scan for a superseded selection cannot block the current selection | Verified remediation and reopening acceptance across patch, exclusion and provider changes. Managed automatic reevaluation remains open |
+| V2-M4 operations | Preserved ownership and SQLite migrations from earlier checkpoints | Durable dispatch and retries, schedule leases, notification providers, server database adapters and backend resilience |
+| V2-M5–M6 and V3 | Standalone CLI development preview and test evidence | Guided installation, API/dashboard, cross-provider comparisons, full Ubuntu resource qualification and V3 enterprise acceptance |
+
+Provider advisory IDs stay in persistent occurrence keys so changes to aliases
+do not rewrite identity or erase history. Reports distinguish exact reported
+pairs and distinct display IDs per exact PURL. Multiple CVEs remain explicit
+when a single canonical display identifier is uncertain. Missing intelligence
+signals remain unknown. An operator assertion about the input inventory stays
+separate from package-specific installation evidence.
+
+### Resume work
+
+1. Sync master and confirm the merge states of the CI, discovery/intelligence
+   and optional distro provider PRs. Validate a real master push on
+   `.github/workflows/rust-rebuild.yml` after PR #5 lands.
+2. Run the offline Rust gate and opt-in tests in [validation.md](validation.md).
+   Add evidence using a pinned provider fixture before expanding claims about
+   operating systems, image formats or repositories.
+3. Qualify the local SBOM provider path for distro matching. Preserve distro
+   identity and database provenance, test expired/corrupt caches and verify an
+   affected and fixed version pair. A live Grype spike used a 204 MiB compressed
+   database and a 3.46 GiB installed database, so keep it optional.
+4. Add persisted refresh leases and deadlines for selected targets. Distinguish
+   rerunning known advisory enrichment from rematching the inventory. Test
+   process death, overlap, stale coverage and transient provider failure. Use
+   provider-cited patch and current deployed-version evidence for resolution.
+5. Build notification intents from evaluated state changes. Validate per-route
+   deduplication, partial delivery and retry behavior with inert destinations.
+   Then qualify MariaDB, MySQL and PostgreSQL against the same migration,
+   transaction, concurrency and recovery suite as SQLite.
+6. Complete V2 acceptance (including the 1 vCPU / 2 GiB Ubuntu deployment and
+   full comparative baseline) before dependent V3 expansion. Keep the product
+   independently installable and retain paired automated/live evidence.

@@ -1,4 +1,4 @@
-//! Read-only advisory matching through OSV's versioned PURL batch API.
+//! Read-only advisory matching and metadata from OSV.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -6,10 +6,15 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use cvss::Cvss;
 use packageurl::PackageUrl;
 use serde::{Deserialize, Serialize};
 
+use crate::providers::{Advisory, AdvisorySeverity, Finding, ScanReport};
+use tokio::task::JoinSet;
+
 const QUERY_BATCH_URL: &str = "https://api.osv.dev/v1/querybatch";
+const ADVISORY_URL: &str = "https://api.osv.dev/v1/vulns";
 const BATCH_SIZE: usize = 100;
 const MAX_PACKAGES: usize = 50_000;
 const MAX_PURL_BYTES: usize = 2_048;
@@ -19,20 +24,27 @@ const MAX_PAGES: usize = 16;
 const MAX_FINDINGS: usize = 20_000;
 const MAX_ESTIMATED_FINDING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SCAN_DURATION: Duration = Duration::from_secs(300);
+const MAX_ADVISORY_LOOKUPS: usize = 128;
+const MAX_CONCURRENT_LOOKUPS: usize = 8;
+const MAX_ENRICHMENT_DURATION: Duration = Duration::from_secs(120);
 
-#[derive(Debug, Serialize)]
-pub struct ScanReport {
-    pub provider: &'static str,
-    pub observed_at_unix_seconds: u64,
-    pub queried_packages: usize,
-    pub findings: Vec<Finding>,
+#[derive(Deserialize)]
+struct AdvisoryDocument {
+    id: String,
+    modified: String,
+    withdrawn: Option<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    severity: Vec<SeverityDocument>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Finding {
-    pub purl: String,
-    pub id: String,
-    pub modified: String,
+#[derive(Deserialize)]
+struct SeverityDocument {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(rename = "score")]
+    vector: String,
 }
 
 #[derive(Serialize)]
@@ -122,13 +134,7 @@ pub async fn scan(purls: &[String]) -> Result<ScanReport> {
         .as_secs();
     let mut findings = Matches::default();
     if !unique.is_empty() {
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .context("could not initialize the OSV HTTPS client")?;
+        let client = client()?;
 
         tokio::time::timeout(MAX_SCAN_DURATION, async {
             for chunk in unique.chunks(BATCH_SIZE) {
@@ -155,6 +161,143 @@ pub async fn scan(purls: &[String]) -> Result<ScanReport> {
     })
 }
 
+/// Retrieve metadata for OSV-issued advisory IDs in a prior match result.
+/// The requests send advisory IDs only. Match and metadata revisions are
+/// recorded independently because OSV serves them through separate endpoints.
+pub async fn enrich(findings: &[Finding]) -> Result<Vec<Advisory>> {
+    let ids = findings
+        .iter()
+        .map(|finding| finding.id.as_str())
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        ids.len() <= MAX_ADVISORY_LOOKUPS,
+        "OSV enrichment exceeds {MAX_ADVISORY_LOOKUPS} distinct advisory IDs"
+    );
+    ensure!(
+        ids.iter().all(|id| valid_advisory_id(id)),
+        "OSV enrichment received an invalid advisory ID"
+    );
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let client = client()?;
+    let mut ids = ids.into_iter();
+    let mut requests = JoinSet::new();
+    for id in ids.by_ref().take(MAX_CONCURRENT_LOOKUPS) {
+        requests.spawn(fetch_advisory(client.clone(), id.to_owned()));
+    }
+    tokio::time::timeout(MAX_ENRICHMENT_DURATION, async move {
+        let mut advisories = Vec::new();
+        while let Some(result) = requests.join_next().await {
+            advisories.push(result.context("OSV advisory lookup task failed")??);
+            if let Some(id) = ids.next() {
+                requests.spawn(fetch_advisory(client.clone(), id.to_owned()));
+            }
+        }
+        advisories.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+        Ok(advisories)
+    })
+    .await
+    .context("OSV advisory enrichment exceeded the two-minute deadline")?
+}
+
+fn client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("could not initialize the OSV HTTPS client")
+}
+
+fn valid_advisory_id(id: &str) -> bool {
+    id.len() <= 128
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn valid_timestamp(text: &str) -> bool {
+    text.len() <= 128 && text.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(text).is_ok()
+}
+
+fn bounded_text(text: &str, max_bytes: usize) -> bool {
+    !text.is_empty() && text.len() <= max_bytes && text.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+async fn fetch_advisory(client: reqwest::Client, id: String) -> Result<Advisory> {
+    let response = client
+        .get(format!("{ADVISORY_URL}/{id}"))
+        .send()
+        .await
+        .with_context(|| format!("OSV advisory {id} request failed"))?;
+    let body = read_response(response)
+        .await
+        .with_context(|| format!("OSV advisory {id} response failed"))?;
+    parse_advisory(&id, &body).with_context(|| format!("OSV advisory {id} metadata is invalid"))
+}
+
+fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<Advisory> {
+    let document: AdvisoryDocument = serde_json::from_slice(body)
+        .map_err(|_| anyhow::anyhow!("OSV returned malformed advisory data"))?;
+    ensure!(
+        document.id == requested_id,
+        "OSV advisory response ID did not match the request"
+    );
+    ensure!(
+        valid_timestamp(&document.modified)
+            && document.withdrawn.as_deref().is_none_or(valid_timestamp),
+        "OSV returned an invalid advisory timestamp"
+    );
+    ensure!(
+        document.aliases.len() <= 128 && document.aliases.iter().all(|id| valid_advisory_id(id)),
+        "OSV returned invalid advisory aliases"
+    );
+    ensure!(
+        document.severity.len() <= 16
+            && document
+                .severity
+                .iter()
+                .all(|entry| bounded_text(&entry.kind, 32) && bounded_text(&entry.vector, 512)),
+        "OSV returned invalid advisory severity data"
+    );
+    let mut aliases = document.aliases;
+    aliases.retain(|alias| alias != requested_id);
+    aliases.sort_unstable();
+    aliases.dedup();
+    let severity = document
+        .severity
+        .into_iter()
+        .map(|entry| AdvisorySeverity {
+            score: cvss_score(&entry.kind, &entry.vector),
+            kind: entry.kind,
+            vector: entry.vector,
+        })
+        .collect();
+    Ok(Advisory {
+        id: document.id,
+        aliases,
+        modified: document.modified,
+        withdrawn: document.withdrawn,
+        severity,
+    })
+}
+
+fn cvss_score(kind: &str, vector: &str) -> Option<f64> {
+    let cvss = vector.parse::<Cvss>().ok()?;
+    match (kind, &cvss) {
+        ("CVSS_V2", Cvss::CvssV20(_))
+        | ("CVSS_V3", Cvss::CvssV30(_) | Cvss::CvssV31(_))
+        | ("CVSS_V4", Cvss::CvssV40(_)) => {
+            Some(cvss.score()).filter(|score| (0.0..=10.0).contains(score))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct Matches<'a> {
     entries: BTreeMap<(&'a str, String), String>,
@@ -165,14 +308,7 @@ impl<'a> Matches<'a> {
     fn insert(&mut self, purl: &'a str, advisory: AdvisoryReference) -> Result<()> {
         let AdvisoryReference { id, modified } = advisory;
         ensure!(
-            !id.is_empty()
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-                && !modified.is_empty()
-                && modified.len() <= 128
-                && !modified.chars().any(char::is_control),
+            valid_advisory_id(&id) && valid_timestamp(&modified),
             "OSV returned an invalid advisory reference"
         );
         let key = (purl, id);
@@ -220,16 +356,24 @@ async fn query_batch<'a>(
 }
 
 async fn fetch_page(client: &reqwest::Client, queries: &[Query<'_>]) -> Result<BatchResponse> {
-    let mut response = client
+    let response = client
         .post(QUERY_BATCH_URL)
         .json(&BatchRequest { queries })
         .send()
         .await
         .context("OSV query request failed")?;
+    let body = read_response(response)
+        .await
+        .context("OSV query response failed")?;
 
+    // Do not print the provider's body. It may echo submitted package names.
+    serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("OSV returned malformed batch data"))
+}
+
+async fn read_response(mut response: reqwest::Response) -> Result<Vec<u8>> {
     ensure!(
         response.status().is_success(),
-        "OSV query returned HTTP {}",
+        "OSV returned HTTP {}",
         response.status()
     );
     if let Some(length) = response.content_length() {
@@ -247,8 +391,7 @@ async fn fetch_page(client: &reqwest::Client, queries: &[Query<'_>]) -> Result<B
         body.extend_from_slice(&chunk);
     }
 
-    // Do not print the provider's body. It may echo submitted package names.
-    serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("OSV returned malformed batch data"))
+    Ok(body)
 }
 
 fn advance_page<'a>(
@@ -372,6 +515,88 @@ mod tests {
         };
         assert!(findings.insert("pkg:npm/app@1.0.0", advisory).is_err());
         assert!(findings.entries.is_empty());
+    }
+
+    #[test]
+    fn extracts_only_top_level_aliases_and_supported_severity() -> Result<()> {
+        let vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N";
+        let record = serde_json::to_vec(&serde_json::json!({
+            "id": "TEST-1",
+            "modified": "2026-07-02T00:00:00Z",
+            "withdrawn": "2026-07-01T00:00:00Z",
+            "aliases": ["GHSA-1234-abcd-5678", "CVE-2026-1000", "CVE-2026-1000", "TEST-1"],
+            "severity": [
+                {"type": "CVSS_V3", "score": vector},
+                {"type": "CVSS_V4", "score": vector},
+                {"type": "FUTURE", "score": "future-score"}
+            ],
+            "affected": [{"severity": [{"type": "CVSS_V3", "score": vector}]}],
+            "related": ["TEST-2"],
+            "details": "text that is outside the selected fields"
+        }))?;
+        let advisory = parse_advisory("TEST-1", &record)?;
+        assert_eq!(advisory.modified, "2026-07-02T00:00:00Z");
+        assert_eq!(advisory.withdrawn.as_deref(), Some("2026-07-01T00:00:00Z"));
+        assert_eq!(advisory.aliases, ["CVE-2026-1000", "GHSA-1234-abcd-5678"]);
+        assert_eq!(advisory.severity.len(), 3);
+        assert_eq!(advisory.severity[0].vector, vector);
+        assert_eq!(advisory.severity[0].score, Some(6.1));
+        assert_eq!(advisory.severity[1].score, None);
+        assert_eq!(advisory.severity[2].score, None);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_mismatched_identity_and_unsafe_aliases() -> Result<()> {
+        let valid = br#"{"id":"TEST-1","modified":"2026-07-01T00:00:00Z"}"#;
+        assert!(parse_advisory("TEST-2", valid).is_err());
+        assert!(parse_advisory("TEST-1", valid)?.aliases.is_empty());
+        assert!(!valid_advisory_id(".."));
+        let invalid_aliases =
+            br#"{"id":"TEST-1","modified":"2026-07-01T00:00:00Z","aliases":["a/b"]}"#;
+        assert!(parse_advisory("TEST-1", invalid_aliases).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_enrichment_inputs_before_sending_a_request() {
+        let finding = |id: String| Finding {
+            purl: "pkg:npm/synthetic@1.0.0".into(),
+            id,
+            modified: "2026-07-01T00:00:00Z".into(),
+        };
+        let unsafe_id = [finding("../arbitrary".into())];
+        assert!(enrich(&unsafe_id).await.is_err());
+        let excessive_ids = (0..=MAX_ADVISORY_LOOKUPS)
+            .map(|index| finding(format!("TEST-{index}")))
+            .collect::<Vec<_>>();
+        assert!(enrich(&excessive_ids).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "queries the live OSV service with a public advisory ID"]
+    async fn live_osv_advisory_metadata_preserves_alias_and_severity() -> Result<()> {
+        let id = "GHSA-35jh-r3h4-6jhm";
+        let findings = ["pkg:npm/lodash@4.17.20", "pkg:npm/lodash@4.17.19"].map(|purl| Finding {
+            purl: purl.to_owned(),
+            id: id.to_owned(),
+            modified: "2026-07-01T00:00:00Z".to_owned(),
+        });
+        let advisories = enrich(&findings).await?;
+        assert_eq!(advisories.len(), 1);
+        let advisory = &advisories[0];
+        assert_eq!(advisory.id, id);
+        assert_eq!(advisory.withdrawn, None);
+        assert!(
+            advisory
+                .aliases
+                .iter()
+                .any(|alias| alias == "CVE-2021-23337")
+        );
+        assert!(advisory.severity.iter().any(|entry| {
+            entry.kind == "CVSS_V3" && entry.vector.starts_with("CVSS:3.") && entry.score.is_some()
+        }));
+        Ok(())
     }
 
     #[tokio::test]

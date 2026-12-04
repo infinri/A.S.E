@@ -14,6 +14,7 @@ use tokio::time::timeout;
 const STDOUT_LIMIT: usize = 16 * 1024 * 1024;
 const STDERR_LIMIT: usize = 64 * 1024;
 const PROVIDER_LIMIT: u64 = 256 * 1024 * 1024;
+const OCI_ARCHIVE_LIMIT: u64 = 512 * 1024 * 1024;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
 // Anchore's Syft configuration reference documents these options. The provider
@@ -48,15 +49,36 @@ pub async fn discover_directory(
     provider: &Path,
     expected_sha256: &str,
 ) -> Result<Vec<u8>> {
-    let directory = directory.to_path_buf();
+    discover_local(SourceKind::Directory, directory, provider, expected_sha256).await
+}
+
+/// Inventory an operator-trusted, local OCI archive. The input cap applies to
+/// the staged archive bytes. Syft's expanded layers use the calling user's
+/// normal OS permissions and resources, subject to the child runtime deadline.
+pub async fn discover_oci_archive(
+    archive: &Path,
+    provider: &Path,
+    expected_sha256: &str,
+) -> Result<Vec<u8>> {
+    discover_local(SourceKind::OciArchive, archive, provider, expected_sha256).await
+}
+
+#[derive(Clone, Copy)]
+enum SourceKind {
+    Directory,
+    OciArchive,
+}
+
+async fn discover_local(
+    kind: SourceKind,
+    source: &Path,
+    provider: &Path,
+    expected_sha256: &str,
+) -> Result<Vec<u8>> {
+    let source = source.to_path_buf();
     let provider = provider.to_path_buf();
     let expected_sha256 = expected_sha256.to_owned();
     let (_temp, working, executable, source) = tokio::task::spawn_blocking(move || {
-        let source = directory
-            .canonicalize()
-            .context("resolving discovery directory")?;
-        ensure!(source.is_dir(), "discovery source must be a directory");
-
         let temp = tempfile::Builder::new()
             .prefix("ase-syft-")
             .tempdir()
@@ -65,61 +87,109 @@ pub async fn discover_directory(
             .path()
             .canonicalize()
             .context("resolving Syft working directory")?;
-        let executable = stage_verified_provider(&provider, &expected_sha256, &working)?;
+        let source = match kind {
+            SourceKind::Directory => {
+                let directory = source
+                    .canonicalize()
+                    .context("resolving discovery directory")?;
+                ensure!(directory.is_dir(), "discovery source must be a directory");
+                directory
+            }
+            SourceKind::OciArchive => stage_oci_archive(&source, &working, OCI_ARCHIVE_LIMIT)?,
+        };
+        let executable = stage_verified_provider(&provider, &expected_sha256, &working, "syft")?;
         fs::write(working.join("syft.yaml"), SYFT_CONFIG).context("writing Syft configuration")?;
         Ok::<_, anyhow::Error>((temp, working, executable, source))
     })
     .await
     .context("preparing Syft discovery")??;
-    let mut command = syft_command(&executable, &working, &source);
-    run_bounded(&mut command, DISCOVERY_TIMEOUT).await
+    let mut command = syft_command(&executable, &working, kind, &source);
+    run_bounded(&mut command, DISCOVERY_TIMEOUT, "syft").await
 }
 
-fn stage_verified_provider(provider: &Path, expected_sha256: &str, temp: &Path) -> Result<PathBuf> {
+fn stage_oci_archive(archive: &Path, temp: &Path, byte_limit: u64) -> Result<PathBuf> {
+    let archive = archive
+        .canonicalize()
+        .context("resolving local OCI archive")?;
+    // Check before opening to reject special files, then check the open file
+    // before copying. The input path is trusted by the operator.
+    ensure!(
+        archive.is_file(),
+        "OCI archive must be a regular local file"
+    );
+    let archive = File::open(archive).context("opening local OCI archive")?;
+    let metadata = archive.metadata().context("reading OCI archive metadata")?;
+    ensure!(
+        metadata.is_file(),
+        "OCI archive must be a regular local file"
+    );
+    ensure!(
+        (1..=byte_limit).contains(&metadata.len()),
+        "OCI archive must contain 1 to {byte_limit} bytes"
+    );
+    let path = temp.join("source.oci.tar");
+    let mut staged = File::create_new(&path).context("staging local OCI archive")?;
+    let mut bounded = Read::take(archive, byte_limit + 1);
+    let copied = std::io::copy(&mut bounded, &mut staged).context("copying local OCI archive")?;
+    ensure!(
+        (1..=byte_limit).contains(&copied),
+        "OCI archive must contain 1 to {byte_limit} bytes"
+    );
+    Ok(path)
+}
+
+pub(crate) fn stage_verified_provider(
+    provider: &Path,
+    expected_sha256: &str,
+    temp: &Path,
+    name: &'static str,
+) -> Result<PathBuf> {
     ensure!(
         provider.is_absolute(),
-        "Syft executable path must be absolute"
+        "{name} executable path must be absolute"
     );
     ensure!(
         expected_sha256.len() == 64 && expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "Syft SHA-256 must be exactly 64 hexadecimal characters"
+        "{name} SHA-256 must be exactly 64 hexadecimal characters"
     );
     ensure!(
         provider.is_file(),
-        "Syft provider path must name a regular file"
+        "{name} provider path must name a regular file"
     );
-    let mut provider = File::open(provider).context("opening operator-supplied Syft executable")?;
+    let mut provider = File::open(provider)
+        .with_context(|| format!("opening operator-supplied {name} executable"))?;
     let metadata = provider.metadata()?;
     ensure!(
         metadata.is_file() && metadata.len() <= PROVIDER_LIMIT,
-        "Syft provider must be a regular file of at most 256 MiB"
+        "{name} provider must be a regular file of at most 256 MiB"
     );
 
     // Execute the private copy so checking and opening an operator path are
     // never performed against two separate versions of the executable.
-    let executable = temp.join(format!("syft{}", std::env::consts::EXE_SUFFIX));
-    let mut staged = File::create_new(&executable).context("staging Syft executable")?;
+    let executable = temp.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let mut staged =
+        File::create_new(&executable).with_context(|| format!("staging {name} executable"))?;
     let mut hasher = Sha256::new();
     let mut chunk = [0; 16 * 1024];
     let mut remaining = PROVIDER_LIMIT;
     loop {
         let count = provider
             .read(&mut chunk)
-            .context("reading Syft executable")?;
+            .with_context(|| format!("reading {name} executable"))?;
         if count == 0 {
             break;
         }
         remaining = remaining
             .checked_sub(count as u64)
-            .context("Syft provider exceeded the 256 MiB size limit")?;
+            .with_context(|| format!("{name} provider exceeded the 256 MiB size limit"))?;
         hasher.update(&chunk[..count]);
         staged
             .write_all(&chunk[..count])
-            .context("writing verified copy of Syft")?;
+            .with_context(|| format!("writing verified copy of {name}"))?;
     }
     ensure!(
         format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected_sha256),
-        "Syft executable SHA-256 did not match its configured digest"
+        "{name} executable SHA-256 did not match its configured digest"
     );
     #[cfg(unix)]
     {
@@ -129,16 +199,25 @@ fn stage_verified_provider(provider: &Path, expected_sha256: &str, temp: &Path) 
     Ok(executable)
 }
 
-fn syft_command(executable: &Path, temp: &Path, directory: &Path) -> Command {
-    let mut source = OsString::from("dir:");
-    source.push(directory);
-    let mut command = Command::new(executable);
+fn syft_command(executable: &Path, temp: &Path, kind: SourceKind, path: &Path) -> Command {
+    let mut source = OsString::from(match kind {
+        SourceKind::Directory => "dir:",
+        SourceKind::OciArchive => "oci-archive:",
+    });
+    source.push(path);
+    let mut command = isolated_command(executable, temp);
     command
         .arg("scan")
         .arg(source)
         .arg("--config")
         .arg(temp.join("syft.yaml"))
-        .args(["--output", "cyclonedx-json", "--quiet"])
+        .args(["--output", "cyclonedx-json", "--quiet"]);
+    command
+}
+
+pub(crate) fn isolated_command(executable: &Path, temp: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command
         .current_dir(temp)
         .env_clear()
         .env("HOME", temp)
@@ -155,21 +234,36 @@ fn syft_command(executable: &Path, temp: &Path, directory: &Path) -> Command {
     command
 }
 
-async fn run_bounded(command: &mut Command, duration: Duration) -> Result<Vec<u8>> {
+pub(crate) async fn run_bounded(
+    command: &mut Command,
+    duration: Duration,
+    provider: &'static str,
+) -> Result<Vec<u8>> {
     let mut child = command
         .spawn()
-        .context("starting verified Syft executable")?;
-    let stdout = child.stdout.take().context("opening Syft stdout")?;
-    let stderr = child.stderr.take().context("opening Syft stderr")?;
+        .with_context(|| format!("starting verified {provider} executable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .with_context(|| format!("opening {provider} stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .with_context(|| format!("opening {provider} stderr"))?;
     let collected = timeout(duration, async {
         tokio::try_join!(
-            read_bounded(stdout, STDOUT_LIMIT, "stdout"),
-            read_bounded(stderr, STDERR_LIMIT, "stderr"),
-            async { child.wait().await.context("waiting for Syft") },
+            read_bounded(stdout, STDOUT_LIMIT, "stdout", provider),
+            read_bounded(stderr, STDERR_LIMIT, "stderr", provider),
+            async {
+                child
+                    .wait()
+                    .await
+                    .with_context(|| format!("waiting for {provider}"))
+            },
         )
     })
     .await
-    .map_err(|_| anyhow!("Syft discovery exceeded its wall-time limit"))
+    .map_err(|_| anyhow!("{provider} exceeded its wall-time limit"))
     .flatten();
     let (stdout, stderr, status) = match collected {
         Ok(output) => output,
@@ -181,10 +275,10 @@ async fn run_bounded(command: &mut Command, duration: Duration) -> Result<Vec<u8
     };
     ensure!(
         status.success(),
-        "Syft discovery failed with {status} and {} bytes of diagnostics",
+        "{provider} failed with {status} and {} bytes of diagnostics",
         stderr.len()
     );
-    ensure!(!stdout.is_empty(), "Syft discovery returned no SBOM");
+    ensure!(!stdout.is_empty(), "{provider} returned no output");
     Ok(stdout)
 }
 
@@ -192,14 +286,15 @@ async fn read_bounded(
     stream: impl AsyncRead + Unpin,
     limit: usize,
     name: &'static str,
+    provider: &'static str,
 ) -> Result<Vec<u8>> {
     let mut stream = stream.take((limit + 1) as u64);
     let mut bytes = Vec::new();
     stream
         .read_to_end(&mut bytes)
         .await
-        .with_context(|| format!("reading Syft {name}"))?;
-    ensure!(bytes.len() <= limit, "Syft exceeded its {name} limit");
+        .with_context(|| format!("reading {provider} {name}"))?;
+    ensure!(bytes.len() <= limit, "{provider} exceeded its {name} limit");
     Ok(bytes)
 }
 
@@ -213,10 +308,12 @@ mod tests {
         let provider = temp.path().join("provider");
         let working = tempfile::tempdir()?;
         fs::write(&provider, b"operator-supplied executable bytes")?;
-        assert!(stage_verified_provider(&provider, &"0".repeat(64), working.path()).is_err());
+        assert!(
+            stage_verified_provider(&provider, &"0".repeat(64), working.path(), "syft").is_err()
+        );
         let working = tempfile::tempdir()?;
         let digest = format!("{:x}", Sha256::digest(fs::read(&provider)?));
-        let executable = stage_verified_provider(&provider, &digest, working.path())?;
+        let executable = stage_verified_provider(&provider, &digest, working.path(), "syft")?;
         fs::write(provider, b"changed after verification")?;
         assert_eq!(fs::read(executable)?, b"operator-supplied executable bytes");
         Ok(())
@@ -226,7 +323,12 @@ mod tests {
     fn uses_a_local_directory_argument_without_shell_or_inherited_environment() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let target = temp.path().join("my project --config injected");
-        let command = syft_command(&temp.path().join("syft"), temp.path(), &target);
+        let command = syft_command(
+            &temp.path().join("syft"),
+            temp.path(),
+            SourceKind::Directory,
+            &target,
+        );
         let args: Vec<_> = command.as_std().get_args().collect();
         assert_eq!(args[0], "scan");
         assert_eq!(args[1], format!("dir:{}", target.display()).as_str());
@@ -242,10 +344,44 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn stages_a_local_archive_and_pins_the_source_scheme() -> Result<()> {
+        let input = tempfile::tempdir()?;
+        let working = tempfile::tempdir()?;
+        let archive = input.path().join("archive --config other.oci.tar");
+        assert!(stage_oci_archive(input.path(), working.path(), 16).is_err());
+        fs::write(&archive, [])?;
+        assert!(stage_oci_archive(&archive, working.path(), 16).is_err());
+        fs::write(&archive, [b'x'; 17])?;
+        assert!(stage_oci_archive(&archive, working.path(), 16).is_err());
+        fs::write(&archive, b"archive fixture")?;
+        let staged = stage_oci_archive(&archive, working.path(), 16)?;
+        fs::write(&archive, b"new content")?;
+        assert_eq!(fs::read(&staged)?, b"archive fixture");
+        let command = syft_command(
+            &working.path().join("syft"),
+            working.path(),
+            SourceKind::OciArchive,
+            &staged,
+        );
+        assert_eq!(
+            command.as_std().get_args().nth(1),
+            Some(OsStr::new(&format!("oci-archive:{}", staged.display())))
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bounds_provider_output() -> Result<()> {
-        assert_eq!(read_bounded(&b"1234"[..], 4, "stdout").await?, b"1234");
-        assert!(read_bounded(&b"12345"[..], 4, "stderr").await.is_err());
+        assert_eq!(
+            read_bounded(&b"1234"[..], 4, "stdout", "syft").await?,
+            b"1234"
+        );
+        assert!(
+            read_bounded(&b"12345"[..], 4, "stderr", "syft")
+                .await
+                .is_err()
+        );
         Ok(())
     }
 
@@ -259,7 +395,7 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let result = run_bounded(&mut command, Duration::from_millis(20)).await;
+        let result = run_bounded(&mut command, Duration::from_millis(20), "syft").await;
         assert!(result.is_err_and(|error| error.to_string().contains("wall-time limit")));
         Ok(())
     }
@@ -288,6 +424,35 @@ mod tests {
                 .iter()
                 .any(|component| component.purl.as_deref() == Some("pkg:npm/is-number@7.0.0"))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires verified Syft and local Debian package inventory fixtures"]
+    async fn discovers_a_trusted_oci_archive_and_rootfs_with_real_syft() -> Result<()> {
+        let provider = std::env::var("ASE_TEST_SYFT_EXE")?;
+        let digest = std::env::var("ASE_TEST_SYFT_SHA256")?;
+        let archive = std::env::var("ASE_TEST_OCI_ARCHIVE")?;
+        let rootfs = std::env::var("ASE_TEST_ROOTFS")?;
+
+        let archive_bom =
+            discover_oci_archive(Path::new(&archive), Path::new(&provider), &digest).await?;
+        let rootfs_bom =
+            discover_directory(Path::new(&rootfs), Path::new(&provider), &digest).await?;
+        let archive_inventory = crate::inventory::parse_cyclonedx(&archive_bom)?;
+        assert!(
+            archive_inventory
+                .subject
+                .as_ref()
+                .is_some_and(|subject| subject.component_type == "container")
+        );
+        let rootfs_inventory = crate::inventory::parse_cyclonedx(&rootfs_bom)?;
+        for inventory in [archive_inventory, rootfs_inventory] {
+            assert!(inventory.components.iter().any(|component| {
+                component.purl.as_deref()
+                    == Some("pkg:deb/debian/ca-certificates@20230311?arch=all&distro=debian-12")
+            }));
+        }
         Ok(())
     }
 }

@@ -1,3 +1,5 @@
+pub mod lifecycle;
+
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -317,8 +319,10 @@ impl Store {
              LEFT JOIN provider_scans AS scans ON scans.id = (
                  SELECT candidate.id FROM inventory_snapshots AS snapshots
                  JOIN provider_scans AS candidate ON candidate.snapshot_id = snapshots.id
+                 LEFT JOIN inventory_heads AS selected ON selected.target_id = snapshots.target_id
                  WHERE snapshots.target_id = targets.id
-                 ORDER BY candidate.id DESC LIMIT 1
+                 ORDER BY (candidate.observation_id = selected.observation_id) DESC, candidate.id DESC
+                 LIMIT 1
              )
              LEFT JOIN inventory_observations AS observation
                  ON observation.id = scans.observation_id AND observation.snapshot_id = scans.snapshot_id
