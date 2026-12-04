@@ -614,3 +614,100 @@ async fn runs_due_evaluations_and_preserves_pause_and_retry_state() -> anyhow::R
     assert_eq!(json_output(run(dir, &due))["attempts"], json!([]));
     Ok(())
 }
+
+#[tokio::test]
+async fn notification_cli_keeps_a_blocked_route_queued_and_deduplicates_enqueue()
+-> anyhow::Result<()> {
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    let temporary = tempdir()?;
+    let dir = temporary.path();
+    let blocked = run(dir, &["notify", "deliver", "--destination", "operations"]);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("--allow-notification-delivery"));
+    assert!(!dir.join("ase.db").exists());
+
+    fs::write(
+        dir.join("ase.toml"),
+        r#"
+[notifications.operations]
+provider = "webhook"
+endpoint_env = "ASE_TEST_ABSENT_NOTIFICATION_ENDPOINT"
+allowed_host = "notify.example.org"
+"#,
+    )?;
+    json_output(run(dir, &["add", "demo:notifications"]));
+    fs::write(dir.join("app.cdx.json"), sbom("npm", "example", "1.0.0"))?;
+    let snapshot = json_output(run(dir, &["import", "app.cdx.json", "--target", "1"]));
+    let pool =
+        sqlx::SqlitePool::connect_with(SqliteConnectOptions::new().filename(dir.join("ase.db")))
+            .await?;
+    sqlx::query("INSERT INTO provider_scans (snapshot_id, provider, observation_id, report) VALUES (?, 'OSV', ?, ?)")
+        .bind(snapshot["id"].as_i64().unwrap())
+        .bind(snapshot["provenance"]["id"].as_i64().unwrap())
+        .bind(serde_json::to_vec(&serde_json::json!({
+            "status": "queried",
+            "coverage": {"package_queries": 1, "skipped": []},
+            "provider_report": {"findings": []},
+        }))?)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    let evaluation = json_output(run(
+        dir,
+        &["evaluate", "--target", "1", "--allow-advisory-lookup"],
+    ));
+    let id = evaluation["evaluation_id"].as_i64().unwrap().to_string();
+    let queue = [
+        "--config",
+        "ase.toml",
+        "notify",
+        "enqueue",
+        "--evaluation",
+        &id,
+        "--destination",
+        "operations",
+    ];
+    assert_eq!(json_output(run(dir, &queue)), json_output(run(dir, &queue)));
+
+    let result = Command::new(env!("CARGO_BIN_EXE_ase"))
+        .current_dir(dir)
+        .env_remove("ASE_TEST_ABSENT_NOTIFICATION_ENDPOINT")
+        .args([
+            "--config",
+            "ase.toml",
+            "notify",
+            "deliver",
+            "--destination",
+            "operations",
+            "--allow-notification-delivery",
+        ])
+        .output()?;
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(
+        report["blocked_destinations"],
+        serde_json::json!(["operations"])
+    );
+    let rows = json_output(run(dir, &["notify", "status", "--evaluation", &id]));
+    assert_eq!(rows[0]["state"], "pending");
+    assert_eq!(rows[0]["attempts"], 0);
+    Ok(())
+}
+
+#[test]
+fn malformed_notification_config_does_not_echo_secrets() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    let value = "secret-fixture-never-print";
+    fs::write(
+        dir.join("ase.toml"),
+        format!("[notifications.example]\nprovider = \"{value}\"\n"),
+    )
+    .unwrap();
+    let output = run(dir, &["--config", "ase.toml", "targets"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("invalid configuration"));
+    assert!(!error.contains(value));
+}

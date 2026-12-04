@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::input::read_limited;
+use crate::notify::Destination;
 
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 
@@ -11,6 +13,7 @@ const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     database: Database,
+    pub notifications: BTreeMap<String, Destination>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,7 +45,14 @@ impl Config {
         };
         let input = read_limited(path, MAX_CONFIG_BYTES)?;
         let input = std::str::from_utf8(&input).context("configuration must be UTF-8")?;
-        let mut config: Self = toml::from_str(input).context("invalid configuration")?;
+        let mut config: Self = toml::from_str(input).map_err(|error: toml::de::Error| {
+            // TOML's formatted error can include the source line verbatim.
+            if let Some(span) = error.span() {
+                anyhow::anyhow!("invalid configuration at byte {}", span.start)
+            } else {
+                anyhow::anyhow!("invalid configuration")
+            }
+        })?;
         if !config.database.path.is_absolute() {
             let base = path.parent().context("configuration path has no parent")?;
             config.database.path = base.join(&config.database.path);

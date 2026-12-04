@@ -7,6 +7,7 @@ mod grype;
 mod input;
 mod intelligence;
 mod inventory;
+mod notify;
 mod osv;
 mod priority;
 mod providers;
@@ -71,6 +72,11 @@ impl ScanProvider {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Queue, inspect, and deliver notifications for saved advisory evaluations.
+    Notify {
+        #[command(subcommand)]
+        command: notify::NotifyCommand,
+    },
     /// Initialize and validate the configured database.
     Init,
     /// Register a local path, repository, artifact or declared technology.
@@ -311,6 +317,15 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             bail!("authorize public advisory lookups with --allow-advisory-lookup");
         }
+        Command::Notify {
+            command:
+                notify::NotifyCommand::Deliver {
+                    allow_notification_delivery: false,
+                    ..
+                },
+        } => {
+            bail!("authorize sending notifications with --allow-notification-delivery");
+        }
         command => command,
     };
 
@@ -319,6 +334,31 @@ async fn run(cli: Cli) -> Result<()> {
     let store = Store::open(path).await?;
     match command {
         Command::Prioritize { .. } => unreachable!("handled before opening storage"),
+        Command::Notify { command } => match command {
+            notify::NotifyCommand::Enqueue {
+                evaluation,
+                destination,
+            } => print_json(
+                &notify::enqueue(&store, &config.notifications, evaluation, destination).await?,
+            ),
+            notify::NotifyCommand::Status { evaluation } => {
+                print_json(&store.notification_deliveries(evaluation).await?)
+            }
+            notify::NotifyCommand::Deliver {
+                destination,
+                max_jobs,
+                ..
+            } => {
+                let result =
+                    notify::deliver(&store, &config.notifications, destination, max_jobs).await?;
+                print_json(&result)?;
+                ensure!(
+                    result.clean(),
+                    "one or more notification destinations did not complete"
+                );
+                Ok(())
+            }
+        },
         Command::Init => print_json(&serde_json::json!({ "database": path, "driver": "sqlite" })),
         Command::Add {
             source,
