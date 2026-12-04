@@ -351,6 +351,27 @@ fn reevaluates_a_saved_match_without_reimporting_or_rescanning() {
         occurrence["last_match_evaluation_id"],
         second["evaluation_id"]
     );
+
+    json_output(run(
+        dir,
+        &[
+            "schedule",
+            "set",
+            "--target",
+            "1",
+            "--every-seconds",
+            "300",
+            "--allow-advisory-lookup",
+        ],
+    ));
+    let scheduled = json_output(run(dir, &["run-due", "--allow-advisory-lookup"]));
+    assert_eq!(scheduled["attempts"][0]["status"], "succeeded");
+    let final_report = json_output(run(dir, &["lifecycle", "--target", "1"]));
+    assert_eq!(final_report["evaluation"]["scan_id"], scan["scan_id"]);
+    assert_eq!(
+        final_report["evaluation"]["id"],
+        scheduled["attempts"][0]["evaluation_id"]
+    );
 }
 
 #[test]
@@ -478,4 +499,85 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
         ))["status"],
         "no_stored_scan"
     );
+}
+
+#[tokio::test]
+async fn runs_due_evaluations_and_preserves_pause_and_retry_state() -> anyhow::Result<()> {
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    let temporary = tempdir()?;
+    let dir = temporary.path();
+    let denied = run(dir, &["run-due"]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-advisory-lookup"));
+    assert!(!dir.join("ase.db").exists());
+    json_output(run(dir, &["add", "demo:scheduled"]));
+    fs::write(
+        dir.join("app.cdx.json"),
+        sbom("npm", "demonstration", "1.0.0"),
+    )?;
+    let import = ["import", "app.cdx.json", "--target", "1"];
+    let snapshot = json_output(run(dir, &import));
+    let snapshot_id = snapshot["id"].as_i64().unwrap();
+    let observation_id = snapshot["provenance"]["id"].as_i64().unwrap();
+    // A valid complete report with no advisory matches exercises the full
+    // scheduled evaluation without querying network providers.
+    let pool =
+        sqlx::SqlitePool::connect_with(SqliteConnectOptions::new().filename(dir.join("ase.db")))
+            .await?;
+    sqlx::query("INSERT INTO provider_scans (snapshot_id, provider, observation_id, report) VALUES (?, 'OSV', ?, ?)")
+        .bind(snapshot_id)
+        .bind(observation_id)
+        .bind(serde_json::to_vec(&json!({
+            "status": "queried",
+            "coverage": {"package_queries":1, "skipped":[]},
+            "provider_report": {"findings":[]},
+        }))?)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+
+    let set = [
+        "schedule",
+        "set",
+        "--target",
+        "1",
+        "--every-seconds",
+        "300",
+        "--allow-advisory-lookup",
+    ];
+    let due = ["run-due", "--allow-advisory-lookup"];
+    let show = ["schedule", "show", "--target", "1"];
+    json_output(run(dir, &set));
+    let attempt = json_output(run(dir, &due));
+    assert_eq!(attempt["attempts"][0]["status"], "succeeded");
+    let id = attempt["attempts"][0]["evaluation_id"].as_i64().unwrap();
+    assert_eq!(
+        json_output(run(dir, &["lifecycle", "--target", "1"]))["evaluation"]["id"],
+        id
+    );
+    let schedule = json_output(run(dir, &show));
+    assert!(schedule["schedule"]["last_succeeded_at"].as_i64().is_some());
+    assert_eq!(json_output(run(dir, &due))["attempts"], json!([]));
+
+    json_output(run(dir, &set));
+    json_output(run(
+        dir,
+        &[&import[..], &["--context", "declared"]].concat(),
+    ));
+    let retry = run(dir, &due);
+    assert!(!retry.status.success());
+    let summary: Value = serde_json::from_slice(&retry.stdout)?;
+    assert_eq!(summary["attempts"][0]["status"], "retry_scheduled");
+    assert_eq!(
+        json_output(run(dir, &show))["schedule"]["consecutive_failures"],
+        1
+    );
+    assert_eq!(
+        json_output(run(dir, &["schedule", "pause", "--target", "1"]))["paused"],
+        true
+    );
+    assert_eq!(json_output(run(dir, &show))["schedule"]["enabled"], false);
+    assert_eq!(json_output(run(dir, &due))["attempts"], json!([]));
+    Ok(())
 }

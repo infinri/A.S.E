@@ -10,6 +10,7 @@ mod inventory;
 mod osv;
 mod priority;
 mod providers;
+mod schedule;
 mod spdx;
 mod store;
 
@@ -25,6 +26,7 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::inventory::{Inventory, parse_inventory};
 use crate::providers::{AdvisoryProvider, Osv};
+use crate::schedule::ScheduleCommand;
 use crate::store::{InventoryContext, InventoryOrigin, Snapshot, Store};
 
 const MAX_SBOM_BYTES: usize = 16 * 1024 * 1024;
@@ -141,6 +143,19 @@ enum Command {
         /// Include the full saved advisory and source evidence.
         #[arg(long)]
         report: bool,
+    },
+    /// Configure persisted advisory evaluations for a target.
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
+    /// Run due evaluations once. A service timer can invoke this command periodically.
+    RunDue {
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=16))]
+        max_jobs: u8,
+        /// Authorize network lookups of public advisory and CVE identifiers.
+        #[arg(long)]
+        allow_advisory_lookup: bool,
     },
     /// Explain the urgent-priority policy using explicitly supplied evidence.
     Prioritize {
@@ -330,6 +345,19 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             bail!("authorize public advisory lookups with --allow-advisory-lookup");
         }
+        Command::Schedule {
+            command:
+                ScheduleCommand::Set {
+                    allow_advisory_lookup: false,
+                    ..
+                },
+        }
+        | Command::RunDue {
+            allow_advisory_lookup: false,
+            ..
+        } => {
+            bail!("authorize public advisory lookups with --allow-advisory-lookup");
+        }
         command => command,
     };
 
@@ -431,7 +459,17 @@ async fn run(cli: Cli) -> Result<()> {
             }))
         }
         Command::Evaluate { target, .. } => {
-            print_json(&evaluation::evaluate(&store, target, &Osv).await?)
+            print_json(&evaluation::evaluate(&store, target, &Osv, None).await?)
+        }
+        Command::Schedule { command } => print_json(&schedule::configure(&store, command).await?),
+        Command::RunDue { max_jobs, .. } => {
+            let result = schedule::run_due(&store, max_jobs).await?;
+            print_json(&result)?;
+            ensure!(
+                result.clean(),
+                "one or more scheduled evaluations did not complete"
+            );
+            Ok(())
         }
         Command::Lifecycle {
             target,
