@@ -9,6 +9,7 @@ use crate::priority::{self, Assessment, Signals};
 use crate::providers::{Advisory, AdvisoryProvider, Finding};
 use crate::store::Store;
 use crate::store::lifecycle::OccurrenceUpdate;
+use crate::store::schedule::EvaluationLease;
 
 #[derive(Deserialize)]
 struct PersistedScan {
@@ -59,13 +60,21 @@ struct AssessedAdvisory<'a> {
     assessment: Option<Assessment>,
 }
 
+#[derive(Serialize)]
+pub struct EvaluationOutcome {
+    pub evaluation_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<serde_json::Value>,
+}
+
 pub async fn evaluate(
     store: &Store,
     target: i64,
     provider: &impl AdvisoryProvider,
-) -> Result<serde_json::Value> {
+    lease: Option<&EvaluationLease>,
+) -> Result<EvaluationOutcome> {
     let scan = store
-        .latest_scan(target)
+        .latest_scan(target, Some(provider.name()))
         .await?
         .context("target has no provider report; run scan first")?;
     ensure!(
@@ -145,9 +154,15 @@ pub async fn evaluate(
     };
     let raw = serde_json::to_vec(&report)?;
     let evaluation = store
-        .record_evaluation(target, &scan, previous, &raw, &updates)
+        .record_evaluation(target, &scan, previous, &raw, &updates, lease)
         .await?;
-    Ok(serde_json::json!({ "evaluation_id": evaluation, "report": report }))
+    Ok(EvaluationOutcome {
+        evaluation_id: evaluation,
+        report: lease
+            .is_none()
+            .then(|| serde_json::to_value(report))
+            .transpose()?,
+    })
 }
 
 pub async fn lifecycle(

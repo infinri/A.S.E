@@ -351,4 +351,233 @@ fn reevaluates_a_saved_match_without_reimporting_or_rescanning() {
         occurrence["last_match_evaluation_id"],
         second["evaluation_id"]
     );
+
+    json_output(run(
+        dir,
+        &[
+            "schedule",
+            "set",
+            "--target",
+            "1",
+            "--every-seconds",
+            "300",
+            "--allow-advisory-lookup",
+        ],
+    ));
+    let scheduled = json_output(run(dir, &["run-due", "--allow-advisory-lookup"]));
+    assert_eq!(scheduled["attempts"][0]["status"], "succeeded");
+    let final_report = json_output(run(dir, &["lifecycle", "--target", "1"]));
+    assert_eq!(final_report["evaluation"]["scan_id"], scan["scan_id"]);
+    assert_eq!(
+        final_report["evaluation"]["id"],
+        scheduled["attempts"][0]["evaluation_id"]
+    );
+}
+
+#[test]
+fn local_provider_requires_trust_before_opening_database() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    let denied = run(
+        dir,
+        &[
+            "scan",
+            "--target",
+            "1",
+            "--provider",
+            "grype",
+            "--grype",
+            "tool",
+            "--grype-sha256",
+            "digest",
+            "--grype-db-cache",
+            "cache",
+        ],
+    );
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--trusted-provider-data"));
+    assert!(!dir.join("ase.db").exists());
+}
+
+#[test]
+#[ignore = "requires verified local Syft and Grype releases, a preseeded cache, and two OCI fixtures"]
+fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    let setting = |name| std::env::var(name).expect("missing configured test fixture");
+    let syft = setting("ASE_TEST_SYFT_EXE");
+    let syft_sha = setting("ASE_TEST_SYFT_SHA256");
+    let grype = setting("ASE_TEST_GRYPE_EXE");
+    let grype_sha = setting("ASE_TEST_GRYPE_SHA256");
+    let cache = setting("ASE_TEST_GRYPE_CACHE");
+    let affected = setting("ASE_TEST_OCI_ARCHIVE");
+    let fixed = setting("ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE");
+    json_output(run(dir, &["add", "demo:debian-12"]));
+
+    let discover = |archive: &str| {
+        json_output(run(
+            dir,
+            &[
+                "discover",
+                archive,
+                "--target",
+                "1",
+                "--source-kind",
+                "oci-archive",
+                "--syft",
+                &syft,
+                "--syft-sha256",
+                &syft_sha,
+                "--trusted-source",
+            ],
+        ))
+    };
+    let grype_args = |cache| {
+        [
+            "scan",
+            "--target",
+            "1",
+            "--provider",
+            "grype",
+            "--grype",
+            &grype,
+            "--grype-sha256",
+            &grype_sha,
+            "--grype-db-cache",
+            cache,
+            "--trusted-provider-data",
+        ]
+    };
+    let matched = |report: &Value| {
+        report["report"]["provider_report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["vulnerability"]["id"] == "CVE-2024-2511"
+                    && finding["vulnerability"]["namespace"] == "debian:distro:debian:12"
+                    && finding["artifact"]["name"] == "openssl"
+            })
+    };
+    let first_snapshot = discover(&affected);
+    let first = json_output(run(dir, &grype_args(&cache)));
+    assert!(matched(&first));
+    assert_eq!(first["report"]["snapshot_id"], first_snapshot["id"]);
+    assert_eq!(
+        first["report"]["provider_report"]["distro"]["version"],
+        "12"
+    );
+
+    let broken = dir.join("bad-cache");
+    fs::create_dir_all(broken.join("6")).unwrap();
+    fs::write(broken.join("6/vulnerability.db"), b"invalid SQLite fixture").unwrap();
+    assert!(
+        !run(dir, &grype_args(broken.to_str().unwrap()))
+            .status
+            .success()
+    );
+    let persisted = json_output(run(
+        dir,
+        &["findings", "--target", "1", "--provider", "grype"],
+    ));
+    assert_eq!(persisted["scan_id"], first["scan_id"]);
+
+    let second_snapshot = discover(&fixed);
+    assert_ne!(second_snapshot["id"], first_snapshot["id"]);
+    let second = json_output(run(dir, &grype_args(&cache)));
+    assert!(!matched(&second));
+    let persisted = json_output(run(
+        dir,
+        &["findings", "--target", "1", "--provider", "grype"],
+    ));
+    assert_eq!(persisted["snapshot_id"], second_snapshot["id"]);
+    assert_eq!(persisted["current_inventory"], true);
+    assert_eq!(
+        json_output(run(
+            dir,
+            &["findings", "--target", "1", "--provider", "osv"]
+        ))["status"],
+        "no_stored_scan"
+    );
+}
+
+#[tokio::test]
+async fn runs_due_evaluations_and_preserves_pause_and_retry_state() -> anyhow::Result<()> {
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    let temporary = tempdir()?;
+    let dir = temporary.path();
+    let denied = run(dir, &["run-due"]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-advisory-lookup"));
+    assert!(!dir.join("ase.db").exists());
+    json_output(run(dir, &["add", "demo:scheduled"]));
+    fs::write(
+        dir.join("app.cdx.json"),
+        sbom("npm", "demonstration", "1.0.0"),
+    )?;
+    let import = ["import", "app.cdx.json", "--target", "1"];
+    let snapshot = json_output(run(dir, &import));
+    let snapshot_id = snapshot["id"].as_i64().unwrap();
+    let observation_id = snapshot["provenance"]["id"].as_i64().unwrap();
+    // A valid complete report with no advisory matches exercises the full
+    // scheduled evaluation without querying network providers.
+    let pool =
+        sqlx::SqlitePool::connect_with(SqliteConnectOptions::new().filename(dir.join("ase.db")))
+            .await?;
+    sqlx::query("INSERT INTO provider_scans (snapshot_id, provider, observation_id, report) VALUES (?, 'OSV', ?, ?)")
+        .bind(snapshot_id)
+        .bind(observation_id)
+        .bind(serde_json::to_vec(&json!({
+            "status": "queried",
+            "coverage": {"package_queries":1, "skipped":[]},
+            "provider_report": {"findings":[]},
+        }))?)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+
+    let set = [
+        "schedule",
+        "set",
+        "--target",
+        "1",
+        "--every-seconds",
+        "300",
+        "--allow-advisory-lookup",
+    ];
+    let due = ["run-due", "--allow-advisory-lookup"];
+    let show = ["schedule", "show", "--target", "1"];
+    json_output(run(dir, &set));
+    let attempt = json_output(run(dir, &due));
+    assert_eq!(attempt["attempts"][0]["status"], "succeeded");
+    let id = attempt["attempts"][0]["evaluation_id"].as_i64().unwrap();
+    assert_eq!(
+        json_output(run(dir, &["lifecycle", "--target", "1"]))["evaluation"]["id"],
+        id
+    );
+    let schedule = json_output(run(dir, &show));
+    assert!(schedule["schedule"]["last_succeeded_at"].as_i64().is_some());
+    assert_eq!(json_output(run(dir, &due))["attempts"], json!([]));
+
+    json_output(run(dir, &set));
+    json_output(run(
+        dir,
+        &[&import[..], &["--context", "declared"]].concat(),
+    ));
+    let retry = run(dir, &due);
+    assert!(!retry.status.success());
+    let summary: Value = serde_json::from_slice(&retry.stdout)?;
+    assert_eq!(summary["attempts"][0]["status"], "retry_scheduled");
+    assert_eq!(
+        json_output(run(dir, &show))["schedule"]["consecutive_failures"],
+        1
+    );
+    assert_eq!(
+        json_output(run(dir, &["schedule", "pause", "--target", "1"]))["paused"],
+        true
+    );
+    assert_eq!(json_output(run(dir, &show))["schedule"]["enabled"], false);
+    assert_eq!(json_output(run(dir, &due))["attempts"], json!([]));
+    Ok(())
 }
