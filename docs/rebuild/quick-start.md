@@ -1,6 +1,7 @@
 # Rust development preview
 
-See [notification outbox](notifications.md) for explicitly routing saved evaluations.
+See [notification outbox](notifications.md) for routing saved evaluations and
+[local provider setup](local-providers.md) for installing and configuring Syft and Grype.
 
 Run from this checkout with Rust 1.100.1, a C toolchain for bundled SQLite,
 and access to the locked Rust dependencies. A.S.E. can read inventories and
