@@ -4,6 +4,7 @@ pub mod notifications;
 pub mod remediation;
 pub mod schedule;
 
+pub mod mysql;
 pub mod postgres;
 
 use std::fs::{File, OpenOptions, TryLockError};
@@ -784,5 +785,3 @@ fn validate_server_url(dsn: &str, schemes: &[&str], invalid: &'static str) -> Re
     );
     Ok(url)
 }
-
-pub mod mysql;

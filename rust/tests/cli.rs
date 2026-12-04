@@ -1181,8 +1181,7 @@ fn mysql_and_mariadb_profiles_reject_unsupported_commands_and_url_overrides() {
         );
         assert!(!out.status.success());
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("current mysql profile")
-                || String::from_utf8_lossy(&out.stderr).contains("current mariadb profile")
+            String::from_utf8_lossy(&out.stderr).contains(&format!("current {driver} profile"))
         );
         let out = Command::new(env!("CARGO_BIN_EXE_ase"))
             .current_dir(directory)

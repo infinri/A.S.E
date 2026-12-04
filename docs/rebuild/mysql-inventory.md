@@ -29,7 +29,8 @@ ase --config ase.toml import deployment.cdx.json --target 1 --context deployed
 ase --config ase.toml inventory --target 1 --raw > stored.cdx.json
 ```
 
-The SQLx migrator serializes concurrent initialization. InnoDB transactions
+A bounded, database-scoped lock serializes SQLx migrations across MySQL and
+MariaDB. InnoDB transactions
 serialize writes by target and commit the snapshot, observation and selected
 head together. MySQL-protocol DDL can commit separately from bookkeeping.
 SQLx records an interrupted migration as dirty and later invocations fail
@@ -54,3 +55,23 @@ The contract runs concurrent first initialization, races imports of the same
 SBOM with different observation contexts, retries imports, and checks that
 subsequent invocations preserve the selected provenance and exact raw bytes.
 It verifies that malformed input leaves the current head intact.
+
+Both contracts passed on loopback MySQL 8.4.10 and MariaDB 11.8.9 with required
+TLS. A fixture on each engine rejected the inventory head insert after the
+snapshot and observation had been written. The transaction left no snapshot,
+observation or head behind, and retry after removing the constraint produced
+the original bytes. Both engines rejected a hostname mismatch.
+
+To reproduce transactional rollback, create a fixture target and add this
+constraint to the disposable database. Replace `1` with the actual target ID.
+
+```sql
+ALTER TABLE inventory_heads ADD CONSTRAINT reject_fixture_inventory_head
+    CHECK (target_id <> 1);
+```
+
+Import a valid new SBOM for that target, then verify that neither
+`inventory_snapshots` nor `inventory_heads` contains a row for it. On MySQL
+drop the constraint with `ALTER TABLE inventory_heads DROP CHECK
+reject_fixture_inventory_head`. On MariaDB use `DROP CONSTRAINT` in place of
+`DROP CHECK`. Retry the import, then compare the raw export to the input.

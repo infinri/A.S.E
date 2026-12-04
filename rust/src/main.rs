@@ -619,12 +619,6 @@ async fn run_mysql_inventory(
     driver: &str,
     config: &ServerDatabaseConfig,
 ) -> Result<()> {
-    require_server_inventory_command(&command, driver)?;
-    let store = MysqlInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
-    run_server_inventory(command, driver, ServerInventory::Mysql(&store)).await
-}
-
-fn require_server_inventory_command(command: &Command, driver: &str) -> Result<()> {
     ensure!(
         matches!(
             command,
@@ -636,7 +630,8 @@ fn require_server_inventory_command(command: &Command, driver: &str) -> Result<(
         ),
         "this command requires SQLite; the current {driver} profile supports inventory registration, import and inspection"
     );
-    Ok(())
+    let store = MysqlInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
+    run_server_inventory(command, driver, ServerInventory::Mysql(&store)).await
 }
 
 enum ServerInventory<'a> {

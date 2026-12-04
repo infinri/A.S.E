@@ -288,7 +288,9 @@ this exception change.
 The [MySQL/MariaDB inventory guide](mysql-inventory.md) lists the opt-in test
 commands for the same contract used by SQLite and PostgreSQL. The default
 offline suite additionally checks both configuration labels, unsupported
-operations and rejection of connection URLs that try to override TLS.
+operations and rejection of connection URLs that try to override TLS. TLS
+fixture runs passed on MySQL 8.4.10 and MariaDB 11.8.9, including forced write
+rollback, retry, exact export and hostname mismatch rejection.
 
 ### Verified OSV resolution and reopening
 

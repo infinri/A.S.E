@@ -2,14 +2,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use sha2::{Digest, Sha256};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
 use sqlx::{FromRow, MySqlPool, Row};
 
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./rust/migrations/mysql");
 
 pub struct MysqlInventory {
     pool: MySqlPool,
@@ -50,13 +48,30 @@ impl MysqlInventory {
         // A timeout or failed migration must release SQLx's session lock,
         // including when MySQL has already committed part of the DDL.
         migration.close_on_drop();
-        tokio::time::timeout(
-            Duration::from_secs(20),
-            MIGRATOR.run_direct(&mut *migration),
-        )
+        tokio::time::timeout(Duration::from_secs(20), async {
+            // SQLx 0.8 requests a negative GET_LOCK timeout and ignores the
+            // return value. Require a successful bounded lock on both engines.
+            let locked: Option<i64> = sqlx::query_scalar(
+                "SELECT GET_LOCK(CONCAT('ase:', LEFT(SHA2(LOWER(DATABASE()), 256), 60)), 10)",
+            )
+            .fetch_one(&mut *migration)
+            .await
+            .map_err(|_| anyhow!("could not acquire MySQL inventory migration lock"))?;
+            ensure!(
+                locked == Some(1),
+                "could not acquire MySQL inventory migration lock"
+            );
+
+            let mut migrator = sqlx::migrate!("./rust/migrations/mysql");
+            migrator.set_locking(false);
+            migrator
+                .run_direct(&mut *migration)
+                .await
+                .map_err(|_| anyhow!("could not apply MySQL inventory migrations"))?;
+            Ok(())
+        })
         .await
-        .context("timed out applying MySQL inventory migrations")?
-        .map_err(|_| anyhow!("could not apply MySQL inventory migrations"))?;
+        .context("timed out applying MySQL inventory migrations")??;
         drop(migration);
         Ok(Self { pool })
     }
@@ -150,7 +165,9 @@ impl MysqlInventory {
                     CAST(LOWER(HEX(snapshot.digest)) AS CHAR CHARACTER SET utf8mb4) AS digest,
                     snapshot.component_count,
                     CONCAT(LEFT(DATE_FORMAT(snapshot.created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at,
-                    observation.id AS observation_id, observation.origin, observation.context,
+                    observation.id AS observation_id,
+                    CAST(observation.origin AS CHAR CHARACTER SET utf8mb4) AS origin,
+                    CAST(observation.context AS CHAR CHARACTER SET utf8mb4) AS context,
                     CONCAT(LEFT(DATE_FORMAT(observation.first_recorded_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS first_recorded_at
              FROM inventory_snapshots AS snapshot
              JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
@@ -183,7 +200,9 @@ impl MysqlInventory {
                     CAST(LOWER(HEX(snapshot.digest)) AS CHAR CHARACTER SET utf8mb4) AS digest,
                     snapshot.component_count,
                     CONCAT(LEFT(DATE_FORMAT(snapshot.created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at,
-                    observation.id AS observation_id, observation.origin, observation.context,
+                    observation.id AS observation_id,
+                    CAST(observation.origin AS CHAR CHARACTER SET utf8mb4) AS origin,
+                    CAST(observation.context AS CHAR CHARACTER SET utf8mb4) AS context,
                     CONCAT(LEFT(DATE_FORMAT(observation.first_recorded_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS first_recorded_at
              FROM targets
              LEFT JOIN inventory_heads AS head ON head.target_id = targets.id
