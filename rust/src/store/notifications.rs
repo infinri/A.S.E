@@ -288,11 +288,14 @@ mod tests {
                 InventoryContext::Declared,
             )
             .await?;
-        store.record_scan(&snapshot, "OSV", b"scan").await?;
-        let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
-        let evaluation = store
-            .record_evaluation(target, &scan, 0, b"{}", &[], None)
-            .await?;
+        let scan = store.record_scan(&snapshot, "OSV", b"scan").await?;
+        let evaluation = sqlx::query_scalar(
+            "INSERT INTO advisory_evaluations (scan_id, report) VALUES (?, ?) RETURNING id",
+        )
+        .bind(scan)
+        .bind(b"{}".as_slice())
+        .fetch_one(&store.pool)
+        .await?;
         Ok((target, evaluation))
     }
 
