@@ -251,3 +251,15 @@ The CLI test verifies the command contract and persisted audit attribution.
 The [PR #12 Rust matrix](https://github.com/infinri/A.S.E/actions/runs/47325552090)
 passed on Ubuntu 24.04, macOS and Windows at `df3458d`, the baseline for
 this exception change.
+
+### Verified OSV resolution and reopening
+
+Use the commands in [remediation.md](remediation.md) to reproduce the
+verification. The offline SQLite fixture covers stale-scan fencing,
+duplicate rejection, target scope, persisted evidence, declared regression
+and exactly one new routed notification on deployed reopening. The opt-in
+live test uses the public npm lodash 4.17.20 and 4.17.21 fixtures and sends
+no notifications.
+
+On Linux with Rust 1.100.1, formatting, strict Clippy, 75 default tests
+and the opt-in live rollback scenario passed.

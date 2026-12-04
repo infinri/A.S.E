@@ -229,15 +229,90 @@ fn bounded_text(text: &str, max_bytes: usize) -> bool {
 }
 
 async fn fetch_advisory(client: reqwest::Client, id: String) -> Result<Advisory> {
+    let body = fetch_advisory_document(&client, &id).await?;
+    parse_advisory(&id, &body).with_context(|| format!("OSV advisory {id} metadata is invalid"))
+}
+
+async fn fetch_advisory_document(client: &reqwest::Client, id: &str) -> Result<Vec<u8>> {
     let response = client
         .get(format!("{ADVISORY_URL}/{id}"))
         .send()
         .await
         .with_context(|| format!("OSV advisory {id} request failed"))?;
-    let body = read_response(response)
+    read_response(response)
         .await
-        .with_context(|| format!("OSV advisory {id} response failed"))?;
-    parse_advisory(&id, &body).with_context(|| format!("OSV advisory {id} metadata is invalid"))
+        .with_context(|| format!("OSV advisory {id} response failed"))
+}
+
+pub struct FixedAdvisory {
+    pub modified: String,
+    pub aliases: Vec<String>,
+    pub fixed: std::collections::BTreeMap<String, BTreeSet<String>>,
+}
+
+pub async fn fixed_advisory(id: &str) -> Result<FixedAdvisory> {
+    ensure!(valid_advisory_id(id), "invalid OSV advisory ID");
+    let raw = fetch_advisory_document(&client()?, id).await?;
+    parse_fixed_advisory(id, &raw)
+}
+
+fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
+    #[derive(Deserialize)]
+    struct Document {
+        #[serde(default)]
+        affected: Vec<Affected>,
+    }
+    #[derive(Deserialize)]
+    struct Affected {
+        package: Option<Package>,
+        #[serde(default)]
+        ranges: Vec<Range>,
+    }
+    #[derive(Deserialize)]
+    struct Package {
+        purl: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Range {
+        #[serde(rename = "type")]
+        kind: String,
+        events: Vec<std::collections::BTreeMap<String, String>>,
+    }
+    let metadata = parse_advisory(id, raw)?;
+    ensure!(
+        metadata.withdrawn.is_none(),
+        "withdrawn advisories cannot verify remediation"
+    );
+    let document: Document = serde_json::from_slice(raw).context("invalid OSV affected data")?;
+    let mut fixed = std::collections::BTreeMap::<_, BTreeSet<_>>::new();
+    for affected in document.affected {
+        let Some(purl) = affected
+            .package
+            .and_then(|package| package.purl)
+            .filter(|purl| bounded_text(purl, MAX_PURL_BYTES))
+        else {
+            continue;
+        };
+        let versions = fixed.entry(purl).or_default();
+        for range in affected.ranges {
+            if !matches!(range.kind.as_str(), "SEMVER" | "ECOSYSTEM") {
+                continue;
+            }
+            for event in range.events {
+                if event.len() == 1
+                    && let Some(version) = event.get("fixed")
+                    && bounded_text(version, MAX_PURL_BYTES)
+                {
+                    versions.insert(version.clone());
+                }
+            }
+        }
+    }
+    Ok(FixedAdvisory {
+        modified: metadata.modified,
+        aliases: metadata.aliases,
+        fixed,
+    })
 }
 
 fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<Advisory> {

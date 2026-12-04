@@ -11,6 +11,7 @@ mod notify;
 mod osv;
 mod priority;
 mod providers;
+mod remediation;
 mod scan;
 mod schedule;
 mod spdx;
@@ -155,6 +156,24 @@ enum Command {
         /// Include the full saved advisory and source evidence.
         #[arg(long)]
         report: bool,
+    },
+    /// Verify a deployed fix against published advisory evidence.
+    Remediate {
+        #[arg(long)]
+        target: i64,
+        #[arg(long)]
+        occurrence: i64,
+        #[arg(long)]
+        allow_advisory_lookup: bool,
+    },
+    /// Show recorded resolution and reopening evidence.
+    RemediationHistory {
+        #[arg(long)]
+        target: i64,
+        #[arg(long)]
+        occurrence: i64,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(i64).range(0..))]
+        after: i64,
     },
     /// Configure persisted advisory evaluations for a target.
     Schedule {
@@ -304,6 +323,10 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Evaluate {
+            allow_advisory_lookup: false,
+            ..
+        }
+        | Command::Remediate {
             allow_advisory_lookup: false,
             ..
         } => {
@@ -489,6 +512,14 @@ async fn run(cli: Cli) -> Result<()> {
             limit,
             report,
         } => print_json(&evaluation::lifecycle(&store, target, after, limit, report).await?),
+        Command::Remediate {
+            target, occurrence, ..
+        } => print_json(&remediation::verify(&store, target, occurrence).await?),
+        Command::RemediationHistory {
+            target,
+            occurrence,
+            after,
+        } => print_json(&store.remediation_history(target, occurrence, after).await?),
         Command::Scan {
             target,
             provider: ScanProvider::Grype,

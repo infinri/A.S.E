@@ -149,3 +149,31 @@ occurrences on the target. Queued deliveries retain their original retry
 state. Explicit manual enqueue remains available. A subsequent scheduled
 evaluation can queue a priority first reached during a now-expired or revoked
 exception. Previously queued priorities retain their deduplication watermark.
+
+## Hosted delivery acceptance
+
+Use owned test channels, a disposable inbox, and a test HTTPS endpoint.
+Use a local test database and a synthetic saved evaluation so the run
+cannot disclose an actual customer inventory or page a production team.
+
+1. Configure one named destination each for Slack, Teams Workflows, SMTP
+   and generic HTTPS. Export their endpoint or credential variables to
+   the worker using a private local procedure.
+2. Queue the synthetic evaluation to all four destinations. Run
+   `notify deliver` with all four explicit destinations and
+   `--allow-notification-delivery`. Compare `notify status --evaluation`
+   with receipt in each channel or inbox. Record run time, provider,
+   delivery ID, attempt count and receiver-side evidence with secrets
+   and recipient details redacted.
+3. Configure the owned HTTPS endpoint to return 429 with a short
+   `Retry-After`, then accept a retry. Confirm the other destinations are
+   delivered once and only the HTTPS row is reclaimed after its due time.
+   On the HTTPS receiver, compare the two `Idempotency-Key` values.
+4. Verify recovery by restarting the worker between attempts. Use the
+   local lease recovery tests to reproduce an interrupted claim, and
+   record independently any hosted receiver acceptance before a worker
+   interruption. SMTP acceptance by a relay and inbox receipt are
+   separate checks.
+
+Local fixtures validate request contracts and retry behavior. Hosted
+delivery qualification needs access to those destinations.

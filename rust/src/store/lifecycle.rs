@@ -40,6 +40,10 @@ pub struct Occurrence {
     active_exception_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     exception_expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_remediation_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remediation_status: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -170,6 +174,7 @@ impl Store {
                 update.build().execute(&mut *transaction).await?;
             }
         }
+        super::remediation::reopen(&mut transaction, target, scan, id, evidence.matches).await?;
         if let Some(routing) = evidence.routing
             && !routing.priorities.is_empty()
             && !routing.routes.is_empty()
@@ -220,8 +225,15 @@ impl Store {
         .fetch_optional(&mut *transaction)
         .await?;
         let occurrences = sqlx::query_as::<_, Occurrence>(
-            "SELECT occurrence.*, active.id AS active_exception_id, active.expires_at AS exception_expires_at
+            "SELECT occurrence.*, active.id AS active_exception_id, active.expires_at AS exception_expires_at,
+                    remediation.id AS latest_remediation_id,
+                    CASE WHEN remediation.reopened_evaluation_id IS NOT NULL THEN 'reopened'
+                         WHEN remediation.id IS NOT NULL THEN 'resolved'
+                    END AS remediation_status
              FROM advisory_occurrences AS occurrence
+             LEFT JOIN advisory_remediations AS remediation ON remediation.id = (
+                 SELECT max(id) FROM advisory_remediations WHERE occurrence_id = occurrence.id
+             )
              LEFT JOIN advisory_exceptions AS active ON active.id = (
                  SELECT max(id) FROM advisory_exceptions
                  WHERE occurrence_id = occurrence.id AND revoked_at IS NULL AND expires_at > unixepoch()
@@ -759,6 +771,115 @@ mod tests {
             .unwrap();
         assert_eq!(delivery.evaluation_id, first_id);
         assert_eq!(delivery.urgent_priority, Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remediation_is_fenced_and_reopening_rearms_only_deployed_matches() -> Result<()> {
+        use packageurl::PackageUrl;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("remediation.db");
+        let store = Store::open(&path).await?;
+        let target = store.add_target("app", "test", Some("platform")).await?.id;
+        let routes = toml::from_str::<NotificationRoutes>("[platform]\np1 = [\"security\"]")?;
+        let priorities = BTreeMap::from([("FIXTURE-1", 1)]);
+        let matches = [OccurrenceUpdate {
+            purl: "pkg:npm/example@1.0.0",
+            advisory_id: "FIXTURE-1",
+            withdrawn: false,
+        }];
+        let routing = || EvaluationEvidence {
+            matches: &matches,
+            queried_purls: None,
+            routing: Some(RoutingEvidence {
+                routes: &routes,
+                priorities: &priorities,
+            }),
+        };
+        let record = async |bytes: &'static [u8], context| {
+            let snapshot = store
+                .import_inventory(target, bytes, 1, InventoryOrigin::Import, context)
+                .await?;
+            store.record_scan(&snapshot, "OSV", b"{}").await?;
+            store
+                .latest_scan(target, Some("OSV"))
+                .await?
+                .context("missing fixture scan")
+        };
+        let affected = record(b"affected", InventoryContext::Deployed).await?;
+        let first = store
+            .record_evaluation(target, &affected, 0, b"{}", routing(), None)
+            .await?;
+        assert_eq!(store.notification_deliveries(first).await?.len(), 1);
+        let occurrence = store.lifecycle(target, 0, 10, false).await?.1[0].id;
+        let candidate = store.remediation_candidate(target, occurrence).await?;
+        assert!(
+            store
+                .remediation_candidate(target + 1, occurrence)
+                .await
+                .is_err()
+        );
+        let fixed = record(b"fixed", InventoryContext::Deployed).await?;
+        let replacement = record(b"fixed", InventoryContext::Deployed).await?;
+        let key = crate::remediation::package_key(&matches[0].purl.parse::<PackageUrl>()?);
+        let proof = br#"["pkg:npm/example@1.1.0"]"#;
+        let revision = "2026-12-04T00:00:00Z";
+        assert!(
+            store
+                .record_remediation(&candidate, &fixed, &key, revision, proof)
+                .await
+                .is_err()
+        );
+        let resolved = store
+            .record_remediation(&candidate, &replacement, &key, revision, proof)
+            .await?;
+        assert!(
+            store
+                .record_remediation(&candidate, &replacement, &key, revision, proof)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store.lifecycle(target, 0, 10, false).await?.1[0]
+                .remediation_status
+                .as_deref(),
+            Some("resolved")
+        );
+        let declared = record(b"declaration", InventoryContext::Declared).await?;
+        let declaration = store
+            .record_evaluation(target, &declared, 0, b"{}", routing(), None)
+            .await?;
+        assert!(store.notification_deliveries(declaration).await?.is_empty());
+        let regressed = record(b"regressed", InventoryContext::Deployed).await?;
+        let reopened = store
+            .record_evaluation(target, &regressed, 0, b"{}", routing(), None)
+            .await?;
+        assert_eq!(store.notification_deliveries(reopened).await?.len(), 1);
+        let repeated = store
+            .record_evaluation(target, &regressed, reopened, b"{}", routing(), None)
+            .await?;
+        assert!(store.notification_deliveries(repeated).await?.is_empty());
+        drop(store);
+
+        let store = Store::open(&path).await?;
+        let results = store.remediation_history(target, occurrence, 0).await?;
+        assert_eq!(results["remediations"][0]["id"], resolved);
+        assert_eq!(results["remediations"][0]["affected_evaluation_id"], first);
+        assert_eq!(
+            results["remediations"][0]["reopened_evaluation_id"],
+            reopened
+        );
+        assert_eq!(
+            results["remediations"][0]["fixed_purls"][0],
+            "pkg:npm/example@1.1.0"
+        );
+        assert_eq!(
+            store.lifecycle(target, 0, 10, false).await?.1[0]
+                .remediation_status
+                .as_deref(),
+            Some("reopened")
+        );
         Ok(())
     }
 
