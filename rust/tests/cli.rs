@@ -829,3 +829,142 @@ fn malformed_notification_config_does_not_echo_secrets() {
     assert!(error.contains("invalid configuration"));
     assert!(!error.contains(value));
 }
+
+#[test]
+fn sqlite_inventory_database_contract() {
+    let temp = tempdir().unwrap();
+    exercise_inventory_database(temp.path(), &[]);
+}
+
+#[test]
+#[ignore = "requires a dedicated TLS PostgreSQL test database and optional CA file"]
+fn postgres_inventory_database_contract() {
+    let temp = tempdir().unwrap();
+    let directory = temp.path();
+    std::env::var_os("ASE_TEST_POSTGRES_URL").expect("configure a dedicated PostgreSQL database");
+    let mut postgres = toml::Table::new();
+    postgres.insert(
+        "url_env".into(),
+        toml::Value::String("ASE_TEST_POSTGRES_URL".into()),
+    );
+    if let Some(ca) = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE") {
+        let ca = fs::canonicalize(ca).unwrap();
+        postgres.insert(
+            "tls_ca".into(),
+            toml::Value::String(ca.to_str().unwrap().into()),
+        );
+    }
+    let database = toml::Table::from_iter([
+        ("driver".into(), toml::Value::String("postgresql".into())),
+        ("postgresql".into(), toml::Value::Table(postgres)),
+    ]);
+    let config = toml::Table::from_iter([("database".into(), toml::Value::Table(database))]);
+    fs::write(
+        directory.join("ase.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    exercise_inventory_database(directory, &["--config", "ase.toml"]);
+    assert!(!directory.join("ase.db").exists());
+}
+
+fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
+    let call = |args: &[&str]| run(directory, &[flags, args].concat());
+    let pair = |left: &[&str], right: &[&str]| {
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| call(left));
+            let second = call(right);
+            (worker.join().unwrap(), second)
+        })
+    };
+
+    // Start both initializers before either runs subsequent operations.
+    let (first_init, second_init) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| json_output(call(&["init"])));
+        let second = json_output(call(&["init"]));
+        (worker.join().unwrap(), second)
+    });
+    assert_eq!(first_init["driver"], second_init["driver"]);
+    let owner = json_output(call(&["add", "fixture:store", "--owner", "operations"]));
+    let id = owner["id"].as_i64().unwrap().to_string();
+    assert!(
+        json_output(call(&["targets"]))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == &owner)
+    );
+    assert!(!call(&["inventory", "--target", &id]).status.success());
+
+    let exact = sbom("npm", "persistence-example", "1.0.0");
+    fs::write(directory.join("one.cdx.json"), &exact).unwrap();
+    let unknown = ["import", "one.cdx.json", "--target", &id];
+    let deployed = [
+        "import",
+        "one.cdx.json",
+        "--target",
+        &id,
+        "--context",
+        "deployed",
+    ];
+    let (one, two) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| json_output(call(&unknown)));
+        let second = json_output(call(&deployed));
+        (worker.join().unwrap(), second)
+    });
+    assert_eq!(one["id"], two["id"]);
+    assert_eq!(one["digest"], two["digest"]);
+    assert_ne!(one["provenance"]["id"], two["provenance"]["id"]);
+    let (retry_one, retry_two) = pair(&deployed, &deployed);
+    assert_eq!(two, json_output(retry_one));
+    assert_eq!(two, json_output(retry_two));
+
+    fs::write(directory.join("invalid.json"), "invalid SBOM").unwrap();
+    assert!(
+        !call(&["import", "invalid.json", "--target", &id])
+            .status
+            .success()
+    );
+    let view = json_output(call(&["inventory", "--target", &id]));
+    assert_eq!(view["snapshot"], two);
+    let raw = call(&["inventory", "--target", &id, "--raw"]);
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, exact);
+}
+
+#[test]
+fn unsupported_postgres_operations_and_invalid_urls_fail_without_disclosing_secrets() {
+    let temp = tempdir().unwrap();
+    let directory = temp.path();
+    fs::write(
+        directory.join("ase.toml"),
+        r#"
+[database]
+driver = "postgresql"
+
+[database.postgresql]
+url_env = "ASE_FIXTURE_PG_INVALID"
+"#,
+    )
+    .unwrap();
+    let out = run(
+        directory,
+        &["--config", "ase.toml", "lifecycle", "--target", "1"],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("requires SQLite"));
+    let out = Command::new(env!("CARGO_BIN_EXE_ase"))
+        .current_dir(directory)
+        .args(["--config", "ase.toml", "init"])
+        .env(
+            "ASE_FIXTURE_PG_INVALID",
+            "postgresql://fixture:secret-fixture-password@localhost/test?sslmode=disable",
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("without query or fragment"));
+    assert!(!error.contains("secret-fixture-password"));
+    assert!(!directory.join("ase.db").exists());
+}

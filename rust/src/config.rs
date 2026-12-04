@@ -41,22 +41,32 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 struct Database {
     driver: Driver,
-    path: PathBuf,
+    path: Option<PathBuf>,
+    postgresql: Option<PostgresConfig>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Driver {
     Sqlite,
+    Postgresql,
 }
 
 impl Default for Database {
     fn default() -> Self {
         Self {
             driver: Driver::Sqlite,
-            path: "ase.db".into(),
+            path: None,
+            postgresql: None,
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostgresConfig {
+    pub url_env: String,
+    pub tls_ca: Option<PathBuf>,
 }
 
 impl Config {
@@ -74,9 +84,42 @@ impl Config {
                 anyhow::anyhow!("invalid configuration")
             }
         })?;
-        if !config.database.path.is_absolute() {
-            let base = path.parent().context("configuration path has no parent")?;
-            config.database.path = base.join(&config.database.path);
+        let base = path.parent().context("configuration path has no parent")?;
+        match config.database.driver {
+            Driver::Sqlite => {
+                ensure!(
+                    config.database.postgresql.is_none(),
+                    "PostgreSQL settings require driver = \"postgresql\""
+                );
+                let database = config.database.path.get_or_insert_with(|| "ase.db".into());
+                if !database.is_absolute() {
+                    *database = base.join(&database);
+                }
+            }
+            Driver::Postgresql => {
+                ensure!(
+                    config.database.path.is_none(),
+                    "PostgreSQL uses a URL environment variable instead of a database path"
+                );
+                let postgres =
+                    config.database.postgresql.as_mut().context(
+                        "PostgreSQL requires a database.postgresql configuration section",
+                    )?;
+                ensure!(
+                    !postgres.url_env.is_empty()
+                        && postgres.url_env.len() <= 128
+                        && postgres.url_env.bytes().all(|byte| byte == b'_'
+                            || byte.is_ascii_uppercase()
+                            || byte.is_ascii_digit())
+                        && !postgres.url_env.as_bytes()[0].is_ascii_digit(),
+                    "invalid PostgreSQL URL environment variable name"
+                );
+                if let Some(path) = &mut postgres.tls_ca
+                    && !path.is_absolute()
+                {
+                    *path = base.join(&path);
+                }
+            }
         }
         for (owner, route) in &config.notification_routes {
             ensure!(
@@ -100,8 +143,10 @@ impl Config {
     }
 
     pub fn database_path(&self) -> &Path {
-        match self.database.driver {
-            Driver::Sqlite => &self.database.path,
-        }
+        self.database.path.as_deref().unwrap_or(Path::new("ase.db"))
+    }
+
+    pub fn postgres(&self) -> Option<&PostgresConfig> {
+        self.database.postgresql.as_ref()
     }
 }

@@ -24,12 +24,14 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::config::Config;
+use crate::config::{Config, PostgresConfig};
 use crate::inventory::{Inventory, parse_inventory};
 use crate::providers::{AdvisoryProvider, Osv};
 use crate::scan::require_snapshot;
 use crate::schedule::ScheduleCommand;
-use crate::store::{InventoryContext, InventoryOrigin, Snapshot, Store};
+use crate::store::{
+    InventoryContext, InventoryOrigin, Snapshot, Store, postgres::PostgresInventory,
+};
 
 const MAX_SBOM_BYTES: usize = 16 * 1024 * 1024;
 
@@ -336,6 +338,9 @@ async fn run(cli: Cli) -> Result<()> {
 
     let config = Config::load(cli.config.as_deref())?;
     let path = cli.database.as_deref().unwrap_or(config.database_path());
+    if let Some(postgres) = config.postgres() {
+        return run_postgres_inventory(command, postgres).await;
+    }
     let store = Store::open(path).await?;
     match command {
         Command::Prioritize { .. } => unreachable!("handled before opening storage"),
@@ -373,12 +378,7 @@ async fn run(cli: Cli) -> Result<()> {
             name,
             owner,
         } => {
-            let name = name.as_deref().unwrap_or(&source);
-            ensure!(!name.trim().is_empty(), "target name is required");
-            ensure!(!source.trim().is_empty(), "target source is required");
-            if let Some(owner) = &owner {
-                ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
-            }
+            let name = target_name(&source, name.as_deref(), owner.as_deref())?;
             print_json(&store.add_target(name, &source, owner.as_deref()).await?)
         }
         Command::Targets => print_json(&store.list_targets().await?),
@@ -419,21 +419,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Inventory { target, raw } => {
             let snapshot = require_snapshot(&store, target).await?;
             let input = store.inventory_for_snapshot(snapshot.id).await?;
-            if raw {
-                io::stdout().lock().write_all(&input)?;
-                Ok(())
-            } else {
-                #[derive(Serialize)]
-                struct InventoryView {
-                    #[serde(flatten)]
-                    inventory: Inventory,
-                    snapshot: Snapshot,
-                }
-                print_json(&InventoryView {
-                    inventory: parse_inventory(&input)?,
-                    snapshot,
-                })
-            }
+            print_inventory(snapshot, &input, raw)
         }
         Command::Findings { target, provider } => {
             let Some(scan) = store
@@ -532,6 +518,91 @@ async fn run(cli: Cli) -> Result<()> {
                 None => print_json(&outcome.report),
             }
         }
+    }
+}
+
+fn target_name<'a>(source: &'a str, name: Option<&'a str>, owner: Option<&str>) -> Result<&'a str> {
+    let name = name.unwrap_or(source);
+    ensure!(!name.trim().is_empty(), "target name is required");
+    ensure!(!source.trim().is_empty(), "target source is required");
+    if let Some(owner) = owner {
+        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
+    }
+    Ok(name)
+}
+
+fn print_inventory(snapshot: Snapshot, input: &[u8], raw: bool) -> Result<()> {
+    if raw {
+        io::stdout().lock().write_all(input)?;
+        return Ok(());
+    }
+
+    #[derive(Serialize)]
+    struct InventoryView {
+        #[serde(flatten)]
+        inventory: Inventory,
+        snapshot: Snapshot,
+    }
+    print_json(&InventoryView {
+        inventory: parse_inventory(input)?,
+        snapshot,
+    })
+}
+
+async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Result<()> {
+    ensure!(
+        matches!(
+            command,
+            Command::Init
+                | Command::Add { .. }
+                | Command::Targets
+                | Command::Import { .. }
+                | Command::Inventory { .. }
+        ),
+        "this command requires SQLite; the current PostgreSQL profile supports inventory registration, import and inspection"
+    );
+    let store = PostgresInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
+    match command {
+        Command::Init => {
+            print_json(&serde_json::json!({ "driver": "postgresql", "profile": "inventory" }))
+        }
+        Command::Add {
+            source,
+            name,
+            owner,
+        } => {
+            let name = target_name(&source, name.as_deref(), owner.as_deref())?;
+            print_json(&store.add_target(name, &source, owner.as_deref()).await?)
+        }
+        Command::Targets => print_json(&store.list_targets().await?),
+        Command::Import {
+            file,
+            target,
+            context,
+        } => {
+            let raw = input::read_limited(&file, MAX_SBOM_BYTES)?;
+            let inventory = parse_inventory(&raw)?;
+            let snapshot = store
+                .import_inventory(
+                    target,
+                    &raw,
+                    inventory.components.len(),
+                    InventoryOrigin::Import,
+                    context,
+                )
+                .await?;
+            print_json(&snapshot)
+        }
+        Command::Inventory { target, raw } => {
+            let snapshot = store.current_snapshot(target).await?.with_context(|| {
+                format!(
+                    "target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file"
+                )
+            })?;
+            let input = store.inventory_for_snapshot(snapshot.id).await?;
+            print_inventory(snapshot, &input, raw)
+        }
+        _ => unreachable!("unsupported PostgreSQL command was rejected before opening storage"),
     }
 }
 

@@ -1,0 +1,86 @@
+# PostgreSQL inventory profile
+
+A.S.E. can register targets and import, inspect and export SBOMs in a dedicated
+PostgreSQL database. Use SQLite for scanning, scheduling, advisory lifecycle
+and notification work.
+
+Create a dedicated database and own it with the A.S.E. account. Give that
+account access to create and migrate objects in the dedicated public schema.
+Provide a PostgreSQL URL through a worker environment variable and enable TLS
+with a server certificate matching the URL host. The optional CA file is
+relative to the configuration file. Omit it when the system trust store
+already trusts the server certificate.
+
+```toml
+[database]
+driver = "postgresql"
+
+[database.postgresql]
+url_env = "ASE_POSTGRES_URL"
+tls_ca = "postgres-ca.pem"
+```
+
+The URL takes the form `postgresql://user:password@db.example.org:5432/ase`.
+Percent-encode special characters in credentials and keep the URL out of
+files and command arguments. A.S.E. requires certificate and hostname
+verification, and accepts URLs with an explicit TCP host, credentials and
+database name. URL query and fragment settings are rejected.
+
+```sh
+ase --config ase.toml init
+ase --config ase.toml add repo:storefront --owner commerce
+ase --config ase.toml targets
+ase --config ase.toml import deployment.cdx.json --target 1 --context deployed
+ase --config ase.toml inventory --target 1
+ase --config ase.toml inventory --target 1 --raw > stored.cdx.json
+```
+
+Use the target ID from `add`. Initialization applies the embedded SQLx
+PostgreSQL migration under a database advisory lock. Imports hold a
+transaction-scoped lock on the target row. Content hash deduplication retains
+distinct observations for different provenance contexts. The inventory head,
+snapshot and observation are published together.
+
+## Reproduce the shared inventory contract
+
+Use a fresh disposable database and an account with migration privileges.
+Load `ASE_TEST_POSTGRES_URL` and, if needed, set
+`ASE_TEST_POSTGRES_CA_FILE` to the server CA PEM file.
+
+```sh
+cargo test --locked --test cli sqlite_inventory_database_contract
+cargo test --locked --test cli postgres_inventory_database_contract -- --ignored
+cargo test --locked --test cli unsupported_postgres_operations_and_invalid_urls
+```
+
+The shared test starts concurrent initializers, races two imports that use
+the same content with different contexts, retries both imports, and verifies
+exact bytes and persisted provenance from later invocations. It also checks
+that invalid inventory leaves the current head intact. The PostgreSQL
+profile is an inventory milestone. Server-backed scan and advisory
+transactions, scheduling, notifications, and the MariaDB and MySQL adapters
+remain part of the database acceptance gate.
+
+The contract passed on PostgreSQL 17.12 with a dedicated loopback TLS endpoint
+and SCRAM authentication. An additional fixture test constrained
+`inventory_heads.target_id` to reject one newly registered target. A rejected
+import left zero snapshots and observations for the target. Dropping that
+fixture constraint let the next import commit, and its byte-for-byte export
+matched the input. A connection using the loopback IP address against a
+certificate issued only for `localhost` failed hostname verification.
+
+To reproduce the write rollback using a fresh fixture target and its numeric
+ID, add the following temporary constraint in the disposable test database.
+
+```sql
+ALTER TABLE inventory_heads ADD CONSTRAINT reject_fixture_inventory_head
+    CHECK (target_id <> 1);
+```
+
+Use the actual fixture target ID in the constraint and in the next import.
+The import should fail. Check that `inventory_snapshots` has no rows for that
+target, then drop the constraint and retry the same import.
+
+```sql
+ALTER TABLE inventory_heads DROP CONSTRAINT reject_fixture_inventory_head;
+```
