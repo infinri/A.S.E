@@ -139,7 +139,7 @@ can be verified on the first push to master containing that workflow.
 | V2-M2 local discovery | Trusted directory and OCI archive inventory through SHA-verified Syft, preserving distro coordinates in CycloneDX. Linux npm, Debian rootfs and OCI fixtures passed | Registry, multi-platform image coverage, wider infrastructure identification and cross-platform provider smoke |
 | V2-M3 provider boundary | Matching and metadata lookup use shared report types and a Rust advisory provider contract. OSV is the implemented online adapter | Independent qualification of more advisory providers and cross-provider correlation |
 | V2-M3 intelligence | Explicit OSV CVE/GHSA aliases and CVSS vectors, CISA KEV catalog and FIRST EPSS with separate evidence and coverage. Direct CISA feed returned 403 in the executor. The official CISA mirror was available | Pinned snapshots and drift tests for supported providers, shared caches, aggregate coverage and alias graph qualification |
-| V2-M3 lifecycle | SQLite migration 0004 stores immutable evaluations and paginated occurrence states. Selection and evaluation generations reject stale commits. A late scan for a superseded selection cannot block the current selection | Verified remediation and reopening acceptance across patch, exclusion and provider changes. Managed automatic reevaluation remains open |
+| V2-M3 lifecycle | SQLite migration 0004 stores immutable evaluations and paginated occurrence states. Selection and evaluation generations reject stale commits. A late scan for a superseded selection cannot block the current selection | Verified remediation and reopening acceptance across patch, exclusion and provider changes. Automated rematching and wider provider lifecycle acceptance remain open |
 | V2-M4 operations | Preserved ownership and SQLite migrations from earlier checkpoints | Durable dispatch and retries, schedule leases, notification providers, server database adapters and backend resilience |
 | V2-M5–M6 and V3 | Standalone CLI development preview and test evidence | Guided installation, API/dashboard, cross-provider comparisons, full Ubuntu resource qualification and V3 enterprise acceptance |
 
@@ -149,30 +149,6 @@ pairs and distinct display IDs per exact PURL. Multiple CVEs remain explicit
 when a single canonical display identifier is uncertain. Missing intelligence
 signals remain unknown. An operator assertion about the input inventory stays
 separate from package-specific installation evidence.
-
-### Resume work
-
-1. Sync master and confirm the merge states of the CI, discovery/intelligence
-   and optional distro provider PRs. Validate a real master push on
-   `.github/workflows/rust-rebuild.yml` after PR #5 lands.
-2. Run the offline Rust gate and opt-in tests in [validation.md](validation.md).
-   Add evidence using a pinned provider fixture before expanding claims about
-   operating systems, image formats or repositories.
-3. Qualify the local SBOM provider path for distro matching. Preserve distro
-   identity and database provenance, test expired/corrupt caches and verify an
-   affected and fixed version pair. A live Grype spike used a 204 MiB compressed
-   database and a 3.46 GiB installed database, so keep it optional.
-4. Add persisted refresh leases and deadlines for selected targets. Distinguish
-   rerunning known advisory enrichment from rematching the inventory. Test
-   process death, overlap, stale coverage and transient provider failure. Use
-   provider-cited patch and current deployed-version evidence for resolution.
-5. Build notification intents from evaluated state changes. Validate per-route
-   deduplication, partial delivery and retry behavior with inert destinations.
-   Then qualify MariaDB, MySQL and PostgreSQL against the same migration,
-   transaction, concurrency and recovery suite as SQLite.
-6. Complete V2 acceptance (including the 1 vCPU / 2 GiB Ubuntu deployment and
-   full comparative baseline) before dependent V3 expansion. Keep the product
-   independently installable and retain paired automated/live evidence.
 
 ### Optional distro provider checkpoint
 
@@ -190,3 +166,51 @@ include reproducible expired-cache and multiple distros tests, SBOM formats
 beyond CycloneDX JSON, additional architecture and platform provider runs,
 and cross-provider enrichment and attribution. Retain provider provenance and
 explicit coverage in any future unified lifecycle.
+
+### Leased evaluation schedule checkpoint
+
+The SQLite schedule records one OSV evaluation interval per target. A
+bounded `run-due` invocation atomically claims due work. Five-minute
+leases allow a worker to resume after interruption. Pause, reschedule and
+lease expiry fence stale writes inside the evaluation transaction. Failure
+state and backoff survive a process restart. An evaluation committed before
+a worker exits may be repeated after lease expiry if the worker did not
+record its completion. The occurrence key and evidence history preserve
+identity in that case.
+
+Schedules intentionally refresh already matched advisories. They require
+separate explicit admission at creation and on each runner invocation.
+Package rematching, provider health SLAs and notification routing remain
+separate operations. Verify automatic rematching only after explicit
+target-scoped upload authorization and provider-specific coverage handling.
+
+### Continuation after the stacked PRs
+
+- PR #5 is independent and adds the master workflow trigger. PR #6 targets
+  master. PR #7 depends on PR #6 and the schedule branch depends on PR #7.
+  After review and merging each base, confirm the remaining PR compares
+  against the new master or the appropriate still-open base. Verify the
+  workflow on the first qualifying master push. PR #5's hosted Rust and PHP
+  checks passed. The GitHub run list had no hosted entries for PRs #6 and #7
+  when checked. Verify each feature head's hosted platform checks before
+  treating it as cross-platform qualified.
+- Start with comparative offline-provider qualification. Replay the pinned
+  affected/fixed Debian test in [validation.md](validation.md), then add an
+  expired-cache fixture and another supported distro. Add a per-provider
+  freshness model and preserve conflicting or ambiguous observations across
+  providers. Qualify wider OCI platforms and repositories before expanding
+  coverage claims.
+- Extend migration 0005 with distinct matching jobs only after deciding how
+  to store target-scoped upload authorization and how an incomplete scan
+  affects lifecycle. Reuse the existing schedule fencing and evidence
+  storage. Verify interrupted and overlapping attempts with a real engine.
+- Implement notification outbox intent, leased dispatch and durable
+  per-destination results next. Keep credentials outside the database,
+  exercise approved inert test destinations, and prove retry and idempotency
+  behavior through crashes. Use evidence of a patched deployed version before
+  marking an occurrence resolved.
+- Qualify MariaDB, MySQL and PostgreSQL alongside SQLite against identical
+  migration, transaction, backup and recovery suites. Complete the guided
+  installer, API/dashboard, and the Ubuntu 1 vCPU / 2 GiB resource comparison
+  as part of V2 acceptance. Dependent V3 features start after that acceptance
+  evidence is recorded.

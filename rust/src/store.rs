@@ -1,4 +1,5 @@
 pub mod lifecycle;
+pub mod schedule;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
