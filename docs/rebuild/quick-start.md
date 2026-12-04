@@ -98,8 +98,58 @@ signals are preserved. Its result is a decision on the evidence supplied,
 without automatic advisory enrichment or notification.
 
 This preview covers manual registration, trusted local discovery, CycloneDX and
-SPDX JSON, OSV advisory matching and the standalone SQLite profile. Repository,
-organization and container discovery, native legacy migration, automatic risk
-enrichment, advisory alias resolution, lifecycle and outbox,
-remaining database providers, API/dashboard, enterprise integrations, and
-production artifacts are pending.
+SPDX JSON, OSV matching and enrichment, persisted observations, and the
+standalone SQLite profile. Repository organization and registry discovery, native
+legacy migration, scheduled reevaluation, notification outbox, remaining
+database providers, API/dashboard, enterprise integrations and production
+artifacts are pending.
+
+## Containers and root filesystems
+
+Use the same verified Syft binary for a local OCI image archive or an unpacked
+root filesystem you trust. The original `--trusted-directory` spelling remains
+an alias for `--trusted-source`.
+
+```sh
+target/release/ase add local:service-image --owner platform
+target/release/ase discover ./service.oci.tar --target 2 --source-kind oci-archive \
+  --syft /opt/tools/syft --syft-sha256 "$ASE_SYFT_SHA256" --trusted-source
+target/release/ase discover /srv/rootfs --target 2 --source-kind directory \
+  --syft /opt/tools/syft --syft-sha256 "$ASE_SYFT_SHA256" --trusted-source
+```
+
+Replace `2` with the ID returned by `add`. A.S.E. stages OCI archives of
+up to 512 MiB and runs Syft with a 120-second child deadline and bounded
+output. The cap counts the input archive bytes. The caller's OS permissions
+and resource limits apply to extraction and cataloging. These examples use
+local inputs and require no registry or container daemon. Inspect distro PURLs
+in the normalized inventory. The public OSV adapter uses ordinary
+application-package coordinates. [Syft scan targets](https://oss.anchore.com/docs/guides/sbom/scan-targets/)
+
+## Evaluate saved advisories
+
+```sh
+target/release/ase scan --target 1 --allow-provider-upload
+target/release/ase evaluate --target 1 --allow-advisory-lookup
+target/release/ase lifecycle --target 1
+target/release/ase lifecycle --target 1 --report
+```
+
+Run `evaluate` again to refresh evidence for the saved advisory IDs against
+the same selected scan. Run `scan` again to discover newly matching
+advisories. Evaluation sends advisory IDs to OSV and CVE IDs to FIRST EPSS.
+The CISA KEV download uses the public catalog or its official mirror.
+Evaluation records source coverage and availability. An unavailable source
+produces an unknown signal. Each evaluation supports up to 128 distinct OSV
+advisories and 200 EPSS lookups. If OSV metadata lookup fails or exceeds its
+limit, A.S.E. reports the error and keeps the previous committed lifecycle.
+[OSV schema](https://ossf.github.io/osv-schema/) · [CISA KEV mirror](https://github.com/cisagov/kev-data) · [FIRST EPSS data](https://www.first.org/epss/data)
+
+Occurrences are keyed by target, provider, exact versioned package URL and
+provider advisory ID. A.S.E. records observations, withdrawals and absence
+from a later report. `not_observed` expresses that report's coverage and
+carries no remediation claim. An occurrence observed again retains its
+original identity and first evaluation. Current selection requires the
+evaluated scan to still belong to the selected inventory and provenance.
+Order and page occurrences by ID using `--after` with the returned
+`next_after`. Use `--report` to include the complete saved evaluation.

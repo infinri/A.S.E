@@ -13,6 +13,7 @@ path = "rust/src/main.rs"
 
 [dependencies]
 anyhow = "1"
+chrono = { version = "0.4", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
 cyclonedx-bom = "0.9"
 cvss = "3"

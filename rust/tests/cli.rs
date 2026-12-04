@@ -282,3 +282,73 @@ fn imports_spdx_with_provenance_and_reexports_its_exact_bytes() {
         deployed
     );
 }
+
+#[test]
+fn requires_advisory_consent_and_distinguishes_empty_lifecycle() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    let denied = run(dir, &["evaluate", "--target", "1"]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-advisory-lookup"));
+    assert!(!dir.join("ase.db").exists());
+    json_output(run(dir, &["add", "manual:example"]));
+    let empty = json_output(run(dir, &["lifecycle", "--target", "1"]));
+    assert_eq!(empty["evaluation"], Value::Null);
+    assert_eq!(empty["occurrences"], json!([]));
+    assert!(
+        !run(
+            dir,
+            &["evaluate", "--target", "1", "--allow-advisory-lookup"]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
+#[ignore = "queries public advisory sources with public package and advisory identifiers"]
+fn reevaluates_a_saved_match_without_reimporting_or_rescanning() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    json_output(run(dir, &["add", "demo:npm"]));
+    fs::write(dir.join("npm.json"), sbom("npm", "lodash", "4.17.20")).unwrap();
+    json_output(run(dir, &["import", "npm.json", "--target", "1"]));
+    let scan = json_output(run(
+        dir,
+        &["scan", "--target", "1", "--allow-provider-upload"],
+    ));
+    let evaluate = || {
+        json_output(run(
+            dir,
+            &["evaluate", "--target", "1", "--allow-advisory-lookup"],
+        ))
+    };
+    let first = evaluate();
+    let selected = first["report"]["advisories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["advisory"]["id"] == "GHSA-35jh-r3h4-6jhm")
+        .unwrap();
+    assert_eq!(first["report"]["scan_id"], scan["scan_id"]);
+    assert_eq!(selected["display_id"], "CVE-2021-23337");
+    let second = evaluate();
+    assert_eq!(first["report"]["scan_id"], second["report"]["scan_id"]);
+    assert!(second["evaluation_id"].as_i64().unwrap() > first["evaluation_id"].as_i64().unwrap());
+
+    let saved = json_output(run(dir, &["lifecycle", "--target", "1"]));
+    assert_eq!(saved["evaluation"]["current"], true);
+    assert_eq!(saved["evaluation"]["id"], second["evaluation_id"]);
+    let occurrence = saved["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["advisory_id"] == "GHSA-35jh-r3h4-6jhm")
+        .unwrap();
+    assert_eq!(occurrence["state"], "observed");
+    assert_eq!(occurrence["first_evaluation_id"], first["evaluation_id"]);
+    assert_eq!(
+        occurrence["last_match_evaluation_id"],
+        second["evaluation_id"]
+    );
+}

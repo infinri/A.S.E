@@ -2,10 +2,13 @@
 
 mod config;
 mod discovery;
+mod evaluation;
 mod input;
+mod intelligence;
 mod inventory;
 mod osv;
 mod priority;
+mod providers;
 mod spdx;
 mod store;
 
@@ -15,11 +18,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::config::Config;
 use crate::inventory::{Inventory, parse_inventory};
+use crate::providers::{AdvisoryProvider, Osv};
 use crate::store::{InventoryContext, InventoryOrigin, Snapshot, Store};
 
 const MAX_SBOM_BYTES: usize = 16 * 1024 * 1024;
@@ -38,6 +42,12 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DiscoverySource {
+    Directory,
+    OciArchive,
 }
 
 #[derive(Subcommand)]
@@ -65,9 +75,11 @@ enum Command {
         #[arg(long, value_enum, default_value = "unknown")]
         context: InventoryContext,
     },
-    /// Discover packages in a trusted local directory with an operator-verified Syft binary.
+    /// Discover packages in a trusted local directory or OCI image archive.
     Discover {
-        directory: PathBuf,
+        path: PathBuf,
+        #[arg(long, value_enum, default_value = "directory")]
+        source_kind: DiscoverySource,
         #[arg(long)]
         target: i64,
         #[arg(long)]
@@ -75,9 +87,9 @@ enum Command {
         /// Expected SHA-256 of the extracted Syft executable.
         #[arg(long)]
         syft_sha256: String,
-        /// Confirm that the directory can be read by a provider with the current user's permissions.
-        #[arg(long)]
-        trusted_directory: bool,
+        /// Approve running the verified provider with local user permissions and this trusted source.
+        #[arg(long, visible_alias = "trusted-directory")]
+        trusted_source: bool,
     },
     /// Show the latest inventory for a target.
     Inventory {
@@ -91,6 +103,26 @@ enum Command {
     Findings {
         #[arg(long)]
         target: i64,
+    },
+    /// Enrich stored matches and persist a new advisory evaluation.
+    Evaluate {
+        #[arg(long)]
+        target: i64,
+        /// Authorize lookup of public advisory and CVE IDs at OSV, CISA and FIRST.
+        #[arg(long)]
+        allow_advisory_lookup: bool,
+    },
+    /// Show the current persisted evaluation and a page of advisory occurrences.
+    Lifecycle {
+        #[arg(long)]
+        target: i64,
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+        #[arg(long, default_value_t = 100)]
+        limit: u16,
+        /// Include the full saved advisory and source evidence.
+        #[arg(long)]
+        report: bool,
     },
     /// Explain the urgent-priority policy using explicitly supplied evidence.
     Prioritize {
@@ -130,23 +162,20 @@ struct SkippedComponent {
     reason: String,
 }
 
-fn osv_inputs(inventory: Inventory) -> (BTreeSet<String>, Coverage) {
+fn provider_inputs(
+    inventory: Inventory,
+    provider: &impl AdvisoryProvider,
+) -> (BTreeSet<String>, Coverage) {
     let mut inputs = BTreeSet::new();
     let mut skipped = Vec::new();
     let package_subject = inventory.subject.into_iter().filter(|subject| {
         subject.version.is_some() || subject.reported_purl.is_some() || subject.cpe.is_some()
     });
     for component in inventory.components.into_iter().chain(package_subject) {
-        let package = component
-            .purl
-            .as_deref()
-            .and_then(|value| value.parse::<packageurl::PackageUrl<'_>>().ok());
-
-        if let Some(package) = package
-            && package.version() == component.version.as_deref()
-            && osv::supports_purl(&package.to_string())
+        if let Some(purl) = component.purl
+            && provider.supports(&purl)
         {
-            inputs.insert(package.to_string());
+            inputs.insert(purl);
         } else {
             skipped.push(SkippedComponent {
                 name: component.name,
@@ -220,12 +249,18 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Discover {
-            trusted_directory: false,
+            trusted_source: false,
             ..
         } => {
             bail!(
-                "Syft runs with local user permissions; authorize discovery with --trusted-directory"
+                "Syft runs with local user permissions; authorize discovery with --trusted-source"
             );
+        }
+        Command::Evaluate {
+            allow_advisory_lookup: false,
+            ..
+        } => {
+            bail!("authorize public advisory lookups with --allow-advisory-lookup");
         }
         command => command,
     };
@@ -259,14 +294,22 @@ async fn run(cli: Cli) -> Result<()> {
             save_inventory(&store, target, &raw, InventoryOrigin::Import, context).await
         }
         Command::Discover {
-            directory,
+            path,
+            source_kind,
             target,
             syft,
             syft_sha256,
             ..
         } => {
             store.current_snapshot(target).await?;
-            let raw = discovery::discover_directory(&directory, &syft, &syft_sha256).await?;
+            let raw = match source_kind {
+                DiscoverySource::Directory => {
+                    discovery::discover_directory(&path, &syft, &syft_sha256).await?
+                }
+                DiscoverySource::OciArchive => {
+                    discovery::discover_oci_archive(&path, &syft, &syft_sha256).await?
+                }
+            };
             save_inventory(
                 &store,
                 target,
@@ -316,10 +359,20 @@ async fn run(cli: Cli) -> Result<()> {
                 "report": report,
             }))
         }
+        Command::Evaluate { target, .. } => {
+            print_json(&evaluation::evaluate(&store, target, &Osv).await?)
+        }
+        Command::Lifecycle {
+            target,
+            after,
+            limit,
+            report,
+        } => print_json(&evaluation::lifecycle(&store, target, after, limit, report).await?),
         Command::Scan { target, .. } => {
+            let provider = Osv;
             let snapshot = require_snapshot(&store, target).await?;
             let inventory = parse_inventory(&store.inventory_for_snapshot(snapshot.id).await?)?;
-            let (inputs, coverage) = osv_inputs(inventory);
+            let (inputs, coverage) = provider_inputs(inventory, &provider);
             if inputs.is_empty() {
                 return print_json(&serde_json::json!({
                     "target": target,
@@ -330,7 +383,7 @@ async fn run(cli: Cli) -> Result<()> {
                 }));
             }
             let inputs = inputs.into_iter().collect::<Vec<_>>();
-            let report = osv::scan(&inputs).await?;
+            let report = provider.scan(&inputs).await?;
             let provider = report.provider;
             let report = serde_json::json!({
                 "target": target,

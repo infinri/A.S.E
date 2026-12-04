@@ -65,3 +65,42 @@ different workloads. The comparable full deployment baseline, Ubuntu 24.04
 - The Syft discovery smoke test passed. A Syft 1.57.2 SPDX 2.3 export of A.S.E.'s Composer lockfile round-tripped byte for byte and yielded nine versioned Composer package identities.
 - The opt-in live OSV suite passed one affected/fixed advisory pair for each of Cargo, Composer, Go, Maven, npm, NuGet, PyPI and RubyGems. A separate CLI test queried a described SPDX package, retained the scanned context after reclassification, and checked the corresponding fixed CycloneDX inventory. The connection timeout was raised from 5 to 10 seconds after two live connection timeouts. The 30-second request limit and five-minute scan limit remain in place.
 - The legacy PHPUnit suite passed 131 tests and 320 assertions with Symfony YAML 8.1.13. Composer strict validation, the locked install, runtime platform checks and PHPStan also passed. The hosted Composer audit gate checks this dependency update against current advisories. [Symfony YAML advisory](https://github.com/symfony/symfony/security/advisories/GHSA-hwfg-qwvh-2wfx)
+
+## Local containers and persisted advisory evaluation
+
+- Baseline verified on `master` at `b72339f`, with PR #4 commit `b18d07d`
+  reachable and the checkout identical to remote master.
+- Linux with Rust 1.100.1 passed formatting, Clippy with warnings denied,
+  45 offline tests, seven opt-in tests and the locked release build.
+- SHA-verified Syft 1.57.2 produced the expected Debian 12-qualified package
+  coordinate from a local OCI archive and an equivalent unpacked root
+  filesystem. Local archive staging tests enforce source type, SHA, size and
+  deadline.
+- The live OSV tests matched public affected/fixed pairs across eight
+  application ecosystems and fetched a public advisory's CVE alias and CVSS.
+  Live KEV and EPSS lookups succeeded. CISA returned HTTP 403 on its primary
+  feed from this environment and its official mirror supplied the catalog.
+- The end-to-end CLI test used one saved npm scan for two live evaluations.
+  It retained occurrence identity and advanced the evaluation ID. Local SQLite
+  tests cover stale evaluation rejection, another target's evidence, a late
+  superseded scan, withdrawal, reopening and persistence across reopen.
+- Qualification of the optional Grype provider used a pinned Syft-generated
+  CycloneDX SBOM and a preseeded Grype database in a disconnected Linux network
+  namespace. The provider implementation and its compatibility boundaries are
+  tracked separately.
+
+Recreate the local inventory fixtures with Python 3.
+
+```sh
+ase_fixture_dir="$(mktemp -d)/fixture"
+python3 rust/tests/fixtures/local_oci.py "$ase_fixture_dir"
+export ASE_TEST_OCI_ARCHIVE="$ase_fixture_dir/fixture.oci.tar"
+export ASE_TEST_ROOTFS="$ase_fixture_dir/rootfs"
+export ASE_TEST_SYFT_EXE=/absolute/path/to/syft
+export ASE_TEST_SYFT_SHA256="$ASE_SYFT_SHA256"
+cargo test --locked -- --include-ignored --test-threads=1
+```
+
+The opt-in tests contact public advisory services with public test data. Verify
+the provider release checksum before setting the executable digest. The
+test image contains package metadata only.
