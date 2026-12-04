@@ -77,6 +77,11 @@ enum Command {
         #[command(subcommand)]
         command: notify::NotifyCommand,
     },
+    /// Manage time-bound advisory exceptions.
+    Exception {
+        #[command(subcommand)]
+        command: store::exceptions::ExceptionCommand,
+    },
     /// Initialize and validate the configured database.
     Init,
     /// Register a local path, repository, artifact or declared technology.
@@ -359,6 +364,9 @@ async fn run(cli: Cli) -> Result<()> {
                 Ok(())
             }
         },
+        Command::Exception { command } => {
+            print_json(&store::exceptions::execute(&store, command).await?)
+        }
         Command::Init => print_json(&serde_json::json!({ "database": path, "driver": "sqlite" })),
         Command::Add {
             source,

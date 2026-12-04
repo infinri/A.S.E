@@ -198,7 +198,7 @@ opt-in tests skipped. Reproduce the routing and outbox checks with the
 following commands.
 
 ```sh
-cargo test --locked scheduled_evaluations_route_once_per_destination_and_escalate
+cargo test --locked scheduled_evaluations_route_and_escalate_after_exception_expiry
 cargo test --locked store::notifications::tests
 cargo test --locked notify::tests
 cargo fmt --all -- --check
@@ -228,3 +228,26 @@ consuming an attempt. Hosted channel and SMTP inbox delivery remain open.
 cargo test --locked notify::email::tests
 cargo test --locked --test cli notification
 ```
+
+### Exception and routing overlap
+
+The regression runs leased evaluations with an inert priority fixture. It
+races two independent SQLite connections to grant an exception, verifies
+target-scoped revocation, suppresses P0 while active, advances a synthetic
+test exception to its expiry boundary, and verifies that routing resumes
+without losing the existing outbox row. The same test verifies that an
+additional grant and revocation persist across reopening the database.
+
+```sh
+cargo test --locked scheduled_evaluations_route_and_escalate_after_exception_expiry
+cargo test --locked --test cli exception_cli_records_auditable_grants_and_revocations
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
+```
+
+The CLI test verifies the command contract and persisted audit attribution.
+The [PR #12 Rust matrix](https://github.com/infinri/A.S.E/actions/runs/47325552090)
+passed on Ubuntu 24.04, macOS and Windows at `df3458d`, the baseline for
+this exception change.

@@ -714,6 +714,105 @@ password_env = "ASE_TEST_ABSENT_SMTP_PASSWORD"
     Ok(())
 }
 
+#[tokio::test]
+async fn exception_cli_records_auditable_grants_and_revocations() -> anyhow::Result<()> {
+    let temporary = tempdir()?;
+    let dir = temporary.path();
+    let target = json_output(run(dir, &["add", "demo:exceptions"]));
+    let target = target["id"].as_i64().unwrap();
+    fs::write(dir.join("app.cdx.json"), sbom("npm", "example", "1.0.0"))?;
+    let snapshot = json_output(run(dir, &["import", "app.cdx.json", "--target", "1"]));
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("ase.db")),
+    )
+    .await?;
+    let scan: i64 = sqlx::query_scalar(
+        "INSERT INTO provider_scans (snapshot_id, provider, observation_id, report)
+         VALUES (?, 'OSV', ?, ?) RETURNING id",
+    )
+    .bind(snapshot["id"].as_i64().unwrap())
+    .bind(snapshot["provenance"]["id"].as_i64().unwrap())
+    .bind(b"{}".as_slice())
+    .fetch_one(&pool)
+    .await?;
+    let evaluation: i64 = sqlx::query_scalar(
+        "INSERT INTO advisory_evaluations (scan_id, report) VALUES (?, ?) RETURNING id",
+    )
+    .bind(scan)
+    .bind(b"{}".as_slice())
+    .fetch_one(&pool)
+    .await?;
+    let occurrence: i64 = sqlx::query_scalar(
+        "INSERT INTO advisory_occurrences (target_id, provider, purl, advisory_id, state,
+                first_evaluation_id, last_match_evaluation_id, state_evaluation_id)
+         VALUES (?, 'OSV', 'pkg:npm/example@1.0.0', 'FIXTURE-1', 'observed', ?, ?, ?) RETURNING id",
+    )
+    .bind(target)
+    .bind(evaluation)
+    .bind(evaluation)
+    .bind(evaluation)
+    .fetch_one(&pool)
+    .await?;
+    pool.close().await;
+    let target = target.to_string();
+    let occurrence = occurrence.to_string();
+    let grant = json_output(run(
+        dir,
+        &[
+            "exception",
+            "grant",
+            "--target",
+            &target,
+            "--occurrence",
+            &occurrence,
+            "--for-seconds",
+            "3600",
+            "--actor",
+            "maintainer",
+            "--reason",
+            "Scheduled upgrade",
+        ],
+    ));
+    let exception = grant["id"].as_i64().unwrap();
+    let lifecycle = json_output(run(dir, &["lifecycle", "--target", &target]));
+    assert_eq!(
+        lifecycle["occurrences"][0]["active_exception_id"],
+        exception
+    );
+    let revoke = json_output(run(
+        dir,
+        &[
+            "exception",
+            "revoke",
+            "--target",
+            &target,
+            "--exception",
+            &exception.to_string(),
+            "--actor",
+            "reviewer",
+            "--reason",
+            "Maintenance completed",
+        ],
+    ));
+    assert_eq!(revoke["revoked"], true);
+    let history = json_output(run(
+        dir,
+        &[
+            "exception",
+            "list",
+            "--target",
+            &target,
+            "--occurrence",
+            &occurrence,
+        ],
+    ));
+    let entry = &history["exceptions"][0];
+    assert_eq!(entry["granted_by"], "maintainer");
+    assert_eq!(entry["revoked_by"], "reviewer");
+    assert_eq!(entry["status"], "revoked");
+    Ok(())
+}
+
 #[test]
 fn malformed_notification_config_does_not_echo_secrets() {
     let temporary = tempdir().unwrap();

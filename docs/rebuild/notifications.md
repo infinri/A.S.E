@@ -124,3 +124,28 @@ classification, stable Message-ID, and rejection when the relay omits
 STARTTLS. The CLI fixture confirms missing credentials leave the configured
 email route queued without consuming an attempt. Hosted SMTP and inbox
 delivery still require qualification.
+
+## Time-bound exceptions
+
+Use the occurrence ID from `ase lifecycle --target 1` to grant an exception.
+The actor is an operator-supplied audit label. Access to these commands follows
+the local database permissions.
+
+```sh
+ase exception grant --target 1 --occurrence 42 --for-seconds 86400 --actor platform --reason "Scheduled upgrade"
+ase exception list --target 1 --occurrence 42
+ase exception revoke --target 1 --exception 7 --actor platform --reason "Upgrade window complete"
+```
+
+Grant duration can be up to 365 days. Use the exception ID returned by
+`grant` for revocation. The lifecycle view exposes the active exception ID and
+its Unix expiry while it is in effect. Expiration follows the database clock
+and requires no background cleanup. History records granted, expired and
+revoked exceptions.
+
+An active exception suppresses new automatic deliveries for that exact
+occurrence. An urgent evaluation can still create deliveries for other
+occurrences on the target. Queued deliveries retain their original retry
+state. Explicit manual enqueue remains available. A subsequent scheduled
+evaluation can queue a priority first reached during a now-expired or revoked
+exception. Previously queued priorities retain their deduplication watermark.

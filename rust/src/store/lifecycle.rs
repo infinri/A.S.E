@@ -36,6 +36,10 @@ pub struct Occurrence {
     first_evaluation_id: i64,
     last_match_evaluation_id: i64,
     state_evaluation_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_exception_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exception_expires_at: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -216,9 +220,13 @@ impl Store {
         .fetch_optional(&mut *transaction)
         .await?;
         let occurrences = sqlx::query_as::<_, Occurrence>(
-            "SELECT id, provider, purl, advisory_id, state,
-                    first_evaluation_id, last_match_evaluation_id, state_evaluation_id
-             FROM advisory_occurrences WHERE target_id = ? AND id > ? ORDER BY id LIMIT ?",
+            "SELECT occurrence.*, active.id AS active_exception_id, active.expires_at AS exception_expires_at
+             FROM advisory_occurrences AS occurrence
+             LEFT JOIN advisory_exceptions AS active ON active.id = (
+                 SELECT max(id) FROM advisory_exceptions
+                 WHERE occurrence_id = occurrence.id AND revoked_at IS NULL AND expires_at > unixepoch()
+             )
+             WHERE target_id = ? AND occurrence.id > ? ORDER BY occurrence.id LIMIT ?",
         )
         .bind(target)
         .bind(after)
@@ -582,7 +590,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scheduled_evaluations_route_once_per_destination_and_escalate() -> Result<()> {
+    async fn scheduled_evaluations_route_and_escalate_after_exception_expiry() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("routing.db");
         let store = Store::open(&path).await?;
@@ -610,17 +618,34 @@ mod tests {
         let now = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?;
         let mut previous = 0;
         let mut first_id = 0;
-        for (rank, expected) in [
+        let mut exception_id = 0;
+        let mut occurrence_id = 0;
+        for (index, (rank, expected)) in [
             (Some(1), vec![("platform-chat", Some(1))]),
             (Some(1), vec![]),
             (None, vec![]),
             (Some(1), vec![]),
+            (Some(2), vec![]), // P0 is suppressed while the exception is active.
             (
                 Some(2),
                 vec![("on-call", Some(2)), ("platform-chat", Some(2))],
             ),
             (Some(2), vec![]),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index == 5 {
+                sqlx::query(
+                    "UPDATE advisory_exceptions SET granted_at = unixepoch() - 60,
+                     expires_at = unixepoch() WHERE id = ?",
+                )
+                .bind(exception_id)
+                .execute(&store.pool)
+                .await?;
+                let occurrence = store.lifecycle(target, 0, 1, false).await?.1.remove(0);
+                assert_eq!(occurrence.active_exception_id, None);
+            }
             store.schedule_evaluation(target, 300, now, None).await?;
             let lease = store.claim_due_evaluation(now, false).await?.unwrap();
             let priorities = rank.map(|rank| ("ADV-1", rank)).into_iter().collect();
@@ -665,6 +690,31 @@ mod tests {
             let id = record().await?;
             if first_id == 0 {
                 first_id = id;
+                occurrence_id = store.lifecycle(target, 0, 1, false).await?.1[0].id;
+                let second_store = Store::open(&path).await?;
+                let (first, second) = tokio::join!(
+                    store.grant_exception(target, occurrence_id, 3600, "owner-a", "update window"),
+                    second_store.grant_exception(
+                        target,
+                        occurrence_id,
+                        3600,
+                        "owner-b",
+                        "update window"
+                    ),
+                );
+                exception_id = match (first, second) {
+                    (Ok(id), Err(_)) | (Err(_), Ok(id)) => id,
+                    other => panic!("expected exactly one grant: {other:?}"),
+                };
+                let occurrence = store.lifecycle(target, 0, 1, false).await?.1.remove(0);
+                assert_eq!(occurrence.active_exception_id, Some(exception_id));
+                assert_eq!(occurrence.state, "observed");
+                assert!(
+                    store
+                        .revoke_exception(target + 1, exception_id, "actor", "wrong target")
+                        .await
+                        .is_err()
+                );
                 // Simulate the worker leaving after commit, before completing
                 // the lease. The next evaluation must preserve deduplication.
             } else {
@@ -680,6 +730,25 @@ mod tests {
         }
         drop(store);
         let store = Store::open(&path).await?;
+        let regrant = store
+            .grant_exception(target, occurrence_id, 3600, "actor", "second window")
+            .await?;
+        store
+            .revoke_exception(target, regrant, "reviewer", "maintenance complete")
+            .await?;
+        let history = crate::store::exceptions::execute(
+            &store,
+            crate::store::exceptions::ExceptionCommand::List {
+                target,
+                occurrence: occurrence_id,
+                after: 0,
+                limit: 10,
+            },
+        )
+        .await?;
+        assert_eq!(history["exceptions"][0]["status"], "expired");
+        assert_eq!(history["exceptions"][1]["status"], "revoked");
+        assert_eq!(history["exceptions"][1]["revoked_by"], "reviewer");
         let destinations = ["platform-chat".to_owned()];
         let delivery = store
             .claim_notification(
