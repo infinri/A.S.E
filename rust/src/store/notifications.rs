@@ -257,6 +257,11 @@ pub(super) async fn route_evaluation(
              JOIN json_each(?) AS ranks ON ranks.key = occurrence.advisory_id
              WHERE occurrence.last_match_evaluation_id = ? AND occurrence.state = 'observed'
                AND ranks.value >= ?
+               AND NOT EXISTS (
+                   SELECT 1 FROM advisory_exceptions AS exception
+                   WHERE exception.occurrence_id = occurrence.id
+                     AND exception.revoked_at IS NULL AND exception.expires_at > unixepoch()
+               )
              ON CONFLICT (occurrence_id, destination) DO UPDATE SET
                  urgent_priority = excluded.urgent_priority
                  WHERE excluded.urgent_priority > notification_watermarks.urgent_priority

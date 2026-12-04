@@ -1,3 +1,4 @@
+pub mod exceptions;
 pub mod lifecycle;
 pub mod notifications;
 pub mod schedule;

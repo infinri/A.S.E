@@ -245,3 +245,31 @@ Complete remaining provider and ecosystem qualification, registry and
 organization discovery, the guided installer and health checks, the API and
 dashboard, and the Ubuntu 1 vCPU / 2 GiB comparison. Resume the V3 work order
 only after the full V2 gate in this ledger passes.
+
+### V2-M4 exception checkpoint
+
+Migration 0009 stores bounded, target-scoped exceptions with grant and
+revocation attribution. The SQLite clock determines whether an exception is
+active, and the write lock prevents competing grants from overlapping. The
+lifecycle view displays the exception independently of advisory evidence.
+Automatic routing evaluates exception status in the same transaction as the
+assessment and outbox, so a suppressed priority can route after the exception
+expires. Explicit enqueue and previously recorded delivery history remain
+available.
+
+The exception PR uses PR #12 as its base because its acceptance test
+exercises the routing transaction introduced there. Merge #12 into master
+first, retarget the exception PR to master, verify the new combined CI
+matrix, and then merge the exception PR. Keep the routing branch until the
+dependent PR has been retargeted. Check both migrations on master after the
+second merge.
+
+Continue verified remediation and reopening from the exact occurrence and
+provider evidence recorded by evaluations. Require a later deployed
+inventory with positive fixed-version evidence for the same package and
+advisory, and fence commits against changes to the selected observation or
+latest provider report. A clean or partial scan alone cannot establish a fix.
+Qualify parity and concurrency across SQLite, PostgreSQL, MySQL and MariaDB
+before the wider V2 installation, provider management and API acceptance
+work. Hosted notification and deployment verification need approved
+endpoints, relay credentials and representative deployed artifacts.
