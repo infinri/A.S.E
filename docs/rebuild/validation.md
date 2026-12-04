@@ -154,3 +154,13 @@ inventory context to exercise retry and pause. The complete Linux suite
 passed all 62 tests with the nine opt-in cases enabled. The live npm CLI
 case exercised manual and scheduled reevaluations against the same saved
 scan.
+
+### Standalone import smoke on the combined branch
+
+With CPU affinity set to one Debian host CPU, the stripped CLI binary was
+14,857,272 bytes. Ten runs importing 1,000 synthetic CycloneDX components
+had a 6.934 ms median and 15,176 KiB peak process RSS. Ten identical
+reimports had a 7.077 ms median and the same peak. The benchmark uses the
+process-per-operation recipe above. It excludes the operating-system
+provider processes and their database and is separate from the constrained
+Ubuntu deployment acceptance test.
