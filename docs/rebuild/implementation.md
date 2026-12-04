@@ -225,7 +225,15 @@ escalates after P1, and every destination keeps its own delivery status.
 The high-water mark survives uncertain or incomplete intelligence; a future
 verified reopening transition can explicitly rearm a notification episode.
 
-Continue with email acceptance, hosted channels and lifecycle controls. Tie
+The outbox dispatches through generic HTTPS webhooks, Slack, Teams and
+authenticated SMTP. Lettre uses the existing rustls stack with the system
+trust store. Email accepts certificate-verified implicit TLS or mandatory
+STARTTLS and shares the same destination lease and retry policy. Each email
+destination names one mailbox, and each delivery keeps a stable Message-ID.
+The loopback SMTP checks exercise acceptance, retry, rejection and downgrade
+protection. Hosted channels and inbox delivery still need qualification.
+
+Continue with hosted channel acceptance and lifecycle controls. Tie
 exception expiry and verified reopening to notification policy. Preserve
 source and coverage before introducing remediation based on a current deployed
 version. Qualify PostgreSQL and the SQLx MySQL protocol with each of MySQL and

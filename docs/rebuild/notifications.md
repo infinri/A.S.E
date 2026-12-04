@@ -73,7 +73,7 @@ no matching owner route and manual evaluations can still be queued explicitly.
 
 Tests cover the local HTTP contract with an inert receiver, typed Slack and
 Teams payloads, blocked destinations, redacted configuration errors, durable
-retries, and lease recovery. Email and hosted channel delivery remain open.
+retries, and lease recovery. Hosted channel delivery remains open.
 
 ```sh
 cargo test --locked notify::tests
@@ -81,3 +81,46 @@ cargo test --locked store::notifications::tests
 cargo test --locked --test cli notification
 cargo test --locked scheduled_evaluations_route_once_per_destination_and_escalate
 ```
+
+## Email over a verified SMTP relay
+
+Configure one recipient per destination so each mailbox has independent
+delivery and retry state. Use separate destination names for separate
+mailboxes.
+
+```toml
+[notifications.triage_mail]
+provider = "email"
+smtp_host = "smtp.example.org"
+tls = "starttls"
+from = "ase@example.org"
+to = "triage@example.org"
+username_env = "ASE_SMTP_USERNAME"
+password_env = "ASE_SMTP_PASSWORD"
+```
+
+The worker loads SMTP credentials from its environment. Use
+`tls = "implicit"` for port 465 or `tls = "starttls"` for mandatory
+STARTTLS on port 587. Both modes verify the certificate against the
+configured relay hostname and use the system trust store. A connection
+that cannot upgrade stops before authentication or message submission.
+[Lettre SMTP TLS modes](https://docs.rs/lettre/0.11.25/lettre/transport/smtp/struct.AsyncSmtpTransport.html)
+
+The same `notify enqueue`, `notify deliver`, and `notify status` commands
+work with email destinations. SMTP 4xx and transport errors retry with
+bounded backoff, and definitive SMTP 5xx responses record terminal failure.
+Acceptance by the relay records the delivery as delivered. The saved
+delivery key determines a stable Message-ID across retries. SMTP relay
+acceptance can be followed by delivery to the inbox, filtering or a
+bounce. A worker interruption around relay acceptance can cause a duplicate.
+
+```sh
+cargo test --locked notify::email::tests
+cargo test --locked --test cli notification
+```
+
+The loopback fixture checks SMTP acceptance, temporary and permanent error
+classification, stable Message-ID, and rejection when the relay omits
+STARTTLS. The CLI fixture confirms missing credentials leave the configured
+email route queued without consuming an attempt. Hosted SMTP and inbox
+delivery still require qualification.

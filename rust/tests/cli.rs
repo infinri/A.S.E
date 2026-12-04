@@ -634,6 +634,15 @@ async fn notification_cli_keeps_a_blocked_route_queued_and_deduplicates_enqueue(
 provider = "webhook"
 endpoint_env = "ASE_TEST_ABSENT_NOTIFICATION_ENDPOINT"
 allowed_host = "notify.example.org"
+
+[notifications.mail]
+provider = "email"
+smtp_host = "smtp.example.org"
+tls = "starttls"
+from = "ase@example.org"
+to = "triage@example.org"
+username_env = "ASE_TEST_ABSENT_SMTP_USERNAME"
+password_env = "ASE_TEST_ABSENT_SMTP_PASSWORD"
 "#,
     )?;
     json_output(run(dir, &["add", "demo:notifications"]));
@@ -667,12 +676,16 @@ allowed_host = "notify.example.org"
         &id,
         "--destination",
         "operations",
+        "--destination",
+        "mail",
     ];
     assert_eq!(json_output(run(dir, &queue)), json_output(run(dir, &queue)));
 
     let result = Command::new(env!("CARGO_BIN_EXE_ase"))
         .current_dir(dir)
         .env_remove("ASE_TEST_ABSENT_NOTIFICATION_ENDPOINT")
+        .env_remove("ASE_TEST_ABSENT_SMTP_USERNAME")
+        .env_remove("ASE_TEST_ABSENT_SMTP_PASSWORD")
         .args([
             "--config",
             "ase.toml",
@@ -680,6 +693,8 @@ allowed_host = "notify.example.org"
             "deliver",
             "--destination",
             "operations",
+            "--destination",
+            "mail",
             "--allow-notification-delivery",
         ])
         .output()?;
@@ -687,11 +702,15 @@ allowed_host = "notify.example.org"
     let report: Value = serde_json::from_slice(&result.stdout)?;
     assert_eq!(
         report["blocked_destinations"],
-        serde_json::json!(["operations"])
+        serde_json::json!(["operations", "mail"])
     );
     let rows = json_output(run(dir, &["notify", "status", "--evaluation", &id]));
-    assert_eq!(rows[0]["state"], "pending");
-    assert_eq!(rows[0]["attempts"], 0);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["state"], "pending");
+        assert_eq!(row["attempts"], 0);
+    }
     Ok(())
 }
 

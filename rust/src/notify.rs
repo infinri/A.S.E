@@ -1,3 +1,5 @@
+mod email;
+
 use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -12,39 +14,82 @@ use crate::store::{
     notifications::{DeliveryLease, DeliveryOutcome, is_destination_name},
 };
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Provider {
+enum HttpProvider {
     Webhook,
     Slack,
     Teams,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Destination {
+    Webhook(HttpDestination),
+    Slack(HttpDestination),
+    Teams(HttpDestination),
+    Email(email::EmailDestination),
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Destination {
-    provider: Provider,
+pub struct HttpDestination {
     endpoint_env: String,
     allowed_host: String,
 }
 
-impl Destination {
-    fn endpoint(&self) -> Result<Url> {
-        let name = &self.endpoint_env;
-        ensure!(
-            !name.is_empty()
-                && name.len() <= 128
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'),
-            "invalid endpoint environment variable name"
-        );
-        let secret = std::env::var(name)
-            .context("notification endpoint environment variable is unavailable")?;
-        self.validate(&secret)
-    }
+enum PreparedDestination {
+    Http(Client, HttpProvider, Url),
+    Email(Box<email::PreparedEmail>),
+}
 
-    fn validate(&self, secret: &str) -> Result<Url> {
+impl Destination {
+    fn prepare(
+        &self,
+        http_client: &mut Option<Result<Client, reqwest::Error>>,
+    ) -> Result<PreparedDestination> {
+        let (provider, destination) = match self {
+            Self::Webhook(destination) => (HttpProvider::Webhook, destination),
+            Self::Slack(destination) => (HttpProvider::Slack, destination),
+            Self::Teams(destination) => (HttpProvider::Teams, destination),
+            Self::Email(destination) => {
+                return Ok(PreparedDestination::Email(Box::new(destination.prepare()?)));
+            }
+        };
+        let secret = read_env(&destination.endpoint_env)?;
+        let endpoint = destination.validate(&provider, &secret)?;
+        let client = http_client.get_or_insert_with(|| {
+            Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+                .build()
+        });
+        let client = client
+            .as_ref()
+            .map_err(|_| anyhow::anyhow!("could not initialize the notification HTTPS client"))?;
+        Ok(PreparedDestination::Http(
+            client.clone(),
+            provider,
+            endpoint,
+        ))
+    }
+}
+
+fn read_env(name: &str) -> Result<String> {
+    ensure!(
+        !name.is_empty()
+            && name.len() <= 128
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'),
+        "invalid notification environment variable name"
+    );
+    std::env::var(name)
+        .map_err(|_| anyhow::anyhow!("notification environment variable is unavailable"))
+}
+
+impl HttpDestination {
+    fn validate(&self, provider: &HttpProvider, secret: &str) -> Result<Url> {
         ensure!(
             secret.len() <= 4096 && !secret.chars().any(char::is_control),
             "invalid notification endpoint"
@@ -62,7 +107,7 @@ impl Destination {
                 && endpoint.domain() == Some(self.allowed_host.as_str()),
             "notification endpoint is outside its approved HTTPS host"
         );
-        if matches!(self.provider, Provider::Slack) {
+        if matches!(provider, HttpProvider::Slack) {
             ensure!(
                 matches!(
                     self.allowed_host.as_str(),
@@ -73,35 +118,49 @@ impl Destination {
         }
         Ok(endpoint)
     }
+}
 
+fn notification_priority(lease: &DeliveryLease) -> Option<&'static str> {
+    match lease.urgent_priority {
+        Some(2) => Some("P0"),
+        Some(1) => Some("P1"),
+        _ => None,
+    }
+}
+
+fn evaluation_subject(lease: &DeliveryLease) -> String {
+    let subject = format!("A.S.E. advisory evaluation #{}", lease.evaluation_id);
+    match notification_priority(lease) {
+        Some(priority) => format!("{priority}: {subject}"),
+        None => subject,
+    }
+}
+
+fn evaluation_message(lease: &DeliveryLease) -> String {
+    format!(
+        "{} is available for target #{}.",
+        evaluation_subject(lease),
+        lease.target_id
+    )
+}
+
+impl HttpProvider {
     fn payload(&self, lease: &DeliveryLease) -> Value {
-        let priority = match lease.urgent_priority {
-            Some(2) => Some("P0"),
-            Some(1) => Some("P1"),
-            _ => None,
-        };
-        let mut message = format!(
-            "A.S.E. advisory evaluation #{} is available for target #{}.",
-            lease.evaluation_id, lease.target_id
-        );
-        if let Some(priority) = priority {
-            message = format!("{priority}: {message}");
-        }
-        match self.provider {
-            Provider::Webhook => {
+        match self {
+            HttpProvider::Webhook => {
                 let mut payload = json!({
-                "type": "ase.evaluation.saved",
-                "schema_version": 1,
-                "target_id": lease.target_id,
-                "evaluation_id": lease.evaluation_id,
+                    "type": "ase.evaluation.saved",
+                    "schema_version": 1,
+                    "target_id": lease.target_id,
+                    "evaluation_id": lease.evaluation_id,
                 });
-                if let Some(priority) = priority {
+                if let Some(priority) = notification_priority(lease) {
                     payload["priority"] = json!(priority);
                 }
                 payload
             }
-            Provider::Slack => json!({ "text": message }),
-            Provider::Teams => json!({
+            HttpProvider::Slack => json!({ "text": evaluation_message(lease) }),
+            HttpProvider::Teams => json!({
                 "type": "message",
                 "attachments": [{
                     "contentType": "application/vnd.microsoft.card.adaptive",
@@ -109,7 +168,7 @@ impl Destination {
                         "type": "AdaptiveCard",
                         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                         "version": "1.0",
-                        "body": [{"type": "TextBlock", "text": message, "wrap": true}],
+                        "body": [{"type": "TextBlock", "text": evaluation_message(lease), "wrap": true}],
                     },
                 }],
             }),
@@ -190,14 +249,7 @@ pub async fn deliver(
     limit: u8,
 ) -> Result<DeliverySummary> {
     ensure!(names.len() <= 64, "at most 64 destinations may be selected");
-    let client = Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .context("could not initialize the notification HTTPS client")?;
-
+    let mut http_client = None;
     let mut blocked_destinations = Vec::new();
     let mut endpoints = BTreeMap::new();
     for name in names {
@@ -209,9 +261,7 @@ pub async fn deliver(
             continue;
         }
         let destination = configured.get(&name);
-        match destination
-            .and_then(|destination| destination.endpoint().ok().map(|url| (destination, url)))
-        {
+        match destination.and_then(|destination| destination.prepare(&mut http_client).ok()) {
             Some(endpoint) => {
                 endpoints.insert(name, endpoint);
             }
@@ -225,10 +275,15 @@ pub async fn deliver(
         let Some(lease) = store.claim_notification(now()?, &allowed).await? else {
             break;
         };
-        let (destination, endpoint) = endpoints
+        let destination = endpoints
             .get(&lease.destination)
             .context("claimed notification destination is unavailable")?;
-        let outcome = send(&client, destination, endpoint, &lease).await;
+        let outcome = match destination {
+            PreparedDestination::Http(client, provider, endpoint) => {
+                send_http(client, provider, endpoint, &lease).await
+            }
+            PreparedDestination::Email(destination) => destination.send(&lease).await,
+        };
         let applied = store.complete_notification(&lease, now()?, outcome).await?;
         let status = match (applied, outcome) {
             (true, DeliveryOutcome::Delivered) => "delivered",
@@ -248,16 +303,16 @@ pub async fn deliver(
     })
 }
 
-async fn send(
+async fn send_http(
     client: &Client,
-    destination: &Destination,
+    provider: &HttpProvider,
     endpoint: &Url,
     lease: &DeliveryLease,
 ) -> DeliveryOutcome {
     let response = client
         .post(endpoint.clone())
         .header("Idempotency-Key", &lease.idempotency_key)
-        .json(&destination.payload(lease))
+        .json(&provider.payload(lease))
         .send()
         .await;
     let Ok(mut response) = response else {
@@ -266,9 +321,7 @@ async fn send(
     let retry = retry_after(response.headers().get(reqwest::header::RETRY_AFTER));
     let status = response.status().as_u16();
     let outcome = classify(status, retry);
-    if matches!(destination.provider, Provider::Slack)
-        && matches!(outcome, DeliveryOutcome::Delivered)
-    {
+    if matches!(provider, HttpProvider::Slack) && matches!(outcome, DeliveryOutcome::Delivered) {
         let mut body = Vec::new();
         loop {
             match response.chunk().await {
@@ -310,14 +363,16 @@ mod tests {
 
     #[test]
     fn sends_only_to_the_exact_approved_tls_authority() {
-        let destination = Destination {
-            provider: Provider::Webhook,
+        let destination = HttpDestination {
             endpoint_env: "ASE_TEST_ENDPOINT".into(),
             allowed_host: "notify.example.org".into(),
         };
         assert!(
             destination
-                .validate("https://notify.example.org/ase?token=secret")
+                .validate(
+                    &HttpProvider::Webhook,
+                    "https://notify.example.org/ase?token=secret"
+                )
                 .is_ok()
         );
         for rejected in [
@@ -327,13 +382,17 @@ mod tests {
             "https://notify.example.org:8443/ase",
             "https://notify.example.org/ase#credential",
         ] {
-            assert!(destination.validate(rejected).is_err());
+            assert!(
+                destination
+                    .validate(&HttpProvider::Webhook, rejected)
+                    .is_err()
+            );
         }
     }
 
     #[test]
     fn renders_each_contract_without_endpoint_or_credentials() {
-        let lease = DeliveryLease {
+        let mut lease = DeliveryLease {
             id: 1,
             destination: "route".into(),
             evaluation_id: 2,
@@ -343,21 +402,18 @@ mod tests {
             urgent_priority: None,
             idempotency_key: "stable".into(),
         };
-        let mut destination = Destination {
-            provider: Provider::Webhook,
-            endpoint_env: "ASE_SECRET".into(),
-            allowed_host: "url.example.org".into(),
-        };
-        assert_eq!(destination.payload(&lease)["evaluation_id"], 2);
-        destination.provider = Provider::Slack;
+        let manual = HttpProvider::Webhook.payload(&lease);
+        assert_eq!(manual["evaluation_id"], 2);
+        assert!(manual.get("priority").is_none());
+        lease.urgent_priority = Some(2);
+        assert_eq!(HttpProvider::Webhook.payload(&lease)["priority"], "P0");
         assert!(
-            destination.payload(&lease)["text"]
+            HttpProvider::Slack.payload(&lease)["text"]
                 .as_str()
                 .unwrap()
-                .contains("target #3")
+                .starts_with("P0: A.S.E. advisory evaluation #2")
         );
-        destination.provider = Provider::Teams;
-        let message = destination.payload(&lease);
+        let message = HttpProvider::Teams.payload(&lease);
         assert_eq!(message["attachments"][0]["content"]["type"], "AdaptiveCard");
         assert!(!message.to_string().contains("ASE_SECRET"));
     }
@@ -400,18 +456,13 @@ mod tests {
             urgent_priority: None,
             idempotency_key: "test-stable-key".into(),
         };
-        let destination = Destination {
-            provider: Provider::Webhook,
-            endpoint_env: "ASE_TEST_ENDPOINT".into(),
-            allowed_host: "notify.example.org".into(),
-        };
         // Use an inert loopback receiver to test the HTTP contract. The CLI
         // constructs its own HTTPS-only, non-redirecting client.
         let client = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()?;
-        let outcome = send(&client, &destination, &url, &lease).await;
+        let outcome = send_http(&client, &HttpProvider::Webhook, &url, &lease).await;
         assert!(matches!(
             outcome,
             DeliveryOutcome::Retry {
