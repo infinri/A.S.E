@@ -1119,7 +1119,7 @@ url_env = "ASE_FIXTURE_PG_INVALID"
     .unwrap();
     let out = run(
         directory,
-        &["--config", "ase.toml", "lifecycle", "--target", "1"],
+        &["--config", "ase.toml", "schedule", "show", "--target", "1"],
     );
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("requires SQLite"));

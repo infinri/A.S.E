@@ -3,7 +3,7 @@ use clap::Subcommand;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::Store;
+use super::{Store, advisory::AdvisoryStore};
 
 const MAX_EXCEPTION_SECONDS: u32 = 365 * 24 * 60 * 60;
 
@@ -46,7 +46,11 @@ pub enum ExceptionCommand {
     },
 }
 
-pub async fn execute(store: &Store, command: ExceptionCommand) -> Result<Value> {
+pub async fn execute<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
+    command: ExceptionCommand,
+) -> Result<Value> {
+    let store = store.into();
     match command {
         ExceptionCommand::Grant {
             target,
@@ -88,7 +92,7 @@ pub async fn execute(store: &Store, command: ExceptionCommand) -> Result<Value> 
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct Exception {
+pub(super) struct Exception {
     id: i64,
     occurrence_id: i64,
     granted_at: i64,
@@ -110,11 +114,7 @@ impl Store {
         actor: &str,
         reason: &str,
     ) -> Result<i64> {
-        validate_audit_fields(actor, reason)?;
-        ensure!(
-            (1..=MAX_EXCEPTION_SECONDS).contains(&duration),
-            "invalid exception duration"
-        );
+        validate_grant(duration, actor, reason)?;
         // This is the first write, so concurrent grants check for an active
         // exception while holding the SQLite write lock.
         sqlx::query_scalar(
@@ -203,7 +203,7 @@ impl Store {
     }
 }
 
-fn validate_audit_fields(actor: &str, reason: &str) -> Result<()> {
+pub(super) fn validate_audit_fields(actor: &str, reason: &str) -> Result<()> {
     for (value, max, label) in [(actor, 128, "actor"), (reason, 1024, "reason")] {
         ensure!(
             (1..=max).contains(&value.trim().len()) && !value.chars().any(char::is_control),
@@ -211,4 +211,79 @@ fn validate_audit_fields(actor: &str, reason: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub(super) fn validate_grant(duration: u32, actor: &str, reason: &str) -> Result<()> {
+    validate_audit_fields(actor, reason)?;
+    ensure!(
+        (1..=MAX_EXCEPTION_SECONDS).contains(&duration),
+        "invalid exception duration"
+    );
+    Ok(())
+}
+
+impl AdvisoryStore<'_> {
+    pub(super) async fn grant_exception(
+        self,
+        target: i64,
+        occurrence: i64,
+        duration: u32,
+        actor: &str,
+        reason: &str,
+    ) -> Result<i64> {
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .grant_exception(target, occurrence, duration, actor, reason)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .grant_exception(target, occurrence, duration, actor, reason)
+                    .await
+            }
+        }
+    }
+
+    pub(super) async fn revoke_exception(
+        self,
+        target: i64,
+        exception: i64,
+        actor: &str,
+        reason: &str,
+    ) -> Result<()> {
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .revoke_exception(target, exception, actor, reason)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .revoke_exception(target, exception, actor, reason)
+                    .await
+            }
+        }
+    }
+
+    async fn exception_history(
+        self,
+        target: i64,
+        occurrence: i64,
+        after: i64,
+        limit: u16,
+    ) -> Result<Vec<Exception>> {
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .exception_history(target, occurrence, after, limit)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .exception_history(target, occurrence, after, limit)
+                    .await
+            }
+        }
+    }
 }

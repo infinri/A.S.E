@@ -14,6 +14,16 @@ pub struct OccurrenceUpdate<'a> {
     pub withdrawn: bool,
 }
 
+impl OccurrenceUpdate<'_> {
+    pub(super) fn state(&self) -> &'static str {
+        if self.withdrawn {
+            "withdrawn"
+        } else {
+            "observed"
+        }
+    }
+}
+
 pub struct EvaluationEvidence<'a> {
     pub matches: &'a [OccurrenceUpdate<'a>],
     /// Exact PURLs queried by the successful scan, when the report records them.
@@ -133,11 +143,7 @@ impl Store {
                     .push_bind(&scan.provider)
                     .push_bind(evidence.purl)
                     .push_bind(evidence.advisory_id)
-                    .push_bind(if evidence.withdrawn {
-                        "withdrawn"
-                    } else {
-                        "observed"
-                    })
+                    .push_bind(evidence.state())
                     .push_bind(id)
                     .push_bind(id)
                     .push_bind(id);

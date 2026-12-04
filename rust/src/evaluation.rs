@@ -8,7 +8,7 @@ use crate::config::NotificationRoutes;
 use crate::intelligence::{self, CveSignals, Intelligence};
 use crate::priority::{self, Assessment, Signals};
 use crate::providers::{Advisory, AdvisoryProvider, Finding};
-use crate::store::Store;
+use crate::store::advisory::AdvisoryStore;
 use crate::store::lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence};
 use crate::store::schedule::EvaluationLease;
 
@@ -70,13 +70,14 @@ pub struct EvaluationOutcome {
     pub report: Option<serde_json::Value>,
 }
 
-pub async fn evaluate(
-    store: &Store,
+pub async fn evaluate<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
     target: i64,
     provider: &impl AdvisoryProvider,
     schedule: Option<(&EvaluationLease, &NotificationRoutes)>,
     expected_scan: Option<i64>,
 ) -> Result<EvaluationOutcome> {
+    let store = store.into();
     let scan = store
         .latest_scan(target, Some(provider.name()))
         .await?
@@ -209,14 +210,15 @@ pub async fn evaluate(
     })
 }
 
-pub async fn lifecycle(
-    store: &Store,
+pub async fn lifecycle<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
     target: i64,
     after: i64,
     limit: u16,
     include_report: bool,
 ) -> Result<serde_json::Value> {
     let (evaluation, mut rows) = store
+        .into()
         .lifecycle(target, after, limit, include_report)
         .await?;
     let has_next = rows.len() > usize::from(limit);
