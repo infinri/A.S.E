@@ -8,7 +8,7 @@ use crate::intelligence::{self, CveSignals, Intelligence};
 use crate::priority::{self, Assessment, Signals};
 use crate::providers::{Advisory, AdvisoryProvider, Finding};
 use crate::store::Store;
-use crate::store::lifecycle::OccurrenceUpdate;
+use crate::store::lifecycle::{EvaluationEvidence, OccurrenceUpdate};
 use crate::store::schedule::EvaluationLease;
 
 #[derive(Deserialize)]
@@ -16,6 +16,7 @@ struct PersistedScan {
     status: String,
     coverage: PersistedCoverage,
     provider_report: PersistedMatches,
+    queried_purls: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +30,7 @@ struct ScanCoverage<'a> {
     status: &'a str,
     package_queries: usize,
     skipped_components: usize,
+    exact_selectors_recorded: bool,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +74,7 @@ pub async fn evaluate(
     target: i64,
     provider: &impl AdvisoryProvider,
     lease: Option<&EvaluationLease>,
+    expected_scan: Option<i64>,
 ) -> Result<EvaluationOutcome> {
     let scan = store
         .latest_scan(target, Some(provider.name()))
@@ -85,10 +88,24 @@ pub async fn evaluate(
         scan.provider == provider.name(),
         "the latest scan came from a different advisory provider"
     );
+    ensure!(
+        expected_scan.is_none_or(|id| id == scan.id),
+        "the OSV report changed before the scheduled evaluation"
+    );
     let previous = store.evaluation_generation(scan.id).await?;
     let matches: PersistedScan =
         serde_json::from_slice(&scan.report).context("could not read matches from stored scan")?;
     let findings = &matches.provider_report.findings;
+    if let Some(selectors) = &matches.queried_purls {
+        ensure!(
+            selectors.len() == matches.coverage.package_queries
+                && selectors.windows(2).all(|pair| pair[0] < pair[1])
+                && findings
+                    .iter()
+                    .all(|matched| selectors.binary_search(&matched.purl).is_ok()),
+            "stored scan coverage does not match its queried selectors"
+        );
+    }
     let details = provider.enrich(findings).await?;
     let observed_at = UNIX_EPOCH.elapsed()?.as_secs();
     let observed_at_signed = i64::try_from(observed_at)?;
@@ -148,13 +165,24 @@ pub async fn evaluate(
             status: &matches.status,
             package_queries: matches.coverage.package_queries,
             skipped_components: matches.coverage.skipped.len(),
+            exact_selectors_recorded: matches.queried_purls.is_some(),
         },
         sources,
         advisories,
     };
     let raw = serde_json::to_vec(&report)?;
     let evaluation = store
-        .record_evaluation(target, &scan, previous, &raw, &updates, lease)
+        .record_evaluation(
+            target,
+            &scan,
+            previous,
+            &raw,
+            EvaluationEvidence {
+                matches: &updates,
+                queried_purls: matches.queried_purls.as_deref(),
+            },
+            lease,
+        )
         .await?;
     Ok(EvaluationOutcome {
         evaluation_id: evaluation,

@@ -164,3 +164,24 @@ reimports had a 7.077 ms median and the same peak. The benchmark uses the
 process-per-operation recipe above. It excludes the operating-system
 provider processes and their database and is separate from the constrained
 Ubuntu deployment acceptance test.
+
+## Consolidated master and scheduled rematching
+
+PR #9 merged at `9277740`. Its Rust sources, migrations, tests and Cargo
+files match `9e57c80` byte for byte. The hosted
+[integration PR matrix](https://github.com/infinri/A.S.E/actions/runs/47319143001)
+and [master push matrix](https://github.com/infinri/A.S.E/actions/runs/47319291455)
+passed on Ubuntu, macOS and Windows.
+
+The rematch checkpoint passed 58 offline Linux tests. A scripted provider
+reported a new advisory on a second query over the same saved SBOM.
+SQLite tests cover upload admission, migration compatibility, missed lease,
+selection changes, concurrent reports and exact partial coverage. The public
+OSV CLI smoke passed on retry after a connection timeout. It verifies a
+scheduled rematch writes a fresh scan and evaluates that same scan.
+
+```sh
+cargo test --locked schedule::
+cargo test --locked store::lifecycle::
+cargo test --locked --test cli reevaluates_a_saved_match -- --ignored --test-threads=1
+```

@@ -1,0 +1,125 @@
+use std::collections::BTreeSet;
+
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::inventory::{Inventory, parse_inventory};
+use crate::providers::AdvisoryProvider;
+use crate::store::{Snapshot, Store, schedule::EvaluationLease};
+
+#[derive(Serialize)]
+struct Coverage {
+    package_queries: usize,
+    skipped: Vec<SkippedComponent>,
+}
+
+#[derive(Serialize)]
+struct SkippedComponent {
+    name: String,
+    version: Option<String>,
+    reason: String,
+}
+
+fn provider_inputs(
+    inventory: Inventory,
+    provider: &impl AdvisoryProvider,
+) -> (BTreeSet<String>, Coverage) {
+    let mut inputs = BTreeSet::new();
+    let mut skipped = Vec::new();
+    let package_subject = inventory.subject.into_iter().filter(|subject| {
+        subject.version.is_some() || subject.reported_purl.is_some() || subject.cpe.is_some()
+    });
+    for component in inventory.components.into_iter().chain(package_subject) {
+        if let Some(purl) = component.purl
+            && provider.supports(&purl)
+        {
+            inputs.insert(purl);
+        } else {
+            skipped.push(SkippedComponent {
+                name: component.name,
+                version: component.version,
+                reason: component.coverage_warning.unwrap_or_else(|| {
+                    "requires a consistent versioned Package URL in an eligible ecosystem".into()
+                }),
+            });
+        }
+    }
+
+    let coverage = Coverage {
+        package_queries: inputs.len(),
+        skipped,
+    };
+    (inputs, coverage)
+}
+
+pub async fn require_snapshot(store: &Store, target: i64) -> Result<Snapshot> {
+    store.current_snapshot(target).await?.with_context(|| {
+        format!("target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file")
+    })
+}
+
+pub struct MatchOutcome {
+    pub scan_id: Option<i64>,
+    pub report: Value,
+}
+
+pub async fn match_osv(
+    store: &Store,
+    target: i64,
+    provider: &impl AdvisoryProvider,
+    lease: Option<&EvaluationLease>,
+) -> Result<MatchOutcome> {
+    let snapshot = require_snapshot(store, target).await?;
+    if let Some(lease) = lease {
+        ensure!(
+            lease.target_id == target
+                && lease.rematch_observation_id == Some(snapshot.provenance.id),
+            "the inventory selection changed; authorize the new selection with schedule set --rematch"
+        );
+    }
+
+    let inventory = parse_inventory(&store.inventory_for_snapshot(snapshot.id).await?)?;
+    let (inputs, coverage) = provider_inputs(inventory, provider);
+    if inputs.is_empty() {
+        return Ok(MatchOutcome {
+            scan_id: None,
+            report: json!({
+                "target": target,
+                "snapshot_id": snapshot.id,
+                "inventory_provenance": snapshot.provenance,
+                "status": "no_eligible_components",
+                "coverage": coverage,
+            }),
+        });
+    }
+
+    let previous = store.latest_osv_scan_id(snapshot.provenance.id).await?;
+    let inputs = inputs.into_iter().collect::<Vec<_>>();
+    let output = provider.scan(&inputs).await?;
+    ensure!(
+        output.provider == provider.name()
+            && output.queried_packages == inputs.len()
+            && output
+                .findings
+                .iter()
+                .all(|finding| inputs.binary_search(&finding.purl).is_ok()),
+        "provider response does not match the queried inventory"
+    );
+    let report = json!({
+        "target": target,
+        "snapshot_id": snapshot.id,
+        "inventory_provenance": &snapshot.provenance,
+        "status": if coverage.skipped.is_empty() { "queried" } else { "partial" },
+        "coverage": coverage,
+        "queried_purls": inputs,
+        "provider_report": output,
+    });
+    let scan_id = store
+        .record_osv_scan(&snapshot, previous, &serde_json::to_vec(&report)?, lease)
+        .await?;
+    Ok(MatchOutcome {
+        scan_id: Some(scan_id),
+        report,
+    })
+}

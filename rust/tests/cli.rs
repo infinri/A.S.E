@@ -372,6 +372,39 @@ fn reevaluates_a_saved_match_without_reimporting_or_rescanning() {
         final_report["evaluation"]["id"],
         scheduled["attempts"][0]["evaluation_id"]
     );
+
+    json_output(run(
+        dir,
+        &[
+            "schedule",
+            "set",
+            "--target",
+            "1",
+            "--every-seconds",
+            "300",
+            "--rematch",
+            "--allow-provider-upload",
+            "--allow-advisory-lookup",
+        ],
+    ));
+    let opt_out = json_output(run(dir, &["run-due", "--allow-advisory-lookup"]));
+    assert_eq!(opt_out["attempts"], serde_json::json!([]));
+    let rematched = json_output(run(
+        dir,
+        &[
+            "run-due",
+            "--allow-advisory-lookup",
+            "--allow-provider-upload",
+        ],
+    ));
+    let fresh_scan = rematched["attempts"][0]["scan_id"].as_i64().unwrap();
+    assert!(fresh_scan > scan["scan_id"].as_i64().unwrap());
+    let final_report = json_output(run(dir, &["lifecycle", "--target", "1", "--report"]));
+    assert_eq!(final_report["evaluation"]["scan_id"], fresh_scan);
+    assert_eq!(
+        final_report["evaluation"]["report"]["match_coverage"]["exact_selectors_recorded"],
+        true
+    );
 }
 
 #[test]

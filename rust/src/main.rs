@@ -10,11 +10,11 @@ mod inventory;
 mod osv;
 mod priority;
 mod providers;
+mod scan;
 mod schedule;
 mod spdx;
 mod store;
 
-use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,6 +26,7 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::inventory::{Inventory, parse_inventory};
 use crate::providers::{AdvisoryProvider, Osv};
+use crate::scan::require_snapshot;
 use crate::schedule::ScheduleCommand;
 use crate::store::{InventoryContext, InventoryOrigin, Snapshot, Store};
 
@@ -153,6 +154,9 @@ enum Command {
     RunDue {
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=16))]
         max_jobs: u8,
+        /// Authorize package and version uploads for already opted-in rematch schedules.
+        #[arg(long)]
+        allow_provider_upload: bool,
         /// Authorize network lookups of public advisory and CVE identifiers.
         #[arg(long)]
         allow_advisory_lookup: bool,
@@ -194,57 +198,6 @@ enum Command {
         #[arg(long)]
         trusted_provider_data: bool,
     },
-}
-
-#[derive(Serialize)]
-struct Coverage {
-    package_queries: usize,
-    skipped: Vec<SkippedComponent>,
-}
-
-#[derive(Serialize)]
-struct SkippedComponent {
-    name: String,
-    version: Option<String>,
-    reason: String,
-}
-
-fn provider_inputs(
-    inventory: Inventory,
-    provider: &impl AdvisoryProvider,
-) -> (BTreeSet<String>, Coverage) {
-    let mut inputs = BTreeSet::new();
-    let mut skipped = Vec::new();
-    let package_subject = inventory.subject.into_iter().filter(|subject| {
-        subject.version.is_some() || subject.reported_purl.is_some() || subject.cpe.is_some()
-    });
-    for component in inventory.components.into_iter().chain(package_subject) {
-        if let Some(purl) = component.purl
-            && provider.supports(&purl)
-        {
-            inputs.insert(purl);
-        } else {
-            skipped.push(SkippedComponent {
-                name: component.name,
-                version: component.version,
-                reason: component.coverage_warning.unwrap_or_else(|| {
-                    "requires a consistent versioned Package URL in an eligible ecosystem".into()
-                }),
-            });
-        }
-    }
-
-    let coverage = Coverage {
-        package_queries: inputs.len(),
-        skipped,
-    };
-    (inputs, coverage)
-}
-
-async fn require_snapshot(store: &Store, target: i64) -> Result<Snapshot> {
-    store.current_snapshot(target).await?.with_context(|| {
-        format!("target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file")
-    })
 }
 
 async fn save_inventory(
@@ -459,11 +412,15 @@ async fn run(cli: Cli) -> Result<()> {
             }))
         }
         Command::Evaluate { target, .. } => {
-            print_json(&evaluation::evaluate(&store, target, &Osv, None).await?)
+            print_json(&evaluation::evaluate(&store, target, &Osv, None, None).await?)
         }
         Command::Schedule { command } => print_json(&schedule::configure(&store, command).await?),
-        Command::RunDue { max_jobs, .. } => {
-            let result = schedule::run_due(&store, max_jobs).await?;
+        Command::RunDue {
+            max_jobs,
+            allow_provider_upload,
+            ..
+        } => {
+            let result = schedule::run_due(&store, max_jobs, allow_provider_upload, &Osv).await?;
             print_json(&result)?;
             ensure!(
                 result.clean(),
@@ -512,31 +469,13 @@ async fn run(cli: Cli) -> Result<()> {
             provider: ScanProvider::Osv,
             ..
         } => {
-            let provider = Osv;
-            let snapshot = require_snapshot(&store, target).await?;
-            let inventory = parse_inventory(&store.inventory_for_snapshot(snapshot.id).await?)?;
-            let (inputs, coverage) = provider_inputs(inventory, &provider);
-            if inputs.is_empty() {
-                return print_json(&serde_json::json!({
-                    "target": target,
-                    "snapshot_id": snapshot.id,
-                    "inventory_provenance": snapshot.provenance,
-                    "status": "no_eligible_components",
-                    "coverage": coverage,
-                }));
+            let outcome = scan::match_osv(&store, target, &Osv, None).await?;
+            match outcome.scan_id {
+                Some(id) => {
+                    print_json(&serde_json::json!({"scan_id": id, "report": outcome.report}))
+                }
+                None => print_json(&outcome.report),
             }
-            let inputs = inputs.into_iter().collect::<Vec<_>>();
-            let report = provider.scan(&inputs).await?;
-            let provider = report.provider;
-            let report = serde_json::json!({
-                "target": target,
-                "snapshot_id": snapshot.id,
-                "inventory_provenance": &snapshot.provenance,
-                "status": if coverage.skipped.is_empty() { "queried" } else { "partial" },
-                "coverage": coverage,
-                "provider_report": report,
-            });
-            persist_scan(&store, &snapshot, provider, report).await
         }
     }
 }

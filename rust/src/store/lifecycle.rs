@@ -10,6 +10,12 @@ pub struct OccurrenceUpdate<'a> {
     pub withdrawn: bool,
 }
 
+pub struct EvaluationEvidence<'a> {
+    pub matches: &'a [OccurrenceUpdate<'a>],
+    /// Exact PURLs queried by the successful scan, when the report records them.
+    pub queried_purls: Option<&'a [String]>,
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Occurrence {
     pub id: i64,
@@ -47,7 +53,7 @@ impl Store {
         scan: &StoredScan,
         expected_generation: i64,
         report: &[u8],
-        matches: &[OccurrenceUpdate<'_>],
+        evidence: EvaluationEvidence<'_>,
         lease: Option<&EvaluationLease>,
     ) -> Result<i64> {
         ensure!(
@@ -98,7 +104,7 @@ impl Store {
         .await?
         .context("inventory, scan, evaluation or schedule changed during lookup; run evaluate again")?;
 
-        for chunk in matches.chunks(500) {
+        for chunk in evidence.matches.chunks(500) {
             let mut upsert = QueryBuilder::<Sqlite>::new(
                 "INSERT INTO advisory_occurrences
                     (target_id, provider, purl, advisory_id, state, first_evaluation_id,
@@ -126,19 +132,30 @@ impl Store {
             );
             upsert.build().execute(&mut *transaction).await?;
         }
-        // Absence in a report may indicate changed coverage or inventory.
-        // Store the observation without treating it as verified remediation.
-        sqlx::query(
-            "UPDATE advisory_occurrences SET state = 'not_observed', state_evaluation_id = ?
-             WHERE target_id = ? AND provider = ? AND state = 'observed'
-               AND last_match_evaluation_id <> ?",
-        )
-        .bind(id)
-        .bind(target)
-        .bind(&scan.provider)
-        .bind(id)
-        .execute(&mut *transaction)
-        .await?;
+        // Only exact packages queried by the selected scan provide evidence
+        // of absence. This observation does not establish remediation.
+        if let Some(queried_purls) = evidence.queried_purls {
+            for chunk in queried_purls.chunks(500) {
+                let mut update = QueryBuilder::<Sqlite>::new(
+                    "UPDATE advisory_occurrences SET state = 'not_observed', state_evaluation_id = ",
+                );
+                update
+                    .push_bind(id)
+                    .push(" WHERE target_id = ")
+                    .push_bind(target)
+                    .push(" AND provider = ")
+                    .push_bind(&scan.provider)
+                    .push(" AND state = 'observed' AND last_match_evaluation_id <> ")
+                    .push_bind(id)
+                    .push(" AND purl IN (");
+                let mut purls = update.separated(", ");
+                for purl in chunk {
+                    purls.push_bind(purl);
+                }
+                purls.push_unseparated(")");
+                update.build().execute(&mut *transaction).await?;
+            }
+        }
         transaction.commit().await?;
         Ok(id)
     }
@@ -203,6 +220,11 @@ mod tests {
     use crate::store::{InventoryContext, InventoryOrigin};
     use sqlx::sqlite::SqliteConnectOptions;
 
+    const UNKNOWN_COVERAGE: EvaluationEvidence<'static> = EvaluationEvidence {
+        matches: &[],
+        queried_purls: None,
+    };
+
     #[tokio::test]
     async fn persists_transitions_and_rejects_stale_evaluations() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -232,20 +254,30 @@ mod tests {
                 &original,
                 0,
                 b"first",
-                std::slice::from_ref(&evidence),
+                EvaluationEvidence {
+                    matches: std::slice::from_ref(&evidence),
+                    queried_purls: None,
+                },
                 None,
             )
             .await?;
         assert_eq!(store.evaluation_generation(original_id).await?, first);
         assert!(
             store
-                .record_evaluation(target, &original, 0, b"racing", &[], None)
+                .record_evaluation(target, &original, 0, b"racing", UNKNOWN_COVERAGE, None)
                 .await
                 .is_err()
         );
         assert!(
             store
-                .record_evaluation(second, &original, first, b"cross-target", &[], None)
+                .record_evaluation(
+                    second,
+                    &original,
+                    first,
+                    b"cross-target",
+                    UNKNOWN_COVERAGE,
+                    None
+                )
                 .await
                 .is_err()
         );
@@ -254,7 +286,7 @@ mod tests {
         store.record_scan(&snapshot, "OSV", b"second").await?;
         assert!(
             store
-                .record_evaluation(target, &original, first, b"stale", &[], None)
+                .record_evaluation(target, &original, first, b"stale", UNKNOWN_COVERAGE, None)
                 .await
                 .is_err()
         );
@@ -269,7 +301,17 @@ mod tests {
 
         let current = store.latest_scan(target, Some("OSV")).await?.unwrap();
         let absent = store
-            .record_evaluation(target, &current, 0, b"absent", &[], None)
+            .record_evaluation(
+                target,
+                &current,
+                0,
+                b"absent",
+                EvaluationEvidence {
+                    matches: &[],
+                    queried_purls: Some(&[evidence.purl.to_owned()]),
+                },
+                None,
+            )
             .await?;
         let (latest, history) = store.lifecycle(target, 0, 2, true).await?;
         assert_eq!(latest.unwrap().id, absent);
@@ -282,13 +324,26 @@ mod tests {
                 &current,
                 absent,
                 b"reopened",
-                std::slice::from_ref(&evidence),
+                EvaluationEvidence {
+                    matches: std::slice::from_ref(&evidence),
+                    queried_purls: None,
+                },
                 None,
             )
             .await?;
         evidence.withdrawn = true;
         let withdrawn = store
-            .record_evaluation(target, &current, reopened, b"withdrawn", &[evidence], None)
+            .record_evaluation(
+                target,
+                &current,
+                reopened,
+                b"withdrawn",
+                EvaluationEvidence {
+                    matches: &[evidence],
+                    queried_purls: None,
+                },
+                None,
+            )
             .await?;
         store.pool.close().await;
 
@@ -331,6 +386,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn absence_applies_only_to_exact_queried_packages_in_a_partial_scan() -> Result<()> {
+        let store = Store::connect(SqliteConnectOptions::new().in_memory(true)).await?;
+        let target = store.add_target("app", "test", None).await?.id;
+        let snapshot = store
+            .import_inventory(
+                target,
+                b"inventory",
+                4,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        let queried = "pkg:npm/example@1.0.0";
+        let other_version = "pkg:npm/example@2.0.0";
+        let skipped = "pkg:npm/private@1.0.0";
+        let still_matched = "pkg:npm/matched@1.0.0";
+        let observations =
+            [queried, other_version, skipped, still_matched].map(|purl| OccurrenceUpdate {
+                purl,
+                advisory_id: "TEST-1",
+                withdrawn: false,
+            });
+        store
+            .record_scan(&snapshot, "OSV", b"old persisted report")
+            .await?;
+        let old_scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
+        let first = store
+            .record_evaluation(
+                target,
+                &old_scan,
+                0,
+                b"observed",
+                EvaluationEvidence {
+                    matches: &observations,
+                    queried_purls: None,
+                },
+                None,
+            )
+            .await?;
+        store
+            .record_evaluation(target, &old_scan, first, b"unknown", UNKNOWN_COVERAGE, None)
+            .await?;
+        let (_, after_unknown) = store.lifecycle(target, 0, 10, false).await?;
+        assert_eq!(after_unknown.len(), 4);
+        assert!(
+            after_unknown
+                .iter()
+                .all(|row| { row.state == "observed" && row.state_evaluation_id == first })
+        );
+
+        store
+            .record_scan(&snapshot, "OSV", b"successful partial report")
+            .await?;
+        let partial_scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
+        let mut queried_purls = (0..500)
+            .map(|index| format!("pkg:npm/other-{index}@1.0.0"))
+            .collect::<Vec<_>>();
+        queried_purls.extend([queried.to_owned(), still_matched.to_owned()]);
+        let partial = store
+            .record_evaluation(
+                target,
+                &partial_scan,
+                0,
+                b"partial",
+                EvaluationEvidence {
+                    matches: std::slice::from_ref(&observations[3]),
+                    queried_purls: Some(&queried_purls),
+                },
+                None,
+            )
+            .await?;
+        let (_, history) = store.lifecycle(target, 0, 10, false).await?;
+        let absence = history.iter().find(|row| row.purl == queried).unwrap();
+        assert_eq!(absence.state, "not_observed");
+        assert_eq!(absence.state_evaluation_id, partial);
+        assert_eq!(absence.last_match_evaluation_id, first);
+        for purl in [other_version, skipped] {
+            let unqueried = history.iter().find(|row| row.purl == purl).unwrap();
+            assert_eq!(unqueried.state, "observed");
+            assert_eq!(unqueried.state_evaluation_id, first);
+        }
+        let matched = history
+            .iter()
+            .find(|row| row.purl == still_matched)
+            .unwrap();
+        assert_eq!(matched.state, "observed");
+        assert_eq!(matched.last_match_evaluation_id, partial);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_late_scan_for_another_inventory_cannot_block_the_current_one() -> Result<()> {
         let store = Store::connect(SqliteConnectOptions::new().in_memory(true)).await?;
         let target = store.add_target("app", "test", None).await?.id;
@@ -357,7 +503,7 @@ mod tests {
         let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
         assert_eq!(scan.id, current);
         store
-            .record_evaluation(target, &scan, 0, b"report", &[], None)
+            .record_evaluation(target, &scan, 0, b"report", UNKNOWN_COVERAGE, None)
             .await?;
         store.record_scan(&selected, "grype", b"local").await?;
         let selected_osv_scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
@@ -389,21 +535,21 @@ mod tests {
             .await?;
         store.record_scan(&snapshot, "OSV", b"matched").await?;
         let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
-        store.schedule_evaluation(target, 300, now).await?;
-        let lease = store.claim_due_evaluation(now).await?.unwrap();
+        store.schedule_evaluation(target, 300, now, None).await?;
+        let lease = store.claim_due_evaluation(now, false).await?.unwrap();
         assert!(store.pause_evaluation_schedule(target).await?);
         assert!(
             store
-                .record_evaluation(target, &scan, 0, b"stale", &[], Some(&lease))
+                .record_evaluation(target, &scan, 0, b"stale", UNKNOWN_COVERAGE, Some(&lease))
                 .await
                 .is_err()
         );
         assert!(store.lifecycle(target, 0, 100, false).await?.0.is_none());
 
-        store.schedule_evaluation(target, 300, now).await?;
-        let lease = store.claim_due_evaluation(now).await?.unwrap();
+        store.schedule_evaluation(target, 300, now, None).await?;
+        let lease = store.claim_due_evaluation(now, false).await?.unwrap();
         let committed = store
-            .record_evaluation(target, &scan, 0, b"current", &[], Some(&lease))
+            .record_evaluation(target, &scan, 0, b"current", UNKNOWN_COVERAGE, Some(&lease))
             .await?;
         assert_eq!(
             store.lifecycle(target, 0, 100, false).await?.0.unwrap().id,

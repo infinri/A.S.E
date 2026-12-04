@@ -203,8 +203,19 @@ A failed attempt records its outcome and retries with bounded backoff.
 Pausing prevents new claims and rejects stale evaluation commits. A lookup
 that started before the pause can finish its provider requests.
 
-This schedule refreshes risk evidence for saved matches and sends public
-advisory identifiers through the same consent-gated evaluation path. After
-an inventory or selection change, run a new OSV scan so the schedule has
-current match evidence. An operator or separate owned job can periodically
-rerun matching to discover newly published advisories.
+By default a schedule refreshes risk evidence for saved matches and sends
+public advisory identifiers through the consent-gated evaluation path.
+
+To discover newly matching advisories, opt the selected inventory observation
+into OSV package uploads. Also grant upload permission to the worker.
+
+```sh
+target/release/ase schedule set --target 1 --every-seconds 3600 --rematch   --allow-advisory-lookup --allow-provider-upload
+target/release/ase run-due --max-jobs 4 --allow-advisory-lookup --allow-provider-upload
+```
+
+The rematch uses the existing selected SBOM. After selection changes, authorize
+the new observation with `schedule set --rematch`. A runner without the upload
+flag leaves rematches due for an authorized invocation. An evaluation-only
+schedule can still run on that worker. A failed metadata lookup can leave the
+successful match report available in `findings` while its evaluation retries.
