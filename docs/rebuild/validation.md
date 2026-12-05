@@ -320,3 +320,12 @@ The inventory and advisory contracts also passed with the PostgreSQL
 fixture's database default set to repeatable read. The writer pins read
 committed before taking the target lock. A separate CLI smoke persisted
 a public OSV scan and evaluation and verified exception grant and revocation.
+
+### MariaDB 11.4 LTS inventory compatibility
+
+MariaDB 11.4.14 passed the shared inventory contract with verified TLS.
+A forced database constraint failure rolled back all three inventory
+writes, a retry reproduced the exact raw SBOM, and hostname mismatch
+was rejected. Logical dump and restore matched both the source CLI
+inventory JSON and raw SBOM. See the
+[qualification procedure](mysql-inventory.md#mariadb-114-lts-qualification).
