@@ -32,9 +32,16 @@ pub struct Remediation {
     reopened_evaluation_id: Option<i64>,
 }
 
-macro_rules! remediation_insert_sql { ($head:literal) => { concat!("INSERT INTO advisory_remediations
+macro_rules! remediation_insert_sql {
+    ($head:literal) => {
+        remediation_insert_sql!($head, "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "RETURNING id")
+    };
+    (mysql) => {
+        remediation_insert_sql!("snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id", "?", "?", "?", "?", "?", "?", "?", "?", "?", "")
+    };
+    ($head:literal, $p1:literal, $p2:literal, $p3:literal, $p4:literal, $p5:literal, $p6:literal, $p7:literal, $p8:literal, $p9:literal, $returning:literal) => { concat!("INSERT INTO advisory_remediations
                 (occurrence_id, package_key, affected_evaluation_id, fixed_scan_id, advisory_modified, fixed_purls)
-             SELECT occurrence.id, $1, occurrence.last_match_evaluation_id, scan.id, $2, $3
+             SELECT occurrence.id, ", $p1, ", occurrence.last_match_evaluation_id, scan.id, ", $p2, ", ", $p3, "
              FROM advisory_occurrences AS occurrence
              JOIN inventory_heads AS head ON head.target_id = occurrence.target_id
              JOIN inventory_snapshots AS snapshot
@@ -42,10 +49,10 @@ macro_rules! remediation_insert_sql { ($head:literal) => { concat!("INSERT INTO 
              JOIN provider_scans AS scan
                ON scan.snapshot_id = snapshot.id AND scan.observation_id = head.observation_id
              JOIN inventory_observations AS observation ON observation.id = scan.observation_id
-             WHERE occurrence.target_id = $9 AND occurrence.id = $4 AND occurrence.last_match_evaluation_id = $5
+             WHERE occurrence.target_id = ", $p9, " AND occurrence.id = ", $p4, " AND occurrence.last_match_evaluation_id = ", $p5, "
                AND occurrence.state <> 'withdrawn' AND occurrence.provider = 'OSV'
-               AND scan.id = $6 AND scan.provider = 'OSV' AND observation.context = 'deployed'
-               AND observation.id > $7 AND scan.id > $8
+               AND scan.id = ", $p6, " AND scan.provider = 'OSV' AND observation.context = 'deployed'
+               AND observation.id > ", $p7, " AND scan.id > ", $p8, "
                AND NOT EXISTS (SELECT 1 FROM provider_scans AS newer
                    WHERE newer.observation_id = observation.id AND newer.provider = 'OSV' AND newer.id > scan.id)
                AND NOT EXISTS (SELECT 1 FROM advisory_remediations
@@ -55,7 +62,8 @@ macro_rules! remediation_insert_sql { ($head:literal) => { concat!("INSERT INTO 
                    JOIN advisory_evaluations AS reopened ON reopened.id = prior.reopened_evaluation_id
                    WHERE prior.occurrence_id = occurrence.id AND reopened.scan_id >= scan.id
                )
-             RETURNING id") }; }
+             ", $returning, "") };
+}
 pub(super) use remediation_insert_sql;
 
 impl Store {
@@ -200,27 +208,74 @@ impl RemediationCandidate {
     }
 }
 
-pub(super) const CANDIDATE_SQL: &str = "SELECT occurrence.id, occurrence.target_id, occurrence.purl, occurrence.advisory_id,
+macro_rules! candidate_sql {
+    ($identity:literal, $p1:literal, $p2:literal) => { concat!("SELECT occurrence.id, occurrence.target_id, ", $identity, ",
                     evaluation.id AS affected_evaluation, observation.id AS affected_observation,
                     scan.id AS affected_scan
              FROM advisory_occurrences AS occurrence
              JOIN advisory_evaluations AS evaluation ON evaluation.id = occurrence.last_match_evaluation_id
              JOIN provider_scans AS scan ON scan.id = evaluation.scan_id
              JOIN inventory_observations AS observation ON observation.id = scan.observation_id
-             WHERE occurrence.target_id = $1 AND occurrence.id = $2
+             WHERE occurrence.target_id = ", $p1, " AND occurrence.id = ", $p2, "
                AND occurrence.provider = 'OSV' AND occurrence.state <> 'withdrawn'
                AND observation.context = 'deployed'
                AND NOT EXISTS (SELECT 1 FROM advisory_remediations
-                               WHERE occurrence_id = occurrence.id AND reopened_evaluation_id IS NULL)";
-pub(super) const HISTORY_SQL: &str = "SELECT history.* FROM advisory_remediations AS history
+                               WHERE occurrence_id = occurrence.id AND reopened_evaluation_id IS NULL)") };
+}
+pub(super) const CANDIDATE_SQL: &str =
+    candidate_sql!("occurrence.purl, occurrence.advisory_id", "$1", "$2");
+pub(super) const MYSQL_CANDIDATE_SQL: &str = candidate_sql!(
+    "CONVERT(occurrence.purl USING utf8mb4) AS purl, CONVERT(occurrence.advisory_id USING utf8mb4) AS advisory_id",
+    "?",
+    "?"
+);
+
+macro_rules! history_sql {
+    ($projection:literal, $p1:literal, $p2:literal, $p3:literal) => {
+        concat!(
+            "SELECT ",
+            $projection,
+            " FROM advisory_remediations AS history
          JOIN advisory_occurrences AS occurrence ON occurrence.id = history.occurrence_id
-         WHERE occurrence.target_id = $1 AND occurrence.id = $2 AND history.id > $3
-         ORDER BY history.id LIMIT 101";
-pub(super) const ACTIVE_SQL: &str = "SELECT history.id, history.package_key, occurrence.advisory_id
+         WHERE occurrence.target_id = ",
+            $p1,
+            " AND occurrence.id = ",
+            $p2,
+            " AND history.id > ",
+            $p3,
+            "
+         ORDER BY history.id LIMIT 101"
+        )
+    };
+}
+pub(super) const HISTORY_SQL: &str = history_sql!("history.*", "$1", "$2", "$3");
+pub(super) const MYSQL_HISTORY_SQL: &str = history_sql!(
+    "history.id, history.occurrence_id, history.affected_evaluation_id, history.fixed_scan_id, history.advisory_modified, history.fixed_purls, CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
+    "?",
+    "?",
+    "?"
+);
+
+macro_rules! active_sql {
+    ($advisory:literal, $p1:literal, $p2:literal) => {
+        concat!(
+            "SELECT history.id, history.package_key, ",
+            $advisory,
+            "
          FROM advisory_occurrences AS occurrence
          JOIN advisory_remediations AS history ON history.occurrence_id = occurrence.id
-         WHERE occurrence.target_id = $1 AND occurrence.provider = 'OSV'
-           AND history.reopened_evaluation_id IS NULL AND history.fixed_scan_id < $2";
+         WHERE occurrence.target_id = ",
+            $p1,
+            " AND occurrence.provider = 'OSV'
+           AND history.reopened_evaluation_id IS NULL AND history.fixed_scan_id < ",
+            $p2,
+            ""
+        )
+    };
+}
+pub(super) const ACTIVE_SQL: &str = active_sql!("occurrence.advisory_id", "$1", "$2");
+pub(super) const MYSQL_ACTIVE_SQL: &str =
+    active_sql!("CONVERT(occurrence.advisory_id USING utf8mb4)", "?", "?");
 
 pub(super) fn can_reopen(scan: &StoredScan, matches: &[OccurrenceUpdate<'_>]) -> bool {
     !matches.is_empty() && scan.provider == "OSV" && scan.provenance.context == "deployed"
@@ -270,6 +325,7 @@ impl super::advisory::AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.remediation_candidate(target, occurrence).await,
             Self::Postgres(store) => store.remediation_candidate(target, occurrence).await,
+            Self::Mysql(store) => store.remediation_candidate(target, occurrence).await,
         }
     }
 
@@ -292,6 +348,11 @@ impl super::advisory::AdvisoryStore<'_> {
                     .record_remediation(candidate, scan, key, advisory_modified, fixed_purls)
                     .await
             }
+            Self::Mysql(store) => {
+                store
+                    .record_remediation(candidate, scan, key, advisory_modified, fixed_purls)
+                    .await
+            }
         }
     }
 
@@ -304,6 +365,143 @@ impl super::advisory::AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.remediation_history(target, occurrence, after).await,
             Self::Postgres(store) => store.remediation_history(target, occurrence, after).await,
+            Self::Mysql(store) => store.remediation_history(target, occurrence, after).await,
         }
     }
 }
+
+// Exercise the same stale-write, evidence, and routing guarantees on each
+// networked database. The bind marker is the only dialect difference.
+#[cfg(test)]
+macro_rules! exercise_remediation {
+    ($store:expr, $placeholder:literal) => {{
+        use crate::store::{
+            InventoryContext, InventoryOrigin, Snapshot, StoredScan, advisory::AdvisoryStore,
+            lifecycle::{EvaluationEvidence, OccurrenceUpdate},
+        };
+
+    async fn scan(store: AdvisoryStore<'_>, snapshot: &Snapshot) -> Result<StoredScan> {
+        let target = snapshot.target_id;
+        let previous = store.latest_osv_scan_id(snapshot.provenance.id).await?;
+        store.record_osv_scan(snapshot, previous, b"{}", None)
+            .await?;
+        store
+            .latest_scan(target, Some("OSV"))
+            .await?
+            .context("fixture scan was not saved")
+    }
+
+        let store = $store;
+        let target = store
+            .add_target("remediation", "fixture:remediation", None)
+            .await?
+            .id;
+        let advisory = AdvisoryStore::from(store);
+        let create = async |bytes: &[u8], context| {
+            store
+                .import_inventory(target, bytes, 1, InventoryOrigin::Import, context)
+                .await
+        };
+        let affected = create(b"affected", InventoryContext::Deployed).await?;
+        let observed = scan(advisory, &affected).await?;
+        let matches = [OccurrenceUpdate {
+            purl: "pkg:npm/example@1.0.0",
+            advisory_id: "FIXTURE-1",
+            withdrawn: false,
+        }];
+        let evaluate = async |report: &StoredScan| {
+            advisory
+                .record_evaluation(
+                    target,
+                    report,
+                    0,
+                    b"{}",
+                    EvaluationEvidence {
+                        matches: &matches,
+                        queried_purls: None,
+                        routing: None,
+                    },
+                    None,
+                )
+                .await
+        };
+        let initial = evaluate(&observed).await?;
+        let occurrence: i64 =
+            crate::evaluation::lifecycle(advisory, target, 0, 1, false).await?["occurrences"][0]["id"].as_i64().context("fixture occurrence was not saved")?;
+        let candidate = store.remediation_candidate(target, occurrence).await?;
+        let fixed = create(b"fixed", InventoryContext::Deployed).await?;
+        let stale = scan(advisory, &fixed).await?;
+        let current = scan(advisory, &fixed).await?;
+        let key = crate::remediation::package_key(&matches[0].purl.parse()?);
+        let proof = br#"["pkg:npm/example@1.1.0"]"#;
+        let modified = "2026-12-04T00:00:00Z";
+        assert!(
+            store
+                .record_remediation(&candidate, &stale, &key, modified, proof)
+                .await
+                .is_err()
+        );
+        let resolved = store
+            .record_remediation(&candidate, &current, &key, modified, proof)
+            .await?;
+        assert!(
+            store
+                .record_remediation(&candidate, &current, &key, modified, proof)
+                .await
+                .is_err()
+        );
+
+        sqlx::query(concat!("INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority) VALUES (", $placeholder, ", 'fixture', 1)"))
+            .bind(occurrence)
+            .execute(&store.pool)
+            .await?;
+
+        for (bytes, context, should_reopen) in [
+            (b"declared".as_slice(), InventoryContext::Declared, false),
+            (b"affected".as_slice(), InventoryContext::Deployed, true),
+        ] {
+            let snapshot = create(bytes, context).await?;
+            let report = scan(advisory, &snapshot).await?;
+            let evaluation = evaluate(&report).await?;
+            let history = store.remediation_history(target, occurrence, 0).await?;
+            let reopened = &history["remediations"][0]["reopened_evaluation_id"];
+            let watermark: i64 = sqlx::query_scalar(concat!(
+                "SELECT COUNT(*) FROM notification_watermarks WHERE occurrence_id = ", $placeholder,
+            ))
+            .bind(occurrence)
+            .fetch_one(&store.pool)
+            .await?;
+            assert_eq!(watermark, i64::from(!should_reopen));
+            let status = if should_reopen { "reopened" } else { "resolved" };
+            let view = crate::evaluation::lifecycle(advisory, target, 0, 1, false).await?;
+            assert_eq!(view["occurrences"][0]["remediation_status"], status);
+            if should_reopen {
+                assert_eq!(history["remediations"][0]["id"], resolved);
+                assert_eq!(
+                    history["remediations"][0]["reopened_evaluation_id"],
+                    evaluation
+                );
+                assert_eq!(
+                    history["remediations"][0]["affected_evaluation_id"],
+                    initial
+                );
+                assert_eq!(
+                    history["remediations"][0]["fixed_purls"],
+                    serde_json::json!(["pkg:npm/example@1.1.0"])
+                );
+            } else {
+                assert!(reopened.is_null());
+            }
+        }
+        assert!(
+            store.remediation_history(target + 1, occurrence, 0).await?["remediations"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        Ok(())
+    }};
+}
+
+#[cfg(test)]
+pub(super) use exercise_remediation;

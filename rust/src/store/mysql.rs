@@ -5,7 +5,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, ensure};
 use sha2::{Digest, Sha256};
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
-use sqlx::{FromRow, MySqlPool, Row};
+use sqlx::{FromRow, MySqlConnection, MySqlPool, Row};
+
+mod advisory;
+mod exceptions;
+mod notifications;
+mod remediation;
+mod schedule;
 
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
 
@@ -33,6 +39,9 @@ impl MysqlInventory {
             .after_connect(|connection, _| {
                 Box::pin(async move {
                     sqlx::query("SET SESSION innodb_lock_wait_timeout = 5")
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
                         .execute(connection)
                         .await?;
                     Ok(())
@@ -127,11 +136,7 @@ impl MysqlInventory {
         let component_count =
             i64::try_from(component_count).context("component count exceeds database range")?;
         let mut transaction = self.pool.begin().await?;
-        sqlx::query_scalar::<_, i64>("SELECT id FROM targets WHERE id = ? FOR UPDATE")
-            .bind(target)
-            .fetch_optional(&mut *transaction)
-            .await?
-            .with_context(|| format!("target {target} does not exist"))?;
+        lock_target(&mut transaction, target).await?;
 
         sqlx::query(
             "INSERT INTO inventory_snapshots (target_id, digest, raw, component_count)
@@ -230,4 +235,13 @@ impl MysqlInventory {
             .await?
             .with_context(|| format!("inventory snapshot {snapshot} does not exist"))
     }
+}
+
+async fn lock_target(connection: &mut MySqlConnection, target: i64) -> Result<()> {
+    sqlx::query_scalar::<_, i64>("SELECT id FROM targets WHERE id = ? FOR UPDATE")
+        .bind(target)
+        .fetch_optional(connection)
+        .await?
+        .with_context(|| format!("target {target} does not exist"))?;
+    Ok(())
 }
