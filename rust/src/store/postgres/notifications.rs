@@ -255,37 +255,28 @@ mod tests {
             advisory_id: "FIXTURE-1",
             withdrawn: false,
         };
-        let evidence = || EvaluationEvidence {
-            matches: std::slice::from_ref(&occurrence),
-            queried_purls: None,
-            routing: None,
-        };
-        let evaluation = store
-            .record_evaluation(target, &scan, 0, b"{}", evidence(), None)
-            .await?;
         let routes = toml::from_str("[team]\np1 = ['security']\np0 = ['pager']")?;
         let rank = std::collections::BTreeMap::from([("FIXTURE-1", 1)]);
+        let routing = || RoutingEvidence {
+            routes: &routes,
+            priorities: &rank,
+        };
+        let evaluation = store
+            .record_evaluation(
+                target,
+                &scan,
+                0,
+                b"{}",
+                EvaluationEvidence {
+                    matches: std::slice::from_ref(&occurrence),
+                    queried_purls: None,
+                    routing: Some(routing()),
+                },
+                None,
+            )
+            .await?;
         let mut transaction = db.pool.begin().await?;
-        route_evaluation(
-            &mut transaction,
-            target,
-            evaluation,
-            RoutingEvidence {
-                routes: &routes,
-                priorities: &rank,
-            },
-        )
-        .await?;
-        route_evaluation(
-            &mut transaction,
-            target,
-            evaluation,
-            RoutingEvidence {
-                routes: &routes,
-                priorities: &rank,
-            },
-        )
-        .await?;
+        route_evaluation(&mut transaction, target, evaluation, routing()).await?;
         transaction.commit().await?;
         let rows = store.notification_deliveries(evaluation).await?;
         assert_eq!(rows.len(), 1);

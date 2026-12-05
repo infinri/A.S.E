@@ -365,7 +365,7 @@ row-level concurrency remain database-specific SQL.
 | PostgreSQL 17.12 | Inventory, advisory evidence, scheduled evaluation, exceptions, routing and outbox, verified OSV remediation |
 | MySQL 8.4.10 | Shared MySQL-protocol inventory |
 | MariaDB 11.8.9 | Shared MySQL-protocol inventory |
-| MariaDB 11.4 LTS | Inventory qualification in progress |
+| MariaDB 11.4.14 LTS | Shared MySQL-protocol inventory, including logical restore qualification |
 
 Continue with advisory and lifecycle persistence in the shared MySQL
 adapter, then compose its scheduler, routing, and remediation transactions.

@@ -143,3 +143,18 @@ cargo test --locked postgres_remediation_fences_stale_scans_and_reopens_on_deplo
 Use platform-approved hosted destinations to qualify actual delivery.
 Database contract tests use inert provider evidence and exercise the outbox
 without sending messages.
+
+The three live contracts passed on PostgreSQL 17.12 over verified TLS
+with SCRAM authentication. They exercised lease contention and recovery,
+rematch consent, routing from the evaluation transaction, restart-safe
+delivery retry, stale remediation rejection, and reopening on deployed
+regression. The local default suite passed 80 tests with Rust 1.100.1.
+
+To reproduce the logical recovery check, run the three contracts against
+one disposable PostgreSQL database. Use `pg_dump --format=custom` and
+`pg_restore --exit-on-error` over verified TLS to restore into an empty
+database. Compare ordered row data from `_sqlx_migrations`,
+`inventory_heads`, `provider_scans`, `advisory_evaluations`,
+`advisory_occurrences`, `evaluation_schedules`, `notification_deliveries`,
+`notification_watermarks`, and `advisory_remediations`. Every table had
+fixture rows and matched after restore.

@@ -220,13 +220,11 @@ mod tests {
             .execute(&store.pool)
             .await?;
 
-        for (snapshot, should_reopen) in [
-            (
-                create(b"declared", InventoryContext::Declared).await?,
-                false,
-            ),
-            (affected, true),
+        for (bytes, context, should_reopen) in [
+            (b"declared".as_slice(), InventoryContext::Declared, false),
+            (b"affected".as_slice(), InventoryContext::Deployed, true),
         ] {
+            let snapshot = create(bytes, context).await?;
             let report = scan(&store, &snapshot).await?;
             let evaluation = evaluate(&report).await?;
             let history = store.remediation_history(target, occurrence, 0).await?;
