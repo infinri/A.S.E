@@ -152,6 +152,14 @@ separate from package-specific installation evidence.
 
 ### Optional distro provider checkpoint
 
+The discovery command uses the selected database profile for trusted local
+directory and OCI archive inventory. The shared inventory CLI contract
+checks SHA-256 pin rejection, provider provenance, content deduplication,
+and exact raw export using an inert executable fixture. See the
+[local provider guide](local-providers.md) for the operator commands.
+Registry discovery, organization registration, and scheduled source refresh
+remain open.
+
 Grype can consume the exact CycloneDX JSON from a Syft OCI or root filesystem
 snapshot. The `scan --provider grype` adapter verifies the executable, stages
 the saved SBOM, and checks effective offline and database integrity settings

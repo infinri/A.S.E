@@ -1128,10 +1128,57 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
     let raw = call(&["inventory", "--target", &id, "--raw"]);
     assert!(raw.status.success());
     assert_eq!(raw.stdout, exact);
+
+    #[cfg(unix)]
+    {
+        use sha2::{Digest, Sha256};
+
+        let source = directory.join("provider.sh");
+        let fixture = format!(
+            "#!/bin/sh\nprintf '%s' '{}'\n",
+            std::str::from_utf8(&exact).unwrap()
+        );
+        fs::write(&source, &fixture).unwrap();
+        let digest = format!("{:x}", Sha256::digest(fixture.as_bytes()));
+        let run_discovery = |kind: &str, path: &str, pin: &str| {
+            call(&[
+                "discover",
+                path,
+                "--source-kind",
+                kind,
+                "--target",
+                &id,
+                "--trusted-source",
+                "--syft",
+                source.to_str().unwrap(),
+                "--syft-sha256",
+                pin,
+            ])
+        };
+        let rejected = run_discovery("directory", ".", &"0".repeat(64));
+        assert!(!rejected.status.success());
+        assert_eq!(
+            json_output(call(&["inventory", "--target", &id]))["snapshot"],
+            two
+        );
+        let discovered = json_output(run_discovery("directory", ".", &digest));
+        assert_eq!(discovered["id"], two["id"]);
+        assert_eq!(discovered["provenance"]["origin"], "syft");
+        assert_eq!(discovered["provenance"]["context"], "unknown");
+        assert_ne!(discovered["provenance"]["id"], two["provenance"]["id"]);
+        fs::write(directory.join("fixture.tar"), b"inert fixture").unwrap();
+        assert_eq!(
+            json_output(run_discovery("oci-archive", "fixture.tar", &digest)),
+            discovered
+        );
+        let raw = call(&["inventory", "--target", &id, "--raw"]);
+        assert!(raw.status.success());
+        assert_eq!(raw.stdout, exact);
+    }
 }
 
 #[test]
-fn unsupported_postgres_operations_and_invalid_urls_fail_without_disclosing_secrets() {
+fn postgres_discovery_requires_trust_and_tls_urls_cannot_override_verification() {
     let temp = tempdir().unwrap();
     let directory = temp.path();
     fs::write(
@@ -1147,18 +1194,10 @@ url_env = "ASE_FIXTURE_PG_INVALID"
     .unwrap();
     let out = run(
         directory,
-        &[
-            "--config",
-            "ase.toml",
-            "discover",
-            ".",
-            "--target",
-            "1",
-            "--trusted-source",
-        ],
+        &["--config", "ase.toml", "discover", ".", "--target", "1"],
     );
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("requires SQLite"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--trusted-source"));
     let out = Command::new(env!("CARGO_BIN_EXE_ase"))
         .current_dir(directory)
         .args(["--config", "ase.toml", "init"])
