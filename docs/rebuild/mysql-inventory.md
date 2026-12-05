@@ -75,3 +75,28 @@ Import a valid new SBOM for that target, then verify that neither
 drop the constraint with `ALTER TABLE inventory_heads DROP CHECK
 reject_fixture_inventory_head`. On MariaDB use `DROP CONSTRAINT` in place of
 `DROP CHECK`. Retry the import, then compare the raw export to the input.
+
+## MariaDB 11.4 LTS qualification
+
+The shared inventory contract passed on MariaDB 11.4.14 alongside the
+previously tested MariaDB 11.8.9 and MySQL 8.4.10. The Linux fixture used
+the [official MariaDB 11.4.14 archive](https://archive.mariadb.org/mariadb-11.4.14/bintar-linux-systemd-x86_64/)
+over loopback TCP with a private CA, hostname verification, and an account
+requiring TLS. The SHA-256 of the Linux x86-64 systemd archive matched
+`6fa13ea11d07a53ae4795c8c3736dc5aa99c2ef22ece754cff07363dc1faba0d`
+from its published manifest.
+
+In a disposable database, a temporary check constraint on
+`inventory_heads.target_id` rejected an import after its snapshot and
+observation writes. All three writes rolled back. Removing the fixture
+constraint and retrying produced a byte-for-byte export. The adapter
+rejected the loopback IP when the fixture certificate named only
+`localhost`.
+
+To reproduce the logical recovery test, run
+`mariadb-dump --single-transaction --skip-lock-tables` against the
+disposable inventory database using verified TLS. Restore the dump into
+a separate, empty database with the MariaDB client. Configure A.S.E. to use
+the restored database and compare regular and raw inventory output for the
+same target against the source. Both comparisons matched in the 11.4.14
+fixture. This qualifies inventory backup and restore on that version.
