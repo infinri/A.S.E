@@ -1176,34 +1176,29 @@ url_env = "ASE_FIXTURE_PG_INVALID"
 }
 
 #[test]
-fn mysql_and_mariadb_profiles_reject_unsupported_commands_and_url_overrides() {
+fn mysql_and_mariadb_profiles_reject_url_overrides() {
     let temp = tempdir().unwrap();
     for driver in ["mysql", "mariadb"] {
         let directory = temp.path();
         fs::write(directory.join("ase.toml"), format!(
             "[database]\ndriver = \"{driver}\"\n[database.mysql]\nurl_env = \"ASE_FIXTURE_MYSQL_INVALID\"\n"
         )).unwrap();
-        let out = run(
-            directory,
-            &["--config", "ase.toml", "lifecycle", "--target", "1"],
-        );
-        assert!(!out.status.success());
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains(&format!("current {driver} profile"))
-        );
-        let out = Command::new(env!("CARGO_BIN_EXE_ase"))
-            .current_dir(directory)
-            .args(["--config", "ase.toml", "init"])
-            .env(
-                "ASE_FIXTURE_MYSQL_INVALID",
-                "mysql://fixture:secret-fixture-password@localhost/test?sslmode=disabled",
-            )
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(error.contains("without query or fragment"));
-        assert!(!error.contains("secret-fixture-password"));
+        for command in [&["init"][..], &["lifecycle", "--target", "1"][..]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_ase"))
+                .current_dir(directory)
+                .args(["--config", "ase.toml"])
+                .args(command)
+                .env(
+                    "ASE_FIXTURE_MYSQL_INVALID",
+                    "mysql://fixture:secret-fixture-password@localhost/test?sslmode=disabled",
+                )
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(error.contains("without query or fragment"));
+            assert!(!error.contains("secret-fixture-password"));
+        }
         assert!(!directory.join("ase.db").exists());
     }
 }

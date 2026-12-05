@@ -374,7 +374,22 @@ async fn run(cli: Cli) -> Result<()> {
         return print_json(&config.providers.execute(command).await?);
     }
     if let Some((driver, mysql)) = config.mysql() {
-        return run_mysql_inventory(command, driver, mysql).await;
+        return match command {
+            Command::Notify { .. }
+            | Command::Remediate { .. }
+            | Command::RemediationHistory { .. }
+            | Command::Schedule { .. }
+            | Command::RunDue { .. }
+            | Command::Exception { .. }
+            | Command::Findings { .. }
+            | Command::Scan { .. }
+            | Command::Evaluate { .. }
+            | Command::Lifecycle { .. } => {
+                let store = MysqlInventory::open(&mysql.url_env, mysql.tls_ca.as_deref()).await?;
+                run_advisory(command, (&store).into(), &config).await
+            }
+            _ => run_mysql_inventory(command, driver, mysql).await,
+        };
     }
     let path = cli.database.as_deref().unwrap_or(config.database_path());
     if let Some(postgres) = config.postgres() {

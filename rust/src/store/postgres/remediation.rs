@@ -131,22 +131,7 @@ async fn reopen_episode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{
-        InventoryContext, InventoryOrigin, Snapshot, advisory::AdvisoryStore,
-        lifecycle::EvaluationEvidence,
-    };
-
-    async fn scan(store: &PostgresInventory, snapshot: &Snapshot) -> Result<StoredScan> {
-        let target = snapshot.target_id;
-        let previous = store.latest_osv_scan_id(snapshot.provenance.id).await?;
-        AdvisoryStore::from(store)
-            .record_osv_scan(snapshot, previous, b"{}", None)
-            .await?;
-        store
-            .latest_scan(target, Some("OSV"))
-            .await?
-            .context("fixture scan was not saved")
-    }
+    use crate::store::remediation::exercise_remediation;
 
     #[tokio::test]
     #[ignore = "requires a dedicated TLS PostgreSQL test database with an integrated outbox"]
@@ -154,112 +139,6 @@ mod tests {
     {
         let ca = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE").map(std::path::PathBuf::from);
         let store = PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref()).await?;
-        let target = store
-            .add_target("remediation", "fixture:remediation", None)
-            .await?
-            .id;
-        let create = async |bytes: &[u8], context| {
-            store
-                .import_inventory(target, bytes, 1, InventoryOrigin::Import, context)
-                .await
-        };
-        let affected = create(b"affected", InventoryContext::Deployed).await?;
-        let observed = scan(&store, &affected).await?;
-        let matches = [OccurrenceUpdate {
-            purl: "pkg:npm/example@1.0.0",
-            advisory_id: "FIXTURE-1",
-            withdrawn: false,
-        }];
-        let evaluate = async |report: &StoredScan| {
-            AdvisoryStore::from(&store)
-                .record_evaluation(
-                    target,
-                    report,
-                    0,
-                    b"{}",
-                    EvaluationEvidence {
-                        matches: &matches,
-                        queried_purls: None,
-                        routing: None,
-                    },
-                    None,
-                )
-                .await
-        };
-        let initial = evaluate(&observed).await?;
-        let occurrence: i64 =
-            sqlx::query_scalar("SELECT id FROM advisory_occurrences WHERE target_id = $1")
-                .bind(target)
-                .fetch_one(&store.pool)
-                .await?;
-        let candidate = store.remediation_candidate(target, occurrence).await?;
-        let fixed = create(b"fixed", InventoryContext::Deployed).await?;
-        let stale = scan(&store, &fixed).await?;
-        let current = scan(&store, &fixed).await?;
-        let key = crate::remediation::package_key(&matches[0].purl.parse()?);
-        let proof = br#"["pkg:npm/example@1.1.0"]"#;
-        let modified = "2026-12-04T00:00:00Z";
-        assert!(
-            store
-                .record_remediation(&candidate, &stale, &key, modified, proof)
-                .await
-                .is_err()
-        );
-        let resolved = store
-            .record_remediation(&candidate, &current, &key, modified, proof)
-            .await?;
-        assert!(
-            store
-                .record_remediation(&candidate, &current, &key, modified, proof)
-                .await
-                .is_err()
-        );
-
-        sqlx::query("INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority) VALUES ($1, 'fixture', 1)")
-            .bind(occurrence)
-            .execute(&store.pool)
-            .await?;
-
-        for (bytes, context, should_reopen) in [
-            (b"declared".as_slice(), InventoryContext::Declared, false),
-            (b"affected".as_slice(), InventoryContext::Deployed, true),
-        ] {
-            let snapshot = create(bytes, context).await?;
-            let report = scan(&store, &snapshot).await?;
-            let evaluation = evaluate(&report).await?;
-            let history = store.remediation_history(target, occurrence, 0).await?;
-            let reopened = &history["remediations"][0]["reopened_evaluation_id"];
-            let watermark: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM notification_watermarks WHERE occurrence_id = $1)",
-            )
-            .bind(occurrence)
-            .fetch_one(&store.pool)
-            .await?;
-            assert_eq!(watermark, !should_reopen);
-            if should_reopen {
-                assert_eq!(history["remediations"][0]["id"], resolved);
-                assert_eq!(
-                    history["remediations"][0]["reopened_evaluation_id"],
-                    evaluation
-                );
-                assert_eq!(
-                    history["remediations"][0]["affected_evaluation_id"],
-                    initial
-                );
-                assert_eq!(
-                    history["remediations"][0]["fixed_purls"],
-                    serde_json::json!(["pkg:npm/example@1.1.0"])
-                );
-            } else {
-                assert!(reopened.is_null());
-            }
-        }
-        assert!(
-            store.remediation_history(target + 1, occurrence, 0).await?["remediations"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        Ok(())
+        exercise_remediation!(&store, "$1")
     }
 }

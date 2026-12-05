@@ -1,9 +1,9 @@
-# MySQL and MariaDB inventory profiles
+# MySQL and MariaDB persistence
 
-Both profiles use one SQLx MySQL-protocol adapter and InnoDB migration. The
-inventory contract is shared with SQLite and PostgreSQL. It covers target
-registration, SBOM import, provenance inspection and exact raw export.
-Use SQLite for other workflows while server persistence parity is in progress.
+Both profiles share SQLx's MySQL driver and the same InnoDB schema. They
+support inventory and provenance, OSV and Grype report storage, OSV advisory
+enrichment and lifecycle, expiring exceptions, evaluation scheduling, routed
+notification delivery, and verified OSV remediation and reopening.
 
 Create a dedicated database with a user permitted to migrate and write it.
 Use a certificate matching the server hostname. Set the connection URL in
@@ -100,3 +100,69 @@ a separate, empty database with the MariaDB client. Configure A.S.E. to use
 the restored database and compare regular and raw inventory output for the
 same target against the source. Both comparisons matched in the 11.4.14
 fixture. This qualifies inventory backup and restore on that version.
+
+
+## Advisory lifecycle and automation
+
+Use the shared [advisory](postgresql-inventory.md#advisory-evidence-and-exception-contract),
+[notification](notifications.md) and [remediation](remediation.md) commands
+with `driver = "mysql"` or `driver = "mariadb"`. Migrations 0002–0006
+preserve the original inventory schema and add advisory reports and
+evaluations, exceptions, schedule leases, delivery records and watermarks,
+and verified remediation history.
+
+The adapter uses read-committed isolation and serializes same-target changes
+with a target lock. Updates to occurrences, reopening and routing commit in
+the same evaluation transaction. Scheduling and delivery claims use
+`FOR UPDATE SKIP LOCKED`. The outbox retires expired final leases separately and claims candidates by
+primary key so competing workers can progress on different destinations.
+Lease fields fence completion by older workers.
+
+Run the application and real database contracts against a fresh disposable
+database per server version. Each filter runs four Rust tests for advisory
+persistence, scheduled rematching, routed delivery, and remediation.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+
+cargo test --locked --bin ase postgres_ -- --ignored --test-threads=1
+cargo test --locked --test cli postgres_inventory_database_contract -- --ignored --test-threads=1
+cargo test --locked --bin ase mysql_ -- --ignored --test-threads=1
+cargo test --locked --test cli mysql_inventory_database_contract -- --ignored --test-threads=1
+cargo test --locked --bin ase mariadb_ -- --ignored --test-threads=1
+cargo test --locked --test cli mariadb_inventory_database_contract -- --ignored --test-threads=1
+```
+
+Use `ASE_TEST_POSTGRES_URL` and `ASE_TEST_POSTGRES_CA_FILE` for PostgreSQL.
+Use the MySQL and MariaDB environment variables above for their respective
+fixtures. Retain the populated fixture databases for the recovery check.
+
+### Restore the populated fixture
+
+Use a private client option file containing the disposable fixture's
+credentials, TCP host, port, and CA path. Use MySQL's `--ssl-mode=VERIFY_IDENTITY`
+or MariaDB's `--ssl-verify-server-cert` with its configured CA. Create a
+separate empty restore database on the same engine and version.
+
+```sh
+# MySQL 8.4
+mysqldump --defaults-file="$MYSQL_FIXTURE_CNF" --ssl-mode=VERIFY_IDENTITY \
+    --no-tablespaces --set-gtid-purged=OFF --single-transaction --skip-lock-tables \
+    --hex-blob --order-by-primary --skip-dump-date --skip-comments ase_fixture > source.sql
+mysql --defaults-file="$MYSQL_FIXTURE_CNF" --ssl-mode=VERIFY_IDENTITY ase_restored < source.sql
+
+# MariaDB 11.4 or 11.8
+mariadb-dump --defaults-file="$MYSQL_FIXTURE_CNF" --ssl-verify-server-cert \
+    --single-transaction --skip-lock-tables --hex-blob --order-by-primary \
+    --skip-dump-date --skip-comments ase_fixture > source.sql
+mariadb --defaults-file="$MYSQL_FIXTURE_CNF" --ssl-verify-server-cert ase_restored < source.sql
+```
+
+Repeat the corresponding dump against `ase_restored` and compare with
+`cmp source.sql restored.sql`. Confirm that the fixture populated
+`_sqlx_migrations`, inventory, scan reports, evaluations, occurrences,
+exception history, schedules, delivery rows, routing watermarks, and
+remediation history. The contracts use inert provider responses and
+delivery outcomes. They require no hosted provider accounts.
