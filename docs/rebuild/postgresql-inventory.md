@@ -51,7 +51,7 @@ Load `ASE_TEST_POSTGRES_URL` and, if needed, set
 ```sh
 cargo test --locked --test cli sqlite_inventory_database_contract
 cargo test --locked --test cli postgres_inventory_database_contract -- --ignored
-cargo test --locked --test cli unsupported_postgres_operations_and_invalid_urls
+cargo test --locked --test cli postgres_discovery_requires_trust_and_tls_urls_cannot_override_verification
 ```
 
 The shared test starts concurrent initializers, races two imports that use

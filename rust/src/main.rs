@@ -243,7 +243,7 @@ enum Command {
 }
 
 async fn save_inventory(
-    store: &Store,
+    store: InventoryDatabase<'_>,
     target: i64,
     raw: &[u8],
     origin: InventoryOrigin,
@@ -370,6 +370,52 @@ async fn run(cli: Cli) -> Result<()> {
     };
 
     let config = Config::load(cli.config.as_deref())?;
+    if let Command::Discover {
+        path,
+        source_kind,
+        target,
+        syft,
+        syft_sha256,
+        ..
+    } = command
+    {
+        let sqlite;
+        let postgres;
+        let mysql;
+        let store = if let Some((_, db)) = config.mysql() {
+            mysql = MysqlInventory::open(&db.url_env, db.tls_ca.as_deref()).await?;
+            InventoryDatabase::Mysql(&mysql)
+        } else if let Some(db) = config.postgres() {
+            postgres = PostgresInventory::open(&db.url_env, db.tls_ca.as_deref()).await?;
+            InventoryDatabase::Postgres(&postgres)
+        } else {
+            let path = cli.database.as_deref().unwrap_or(config.database_path());
+            sqlite = Store::open(path).await?;
+            InventoryDatabase::Sqlite(&sqlite)
+        };
+        let (syft, syft_sha256) = config.providers.executable(
+            LocalProvider::Syft,
+            syft.as_deref(),
+            syft_sha256.as_deref(),
+        )?;
+        store.current_snapshot(target).await?;
+        let raw = match source_kind {
+            DiscoverySource::Directory => {
+                discovery::discover_directory(&path, syft, syft_sha256).await?
+            }
+            DiscoverySource::OciArchive => {
+                discovery::discover_oci_archive(&path, syft, syft_sha256).await?
+            }
+        };
+        return save_inventory(
+            store,
+            target,
+            &raw,
+            InventoryOrigin::Syft,
+            InventoryContext::Unknown,
+        )
+        .await;
+    }
     if let Command::Provider { command } = command {
         return print_json(&config.providers.execute(command).await?);
     }
@@ -402,58 +448,11 @@ async fn run(cli: Cli) -> Result<()> {
             unreachable!("handled before opening storage")
         }
         Command::Init => print_json(&serde_json::json!({ "database": path, "driver": "sqlite" })),
-        Command::Add {
-            source,
-            name,
-            owner,
-        } => {
-            let name = target_name(&source, name.as_deref(), owner.as_deref())?;
-            print_json(&store.add_target(name, &source, owner.as_deref()).await?)
-        }
-        Command::Targets => print_json(&store.list_targets().await?),
-        Command::Import {
-            file,
-            target,
-            context,
-        } => {
-            let raw = input::read_limited(&file, MAX_SBOM_BYTES)?;
-            save_inventory(&store, target, &raw, InventoryOrigin::Import, context).await
-        }
-        Command::Discover {
-            path,
-            source_kind,
-            target,
-            syft,
-            syft_sha256,
-            ..
-        } => {
-            let (syft, syft_sha256) = config.providers.executable(
-                LocalProvider::Syft,
-                syft.as_deref(),
-                syft_sha256.as_deref(),
-            )?;
-            store.current_snapshot(target).await?;
-            let raw = match source_kind {
-                DiscoverySource::Directory => {
-                    discovery::discover_directory(&path, syft, syft_sha256).await?
-                }
-                DiscoverySource::OciArchive => {
-                    discovery::discover_oci_archive(&path, syft, syft_sha256).await?
-                }
-            };
-            save_inventory(
-                &store,
-                target,
-                &raw,
-                InventoryOrigin::Syft,
-                InventoryContext::Unknown,
-            )
-            .await
-        }
-        Command::Inventory { target, raw } => {
-            let snapshot = require_snapshot(&store, target).await?;
-            let input = store.inventory_for_snapshot(snapshot.id).await?;
-            print_inventory(snapshot, &input, raw)
+        Command::Add { .. }
+        | Command::Targets
+        | Command::Import { .. }
+        | Command::Inventory { .. } => {
+            run_inventory(command, "sqlite", InventoryDatabase::Sqlite(&store)).await
         }
         command => run_advisory(command, (&store).into(), &config).await,
     }
@@ -635,7 +634,7 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
         "this command requires SQLite; PostgreSQL supports inventory, scans, advisory evidence and exceptions"
     );
     let store = PostgresInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
-    run_server_inventory(command, "postgresql", ServerInventory::Postgres(&store)).await
+    run_inventory(command, "postgresql", InventoryDatabase::Postgres(&store)).await
 }
 
 async fn run_mysql_inventory(
@@ -655,15 +654,16 @@ async fn run_mysql_inventory(
         "this command requires SQLite; the current {driver} profile supports inventory registration, import and inspection"
     );
     let store = MysqlInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
-    run_server_inventory(command, driver, ServerInventory::Mysql(&store)).await
+    run_inventory(command, driver, InventoryDatabase::Mysql(&store)).await
 }
 
-enum ServerInventory<'a> {
+enum InventoryDatabase<'a> {
+    Sqlite(&'a Store),
     Postgres(&'a PostgresInventory),
     Mysql(&'a MysqlInventory),
 }
 
-impl ServerInventory<'_> {
+impl InventoryDatabase<'_> {
     async fn add_target(
         &self,
         name: &str,
@@ -671,6 +671,7 @@ impl ServerInventory<'_> {
         owner: Option<&str>,
     ) -> Result<store::Target> {
         match self {
+            Self::Sqlite(store) => store.add_target(name, source, owner).await,
             Self::Postgres(store) => store.add_target(name, source, owner).await,
             Self::Mysql(store) => store.add_target(name, source, owner).await,
         }
@@ -678,6 +679,7 @@ impl ServerInventory<'_> {
 
     async fn list_targets(&self) -> Result<Vec<store::Target>> {
         match self {
+            Self::Sqlite(store) => store.list_targets().await,
             Self::Postgres(store) => store.list_targets().await,
             Self::Mysql(store) => store.list_targets().await,
         }
@@ -692,6 +694,11 @@ impl ServerInventory<'_> {
         context: InventoryContext,
     ) -> Result<Snapshot> {
         match self {
+            Self::Sqlite(store) => {
+                store
+                    .import_inventory(target, raw, count, origin, context)
+                    .await
+            }
             Self::Postgres(store) => {
                 store
                     .import_inventory(target, raw, count, origin, context)
@@ -707,6 +714,7 @@ impl ServerInventory<'_> {
 
     async fn current_snapshot(&self, target: i64) -> Result<Option<Snapshot>> {
         match self {
+            Self::Sqlite(store) => store.current_snapshot(target).await,
             Self::Postgres(store) => store.current_snapshot(target).await,
             Self::Mysql(store) => store.current_snapshot(target).await,
         }
@@ -714,17 +722,14 @@ impl ServerInventory<'_> {
 
     async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
         match self {
+            Self::Sqlite(store) => store.inventory_for_snapshot(snapshot).await,
             Self::Postgres(store) => store.inventory_for_snapshot(snapshot).await,
             Self::Mysql(store) => store.inventory_for_snapshot(snapshot).await,
         }
     }
 }
 
-async fn run_server_inventory(
-    command: Command,
-    driver: &str,
-    store: ServerInventory<'_>,
-) -> Result<()> {
+async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<'_>) -> Result<()> {
     match command {
         Command::Init => {
             print_json(&serde_json::json!({ "driver": driver, "profile": "inventory" }))
@@ -744,17 +749,7 @@ async fn run_server_inventory(
             context,
         } => {
             let raw = input::read_limited(&file, MAX_SBOM_BYTES)?;
-            let inventory = parse_inventory(&raw)?;
-            let snapshot = store
-                .import_inventory(
-                    target,
-                    &raw,
-                    inventory.components.len(),
-                    InventoryOrigin::Import,
-                    context,
-                )
-                .await?;
-            print_json(&snapshot)
+            save_inventory(store, target, &raw, InventoryOrigin::Import, context).await
         }
         Command::Inventory { target, raw } => {
             let snapshot = store.current_snapshot(target).await?.with_context(|| {

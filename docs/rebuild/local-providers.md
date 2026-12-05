@@ -53,6 +53,11 @@ ase --config ase.toml discover /srv/app --target 1 --trusted-source
 ase --config ase.toml scan --target 1 --provider grype --trusted-provider-data
 ```
 
+Discovery stores exact CycloneDX bytes in the selected SQLite, PostgreSQL,
+MySQL, or MariaDB profile. Use `--source-kind oci-archive` for a trusted local
+OCI archive. Discovered inventory records `syft` as its origin and
+`unknown` as its deployment context.
+
 Each invocation still requires the applicable trust flag. The providers run
 with the invoking account's OS permissions. For a one-off override, pass
 `--syft` with `--syft-sha256` or `--grype` with `--grype-sha256`. Use
