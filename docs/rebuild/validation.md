@@ -329,3 +329,21 @@ writes, a retry reproduced the exact raw SBOM, and hostname mismatch
 was rejected. Logical dump and restore matched both the source CLI
 inventory JSON and raw SBOM. See the
 [qualification procedure](mysql-inventory.md#mariadb-114-lts-qualification).
+
+### PR #19 Windows runner investigation
+
+The [first failed Windows PR job](https://github.com/infinri/A.S.E/actions/runs/47515987258/job/145661528364)
+completed formatting and strict Clippy. During compilation for
+`cargo test --locked`, Windows reported OS error 433 while multiple
+dependencies tried to write outputs under `D:\a\A.S.E\A.S.E\target`.
+The failed job never reached a test assertion or the release build step.
+The [concurrent Windows push job](https://github.com/infinri/A.S.E/actions/runs/47515967695/job/145661466259)
+passed the tests and release build for the same head
+`3257ced5359334c01bdf58d539b1492774a4133f`. Its execution was a separate
+push run rather than a retry of the failed PR job. The compiler errors identify
+a runner storage failure before test execution. This incident did not require
+changes to A.S.E. code or test tolerances.
+
+For a recurrence, retain the failed job logs. Check for compiler output
+and runner I/O errors before classifying the failure as a test flake.
+Use the commit SHA and the failing job's steps when comparing runs.
