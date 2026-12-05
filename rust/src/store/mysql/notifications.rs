@@ -78,50 +78,44 @@ impl MysqlInventory {
     ) -> Result<Option<DeliveryLease>> {
         validate_timestamp(now)?;
         let destinations = validate_destinations(destinations)?;
-        let mut transaction = self.pool.begin().await?;
-        let retired = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM notification_deliveries
-             WHERE state = 'leased' AND attempts = ? AND lease_expires_at <= ?
-             FOR UPDATE SKIP LOCKED",
-        )
-        .bind(MAX_ATTEMPTS)
-        .bind(now)
-        .fetch_all(&mut *transaction)
-        .await?;
-        for ids in retired.chunks(512) {
-            let mut update = QueryBuilder::<MySql>::new(
-                "UPDATE notification_deliveries
-                 SET state = 'failed', finished_at = lease_expires_at,
-                     lease_expires_at = NULL, last_outcome = 'lease_expired'
-                 WHERE id IN (",
-            );
-            let mut values = update.separated(", ");
-            for id in ids {
-                values.push_bind(id);
-            }
-            values.push_unseparated(")");
-            update.build().execute(&mut *transaction).await?;
+        self.retire_expired_notifications(now).await?;
+        if destinations.is_empty() {
+            return Ok(None);
         }
 
-        if destinations.is_empty() {
+        let mut transaction = self.pool.begin().await?;
+        // Select a bounded set without locking. MariaDB can lock rows visited
+        // by a filtered locking scan even when it excludes their destinations.
+        let mut candidates = QueryBuilder::<MySql>::new(
+            "SELECT id FROM notification_deliveries WHERE destination IN (",
+        );
+        let mut values = candidates.separated(", ");
+        for destination in destinations {
+            values.push_bind(destination.as_bytes());
+        }
+        values.push_unseparated(")");
+        push_due_filter(&mut candidates, now);
+        candidates.push(" ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 32");
+        let candidates = candidates
+            .build_query_scalar::<i64>()
+            .fetch_all(&mut *transaction)
+            .await?;
+        if candidates.is_empty() {
             transaction.commit().await?;
             return Ok(None);
         }
 
-        let mut select =
-            QueryBuilder::<MySql>::new("SELECT id FROM notification_deliveries WHERE attempts < ");
-        select
-            .push_bind(MAX_ATTEMPTS)
-            .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
-            .push_bind(now)
-            .push(") OR (state = 'leased' AND lease_expires_at <= ")
-            .push_bind(now)
-            .push(")) AND destination IN (");
+        // Lock by primary key and recheck eligibility after concurrent changes.
+        let mut select = QueryBuilder::<MySql>::new(
+            "SELECT id FROM notification_deliveries FORCE INDEX (PRIMARY) WHERE id IN (",
+        );
         let mut values = select.separated(", ");
-        for destination in destinations {
-            values.push_bind(destination.as_bytes());
+        for id in candidates {
+            values.push_bind(id);
         }
-        values.push_unseparated(") ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 1 FOR UPDATE SKIP LOCKED");
+        values.push_unseparated(")");
+        push_due_filter(&mut select, now);
+        select.push(" ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 1 FOR UPDATE SKIP LOCKED");
         let selected = select
             .build_query_scalar::<i64>()
             .fetch_optional(&mut *transaction)
@@ -153,6 +147,42 @@ impl MysqlInventory {
         .await?;
         transaction.commit().await?;
         Ok(Some(lease))
+    }
+
+    async fn retire_expired_notifications(&self, now: i64) -> Result<()> {
+        let retired = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM notification_deliveries
+             WHERE state = 'leased' AND attempts = ? AND lease_expires_at <= ?
+             ORDER BY lease_expires_at, id LIMIT 512",
+        )
+        .bind(MAX_ATTEMPTS)
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        if retired.is_empty() {
+            return Ok(());
+        }
+
+        // Retire in a separate commit so final-lease maintenance cannot hold
+        // locks while another worker claims a different delivery.
+        let mut update = QueryBuilder::<MySql>::new(
+            "UPDATE notification_deliveries FORCE INDEX (PRIMARY)
+             SET state = 'failed', finished_at = lease_expires_at,
+                 lease_expires_at = NULL, last_outcome = 'lease_expired'
+             WHERE id IN (",
+        );
+        let mut values = update.separated(", ");
+        for id in retired {
+            values.push_bind(id);
+        }
+        values.push_unseparated(") AND state = 'leased' AND attempts = ");
+        update
+            .push_bind(MAX_ATTEMPTS)
+            .push(" AND lease_expires_at <= ")
+            .push_bind(now)
+            .push(" ORDER BY id");
+        update.build().execute(&self.pool).await?;
+        Ok(())
     }
 
     pub async fn complete_notification(
@@ -209,6 +239,17 @@ impl MysqlInventory {
         .fetch_all(&self.pool)
         .await?)
     }
+}
+
+fn push_due_filter(query: &mut QueryBuilder<'_, MySql>, now: i64) {
+    query
+        .push(" AND attempts < ")
+        .push_bind(MAX_ATTEMPTS)
+        .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
+        .push_bind(now)
+        .push(") OR (state = 'leased' AND lease_expires_at <= ")
+        .push_bind(now)
+        .push("))");
 }
 
 /// The caller holds the target lock used by all advisory and exception writers.
@@ -451,14 +492,22 @@ mod tests {
         assert!(rows.iter().any(|row| row.destination == "security"));
 
         let manual = vec!["Manual".to_owned()];
+        let other_manual = vec!["manual".to_owned()];
         let mut lease_time = now + 123;
         for attempt in 1..=MAX_ATTEMPTS {
-            let lease = store
-                .claim_notification(lease_time, &manual)
-                .await?
-                .unwrap();
+            let (lease, other_lease) = tokio::join!(
+                store.claim_notification(lease_time, &manual),
+                store.claim_notification(lease_time, &other_manual),
+            );
+            let lease =
+                lease?.with_context(|| format!("Manual lease unavailable at attempt {attempt}"))?;
+            let other_lease = other_lease?
+                .with_context(|| format!("manual lease unavailable at attempt {attempt}"))?;
             assert_eq!(lease.attempt, attempt);
             assert_eq!(lease.id, ids[2]);
+            assert_eq!(other_lease.attempt, attempt);
+            assert_eq!(other_lease.id, ids[0]);
+            assert_eq!(other_lease.expires_at, lease.expires_at);
             lease_time = lease.expires_at;
         }
         assert!(

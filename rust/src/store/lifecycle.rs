@@ -886,6 +886,26 @@ mod tests {
                 .as_deref(),
             Some("reopened")
         );
+        let backup = directory.path().join("restored.db");
+        sqlx::query("VACUUM INTO ?")
+            .bind(backup.to_str().context("non-UTF-8 fixture path")?)
+            .execute(&store.pool)
+            .await?;
+        let restored = Store::open(&backup).await?;
+        assert_eq!(
+            restored.remediation_history(target, occurrence, 0).await?,
+            results
+        );
+        assert_eq!(
+            serde_json::to_value(restored.notification_deliveries(reopened).await?)?,
+            serde_json::to_value(store.notification_deliveries(reopened).await?)?
+        );
+        assert_eq!(
+            restored
+                .inventory_for_snapshot(regressed.snapshot_id)
+                .await?,
+            b"regressed"
+        );
         Ok(())
     }
 
