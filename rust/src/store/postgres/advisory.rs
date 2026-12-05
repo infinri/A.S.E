@@ -5,6 +5,7 @@ use super::{PostgresInventory, lock_target};
 use crate::store::{
     Snapshot, StoredScan,
     lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence},
+    schedule::EvaluationLease,
 };
 
 impl PostgresInventory {
@@ -56,9 +57,18 @@ impl PostgresInventory {
         provider: &str,
         report: &[u8],
         expected_osv: Option<Option<i64>>,
+        lease: Option<&EvaluationLease>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, snapshot.target_id).await?;
+        if let Some(lease) = lease {
+            ensure!(
+                lease.rematch_observation_id == Some(snapshot.provenance.id),
+                "OSV rematch is outside the lease's authorized inventory observation"
+            );
+            super::schedule::require_active_lease(&mut transaction, snapshot.target_id, lease)
+                .await?;
+        }
         // OSV writes compare against the current inventory selection and the
         // last report. Local provider reports can describe older snapshots.
         let id = sqlx::query_scalar(
@@ -107,6 +117,7 @@ impl PostgresInventory {
         previous: i64,
         report: &[u8],
         evidence: EvaluationEvidence<'_>,
+        lease: Option<&EvaluationLease>,
     ) -> Result<i64> {
         ensure!(
             report.len() <= 16 * 1024 * 1024,
@@ -114,6 +125,9 @@ impl PostgresInventory {
         );
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, target).await?;
+        if let Some(lease) = lease {
+            super::schedule::require_active_lease(&mut transaction, target, lease).await?;
+        }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO advisory_evaluations (scan_id, report)
              SELECT scan.id, $4 FROM provider_scans AS scan
@@ -164,6 +178,13 @@ impl PostgresInventory {
             .execute(&mut *transaction)
             .await?;
         }
+        super::remediation::reopen(&mut transaction, target, scan, id, evidence.matches).await?;
+        if let Some(routing) = evidence.routing
+            && !routing.priorities.is_empty()
+            && !routing.routes.is_empty()
+        {
+            super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
+        }
         transaction.commit().await?;
         Ok(id)
     }
@@ -204,7 +225,9 @@ impl PostgresInventory {
         ).bind(target).bind(include_report).fetch_optional(&mut *transaction).await?;
         let occurrences = sqlx::query_as(
             "SELECT occurrence.*, active.id AS active_exception_id, active.expires_at AS exception_expires_at,
-                    NULL::bigint AS latest_remediation_id, NULL::text AS remediation_status
+                    remediation.id AS latest_remediation_id,
+                    CASE WHEN remediation.reopened_evaluation_id IS NOT NULL THEN 'reopened'
+                         WHEN remediation.id IS NOT NULL THEN 'resolved' END AS remediation_status
              FROM advisory_occurrences AS occurrence
              LEFT JOIN LATERAL (
                  SELECT id, expires_at FROM advisory_exceptions
@@ -212,6 +235,10 @@ impl PostgresInventory {
                    AND expires_at > floor(extract(epoch FROM statement_timestamp()))::bigint
                  ORDER BY id DESC LIMIT 1
              ) AS active ON true
+             LEFT JOIN LATERAL (
+                 SELECT id, reopened_evaluation_id FROM advisory_remediations
+                 WHERE occurrence_id = occurrence.id ORDER BY id DESC LIMIT 1
+             ) AS remediation ON true
              WHERE occurrence.target_id = $1 AND occurrence.id > $2 ORDER BY occurrence.id LIMIT $3",
         ).bind(target).bind(after).bind(i64::from(limit) + 1).fetch_all(&mut *transaction).await?;
         transaction.commit().await?;

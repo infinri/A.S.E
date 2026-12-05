@@ -6,11 +6,11 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::lifecycle::RoutingEvidence;
 
-use super::Store;
+use super::{Store, advisory::AdvisoryStore};
 
 pub(crate) const MAX_DESTINATIONS: usize = 64;
-const MAX_ATTEMPTS: u32 = 5;
-const LEASE_SECONDS: i64 = 120;
+pub(super) const MAX_ATTEMPTS: i32 = 5;
+pub(super) const LEASE_SECONDS: i64 = 120;
 const RETRY_START_SECONDS: u32 = 30;
 const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
 
@@ -20,7 +20,7 @@ pub struct DeliveryLease {
     pub destination: String,
     pub evaluation_id: i64,
     pub target_id: i64,
-    pub attempt: u32,
+    pub attempt: i32,
     pub expires_at: i64,
     pub idempotency_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,7 +44,7 @@ pub struct DeliveryStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub urgent_priority: Option<i64>,
     pub state: String,
-    pub attempts: u32,
+    pub attempts: i32,
     pub queued_at: i64,
     pub next_attempt_at: Option<i64>,
     pub lease_expires_at: Option<i64>,
@@ -178,20 +178,8 @@ impl Store {
         outcome: DeliveryOutcome,
     ) -> Result<bool> {
         validate_timestamp(now)?;
-        let (state, next_attempt_at, last_outcome) = match outcome {
-            DeliveryOutcome::Delivered => ("delivered", None, "delivered"),
-            DeliveryOutcome::PermanentFailure => ("failed", None, "permanent_failure"),
-            DeliveryOutcome::Retry { retry_after } if lease.attempt < MAX_ATTEMPTS => {
-                let backoff = RETRY_START_SECONDS << lease.attempt.saturating_sub(1);
-                let delay = backoff.max(retry_after.unwrap_or(0).min(MAX_RETRY_AFTER_SECONDS));
-                (
-                    "retry_wait",
-                    Some(now + i64::from(delay)),
-                    "retry_requested",
-                )
-            }
-            DeliveryOutcome::Retry { .. } => ("failed", None, "attempts_exhausted"),
-        };
+        let (state, next_attempt_at, last_outcome) =
+            delivery_transition(lease.attempt, now, outcome);
         let changed = sqlx::query(
             "UPDATE notification_deliveries
              SET state = ?, next_attempt_at = ?, last_outcome = ?, finished_at = ?, lease_expires_at = NULL
@@ -232,6 +220,79 @@ impl Store {
         .await?;
         transaction.commit().await?;
         Ok(rows)
+    }
+}
+
+pub(super) fn delivery_transition(
+    attempt: i32,
+    now: i64,
+    outcome: DeliveryOutcome,
+) -> (&'static str, Option<i64>, &'static str) {
+    match outcome {
+        DeliveryOutcome::Delivered => ("delivered", None, "delivered"),
+        DeliveryOutcome::PermanentFailure => ("failed", None, "permanent_failure"),
+        DeliveryOutcome::Retry { retry_after } if attempt < MAX_ATTEMPTS => {
+            let backoff = RETRY_START_SECONDS << attempt.saturating_sub(1).max(0);
+            let delay = backoff.max(retry_after.unwrap_or(0).min(MAX_RETRY_AFTER_SECONDS));
+            (
+                "retry_wait",
+                Some(now + i64::from(delay)),
+                "retry_requested",
+            )
+        }
+        DeliveryOutcome::Retry { .. } => ("failed", None, "attempts_exhausted"),
+    }
+}
+
+impl AdvisoryStore<'_> {
+    pub async fn enqueue_notification(
+        self,
+        evaluation: i64,
+        destinations: &[String],
+        now: i64,
+    ) -> Result<Vec<i64>> {
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .enqueue_notification(evaluation, destinations, now)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .enqueue_notification(evaluation, destinations, now)
+                    .await
+            }
+        }
+    }
+
+    pub async fn claim_notification(
+        self,
+        now: i64,
+        destinations: &[String],
+    ) -> Result<Option<DeliveryLease>> {
+        match self {
+            Self::Sqlite(store) => store.claim_notification(now, destinations).await,
+            Self::Postgres(store) => store.claim_notification(now, destinations).await,
+        }
+    }
+
+    pub async fn complete_notification(
+        self,
+        lease: &DeliveryLease,
+        now: i64,
+        outcome: DeliveryOutcome,
+    ) -> Result<bool> {
+        match self {
+            Self::Sqlite(store) => store.complete_notification(lease, now, outcome).await,
+            Self::Postgres(store) => store.complete_notification(lease, now, outcome).await,
+        }
+    }
+
+    pub async fn notification_deliveries(self, evaluation: i64) -> Result<Vec<DeliveryStatus>> {
+        match self {
+            Self::Sqlite(store) => store.notification_deliveries(evaluation).await,
+            Self::Postgres(store) => store.notification_deliveries(evaluation).await,
+        }
     }
 }
 
@@ -300,7 +361,7 @@ pub(crate) fn is_destination_name(destination: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn validate_destinations(destinations: &[String]) -> Result<Vec<&str>> {
+pub(super) fn validate_destinations(destinations: &[String]) -> Result<Vec<&str>> {
     ensure!(
         destinations.len() <= MAX_DESTINATIONS,
         "notification destination list exceeds {MAX_DESTINATIONS} entries"
@@ -320,7 +381,7 @@ fn validate_destinations(destinations: &[String]) -> Result<Vec<&str>> {
     Ok(unique)
 }
 
-fn validate_timestamp(now: i64) -> Result<()> {
+pub(super) fn validate_timestamp(now: i64) -> Result<()> {
     ensure!(
         (0..=i64::MAX - i64::from(MAX_RETRY_AFTER_SECONDS)).contains(&now),
         "notification delivery time is outside the supported Unix timestamp range"

@@ -379,7 +379,12 @@ async fn run(cli: Cli) -> Result<()> {
     let path = cli.database.as_deref().unwrap_or(config.database_path());
     if let Some(postgres) = config.postgres() {
         return match command {
-            Command::Exception { .. }
+            Command::Notify { .. }
+            | Command::Remediate { .. }
+            | Command::RemediationHistory { .. }
+            | Command::Schedule { .. }
+            | Command::RunDue { .. }
+            | Command::Exception { .. }
             | Command::Findings { .. }
             | Command::Scan { .. }
             | Command::Evaluate { .. }
@@ -396,31 +401,6 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Prioritize { .. } | Command::Provider { .. } => {
             unreachable!("handled before opening storage")
         }
-        Command::Notify { command } => match command {
-            notify::NotifyCommand::Enqueue {
-                evaluation,
-                destination,
-            } => print_json(
-                &notify::enqueue(&store, &config.notifications, evaluation, destination).await?,
-            ),
-            notify::NotifyCommand::Status { evaluation } => {
-                print_json(&store.notification_deliveries(evaluation).await?)
-            }
-            notify::NotifyCommand::Deliver {
-                destination,
-                max_jobs,
-                ..
-            } => {
-                let result =
-                    notify::deliver(&store, &config.notifications, destination, max_jobs).await?;
-                print_json(&result)?;
-                ensure!(
-                    result.clean(),
-                    "one or more notification destinations did not complete"
-                );
-                Ok(())
-            }
-        },
         Command::Init => print_json(&serde_json::json!({ "database": path, "driver": "sqlite" })),
         Command::Add {
             source,
@@ -475,14 +455,53 @@ async fn run(cli: Cli) -> Result<()> {
             let input = store.inventory_for_snapshot(snapshot.id).await?;
             print_inventory(snapshot, &input, raw)
         }
-        Command::Schedule { command } => print_json(&schedule::configure(&store, command).await?),
+        command => run_advisory(command, (&store).into(), &config).await,
+    }
+}
+
+async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Config) -> Result<()> {
+    match command {
+        Command::Notify { command } => match command {
+            notify::NotifyCommand::Enqueue {
+                evaluation,
+                destination,
+            } => print_json(
+                &notify::enqueue(store, &config.notifications, evaluation, destination).await?,
+            ),
+            notify::NotifyCommand::Status { evaluation } => {
+                print_json(&store.notification_deliveries(evaluation).await?)
+            }
+            notify::NotifyCommand::Deliver {
+                destination,
+                max_jobs,
+                ..
+            } => {
+                let result =
+                    notify::deliver(store, &config.notifications, destination, max_jobs).await?;
+                print_json(&result)?;
+                ensure!(
+                    result.clean(),
+                    "one or more notification destinations did not complete"
+                );
+                Ok(())
+            }
+        },
+        Command::Remediate {
+            target, occurrence, ..
+        } => print_json(&remediation::verify(store, target, occurrence).await?),
+        Command::RemediationHistory {
+            target,
+            occurrence,
+            after,
+        } => print_json(&store.remediation_history(target, occurrence, after).await?),
+        Command::Schedule { command } => print_json(&schedule::configure(store, command).await?),
         Command::RunDue {
             max_jobs,
             allow_provider_upload,
             ..
         } => {
             let result = schedule::run_due(
-                &store,
+                store,
                 max_jobs,
                 allow_provider_upload,
                 &Osv,
@@ -496,20 +515,6 @@ async fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Command::Remediate {
-            target, occurrence, ..
-        } => print_json(&remediation::verify(&store, target, occurrence).await?),
-        Command::RemediationHistory {
-            target,
-            occurrence,
-            after,
-        } => print_json(&store.remediation_history(target, occurrence, after).await?),
-        command => run_advisory(command, (&store).into(), &config).await,
-    }
-}
-
-async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Config) -> Result<()> {
-    match command {
         Command::Exception { command } => {
             print_json(&store::exceptions::execute(store, command).await?)
         }

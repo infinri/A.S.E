@@ -1,9 +1,9 @@
-# PostgreSQL inventory and advisory evidence
+# PostgreSQL inventory and advisory operations
 
 A.S.E. can register targets and import, inspect and export SBOMs in a dedicated
 PostgreSQL database. It also stores OSV and Grype scan reports, manual
-OSV evaluations, occurrence history, and time-limited exceptions. Use SQLite
-for scheduled evaluation, notifications and verified remediation.
+OSV evaluations, occurrence history, and time-limited exceptions. PostgreSQL also supports scheduled evaluations, notification routing and
+delivery state, and verified OSV remediation.
 
 Create a dedicated database and own it with the A.S.E. account. Give that
 account access to create and migrate objects in the dedicated public schema.
@@ -119,3 +119,42 @@ an evaluation superseded by a new scan, checks exact-selector absence,
 and tests concurrent exception grants and scoped revocation. Hosted
 notification delivery and scheduled PostgreSQL evaluation need their
 remaining persistence and parity work.
+
+## Scheduling, outbox and verified remediation
+
+Migrations 0004–0006 add scheduled evaluations, notification persistence,
+and verified OSV remediation. PostgreSQL workers use row locks to claim
+due work and check lease generations before publishing. The evaluation
+transaction applies occurrence updates, reopening and notification routing
+together. Notification priorities, exception suppression, retry decisions,
+and OSV remediation proof reuse the application rules used on SQLite.
+
+Use the shared commands in [notifications.md](notifications.md) and
+[remediation.md](remediation.md) with the configured PostgreSQL database.
+Run each opt-in contract against a fresh disposable PostgreSQL database
+using the TLS environment described above.
+
+```sh
+cargo test --locked postgres_scheduled_rematch_contract -- --ignored
+cargo test --locked postgres_outbox_routing_and_retry_contract -- --ignored
+cargo test --locked postgres_remediation_fences_stale_scans_and_reopens_on_deployed_matches -- --ignored
+```
+
+Use platform-approved hosted destinations to qualify actual delivery.
+Database contract tests use inert provider evidence and exercise the outbox
+without sending messages.
+
+The three live contracts passed on PostgreSQL 17.12 over verified TLS
+with SCRAM authentication. They exercised lease contention and recovery,
+rematch consent, routing from the evaluation transaction, restart-safe
+delivery retry, stale remediation rejection, and reopening on deployed
+regression. The local default suite passed 80 tests with Rust 1.100.1.
+
+To reproduce the logical recovery check, run the three contracts against
+one disposable PostgreSQL database. Use `pg_dump --format=custom` and
+`pg_restore --exit-on-error` over verified TLS to restore into an empty
+database. Compare ordered row data from `_sqlx_migrations`,
+`inventory_heads`, `provider_scans`, `advisory_evaluations`,
+`advisory_occurrences`, `evaluation_schedules`, `notification_deliveries`,
+`notification_watermarks`, and `advisory_remediations`. Every table had
+fixture rows and matched after restore.

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::osv::{self, FixedAdvisory};
 use crate::providers::Finding;
-use crate::store::{Store, remediation::RemediationCandidate};
+use crate::store::{advisory::AdvisoryStore, remediation::RemediationCandidate};
 
 #[derive(Deserialize)]
 struct ScanEvidence {
@@ -32,7 +32,12 @@ pub fn package_key(purl: &PackageUrl<'_>) -> String {
     )
 }
 
-pub async fn verify(store: &Store, target: i64, occurrence: i64) -> Result<Value> {
+pub async fn verify<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
+    target: i64,
+    occurrence: i64,
+) -> Result<Value> {
+    let store = store.into();
     let candidate = store.remediation_candidate(target, occurrence).await?;
     let scan = store
         .latest_scan(target, Some("OSV"))

@@ -8,6 +8,9 @@ use sqlx::{FromRow, PgConnection, PgPool, Row};
 
 mod advisory;
 mod exceptions;
+mod notifications;
+pub(super) mod remediation;
+mod schedule;
 
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
 
