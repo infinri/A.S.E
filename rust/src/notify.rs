@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::store::{
-    Store,
+    advisory::AdvisoryStore,
     notifications::{DeliveryLease, DeliveryOutcome, is_destination_name},
 };
 
@@ -201,8 +201,8 @@ pub enum NotifyCommand {
     },
 }
 
-pub async fn enqueue(
-    store: &Store,
+pub async fn enqueue<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
     configured: &BTreeMap<String, Destination>,
     evaluation: i64,
     names: Vec<String>,
@@ -214,6 +214,7 @@ pub async fn enqueue(
         );
     }
     let ids = store
+        .into()
         .enqueue_notification(evaluation, &names, now()?)
         .await?;
     Ok(json!({ "evaluation_id": evaluation, "delivery_ids": ids }))
@@ -242,8 +243,8 @@ struct DeliveryAttempt {
     status: &'static str,
 }
 
-pub async fn deliver(
-    store: &Store,
+pub async fn deliver<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
     configured: &BTreeMap<String, Destination>,
     names: Vec<String>,
     limit: u8,
@@ -270,6 +271,7 @@ pub async fn deliver(
     }
 
     let allowed = endpoints.keys().cloned().collect::<Vec<_>>();
+    let store = store.into();
     let mut attempts = Vec::new();
     for _ in 0..limit {
         let Some(lease) = store.claim_notification(now()?, &allowed).await? else {

@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 
 use super::{
     Snapshot, Store, StoredScan,
@@ -68,7 +68,7 @@ impl AdvisoryStore<'_> {
             Self::Sqlite(store) => store.record_scan(snapshot, provider, report).await,
             Self::Postgres(store) => {
                 store
-                    .record_provider_scan(snapshot, provider, report, None)
+                    .record_provider_scan(snapshot, provider, report, None, None)
                     .await
             }
         }
@@ -88,12 +88,8 @@ impl AdvisoryStore<'_> {
                     .await
             }
             Self::Postgres(store) => {
-                ensure!(
-                    lease.is_none(),
-                    "PostgreSQL scheduled scans are unavailable"
-                );
                 store
-                    .record_provider_scan(snapshot, "OSV", report, Some(previous))
+                    .record_provider_scan(snapshot, "OSV", report, Some(previous), lease)
                     .await
             }
         }
@@ -122,12 +118,8 @@ impl AdvisoryStore<'_> {
                     .await
             }
             Self::Postgres(store) => {
-                ensure!(
-                    lease.is_none() && evidence.routing.is_none(),
-                    "PostgreSQL scheduled evaluations are unavailable"
-                );
                 store
-                    .record_evaluation(target, scan, previous, report, evidence)
+                    .record_evaluation(target, scan, previous, report, evidence, lease)
                     .await
             }
         }

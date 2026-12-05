@@ -346,3 +346,31 @@ Then port the outbox, per-destination lease recovery and verified
 remediation transitions. Run the shared contracts on each adopted backend
 before claiming four-database parity. Remaining discovery, provider
 installation, guided setup, API/dashboard and V2 qualification remain open.
+
+### PostgreSQL operations checkpoint
+
+The merged master at `d427624` includes PRs #17 and #18. Its [Rust
+matrix](https://github.com/infinri/A.S.E/actions/runs/47441994803) passed
+on Ubuntu 24.04, macOS and Windows.
+
+The PostgreSQL operations checkpoint adds scheduler leasing, routed
+outbox persistence, and verified OSV remediation. The scheduler and CLI,
+delivery decision rules, and remediation evidence comparison share the
+SQLite application logic. Lease acquisition, stale-write fences and
+row-level concurrency remain database-specific SQL.
+
+| Engine | Persistence scope in this checkpoint |
+| --- | --- |
+| SQLite | Inventory, advisory evidence, scheduled evaluation, exceptions, routing and outbox, verified OSV remediation |
+| PostgreSQL 17.12 | Inventory, advisory evidence, scheduled evaluation, exceptions, routing and outbox, verified OSV remediation |
+| MySQL 8.4.10 | Shared MySQL-protocol inventory |
+| MariaDB 11.8.9 | Shared MySQL-protocol inventory |
+| MariaDB 11.4 LTS | Inventory qualification in progress |
+
+Continue with advisory and lifecycle persistence in the shared MySQL
+adapter, then compose its scheduler, routing, and remediation transactions.
+Reuse the contracts in [PostgreSQL operations](postgresql-inventory.md),
+extending them for restart, backup and restore. Preserve safe proof for
+OSV and qualify Grype and cross-provider resolution independently. The
+remaining discovery, provider installation, guided setup, API/dashboard
+and V2 acceptance gates remain open.

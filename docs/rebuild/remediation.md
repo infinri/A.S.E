@@ -40,3 +40,19 @@ Use the same deployment scope in the affected and updated captures.
 cargo test --locked remediation
 cargo test --locked --test cli live_osv_verifies_deployed_fix_and_reopens_after_rollback -- --ignored --test-threads=1
 ```
+
+## PostgreSQL evidence
+
+PostgreSQL migration 0006 persists the same verified OSV evidence. The
+resolution write takes the target lock before verifying that the selected
+scan and affected evaluation are still current. Reopening is part of
+the evaluation transaction and clears the notification watermark for
+the regressed occurrence while preserving previous deliveries.
+
+Run the opt-in contract against a dedicated verified-TLS PostgreSQL fixture
+with `ASE_TEST_POSTGRES_URL` and `ASE_TEST_POSTGRES_CA_FILE` as documented
+in [the PostgreSQL setup](postgresql-inventory.md).
+
+```sh
+cargo test --locked postgres_remediation_fences_stale_scans_and_reopens_on_deployed_matches -- --ignored
+```

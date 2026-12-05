@@ -8,7 +8,7 @@ use crate::config::NotificationRoutes;
 use crate::evaluation;
 use crate::providers::AdvisoryProvider;
 use crate::scan;
-use crate::store::Store;
+use crate::store::advisory::AdvisoryStore;
 
 #[derive(Subcommand)]
 pub enum ScheduleCommand {
@@ -40,7 +40,11 @@ pub enum ScheduleCommand {
     },
 }
 
-pub async fn configure(store: &Store, command: ScheduleCommand) -> Result<serde_json::Value> {
+pub async fn configure<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
+    command: ScheduleCommand,
+) -> Result<serde_json::Value> {
+    let store = store.into();
     match command {
         ScheduleCommand::Set {
             target,
@@ -76,7 +80,7 @@ pub async fn configure(store: &Store, command: ScheduleCommand) -> Result<serde_
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct RunSummary {
     pub attempts: Vec<Attempt>,
     rematch_upload_enabled: bool,
@@ -90,7 +94,7 @@ impl RunSummary {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Attempt {
     target: i64,
     status: &'static str,
@@ -99,13 +103,14 @@ pub struct Attempt {
     error: Option<String>,
 }
 
-pub async fn run_due(
-    store: &Store,
+pub async fn run_due<'a>(
+    store: impl Into<AdvisoryStore<'a>>,
     limit: u8,
     allow_rematch: bool,
     provider: &impl AdvisoryProvider,
     routes: &NotificationRoutes,
 ) -> Result<RunSummary> {
+    let store = store.into();
     let mut attempts = Vec::new();
     for _ in 0..limit {
         let Some(lease) = store.claim_due_evaluation(now()?, allow_rematch).await? else {
@@ -168,7 +173,9 @@ mod tests {
 
     use super::*;
     use crate::providers::{Advisory, Finding, ScanReport};
-    use crate::store::{InventoryContext, InventoryOrigin};
+    use crate::store::{
+        InventoryContext, InventoryOrigin, Snapshot, Store, postgres::PostgresInventory,
+    };
 
     struct ScriptedMatcher(Cell<u8>);
 
@@ -214,21 +221,74 @@ mod tests {
         }
     }
 
+    const INVENTORY: &[u8] = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"type":"library","name":"demo","version":"1.0.0","purl":"pkg:npm/demo@1.0.0"}]}"#;
     #[tokio::test]
     async fn rematching_discovers_new_advisories_and_fences_unapproved_context() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(&directory.path().join("ase.db")).await?;
         let target = store.add_target("example", "demo", None).await?.id;
-        let inventory = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"type":"library","name":"demo","version":"1.0.0","purl":"pkg:npm/demo@1.0.0"}]}"#;
         let snapshot = store
             .import_inventory(
                 target,
-                inventory,
+                INVENTORY,
                 1,
                 InventoryOrigin::Import,
                 InventoryContext::Declared,
             )
             .await?;
+        exercise_rematch((&store).into(), snapshot).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS PostgreSQL test database"]
+    async fn postgres_scheduled_rematch_contract() -> Result<()> {
+        let ca = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE").map(std::path::PathBuf::from);
+        let store = PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref()).await?;
+        let target = store.add_target("example", "demo", None).await?.id;
+        let snapshot = store
+            .import_inventory(
+                target,
+                INVENTORY,
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        exercise_rematch((&store).into(), snapshot).await
+    }
+
+    async fn exercise_rematch(store: AdvisoryStore<'_>, snapshot: Snapshot) -> Result<()> {
+        let target = snapshot.target_id;
+        let start = now()?;
+        store
+            .schedule_evaluation(target, 300, start, Some(snapshot.provenance.id))
+            .await?;
+        let (a, b) = tokio::join!(
+            store.claim_due_evaluation(start, true),
+            store.claim_due_evaluation(start, true),
+        );
+        let lease = match (a?, b?) {
+            (Some(lease), None) | (None, Some(lease)) => lease,
+            actual => anyhow::bail!("expected one schedule lease, got {actual:?}"),
+        };
+        assert_eq!(lease.target_id, target);
+        let reclaimed = store
+            .claim_due_evaluation(lease.expires_at, true)
+            .await?
+            .unwrap();
+        assert_ne!(lease.generation, reclaimed.generation);
+        assert!(
+            !store
+                .finish_evaluation(&lease, lease.expires_at, true)
+                .await?
+        );
+        assert!(store.pause_evaluation_schedule(target).await?);
+        assert!(
+            store
+                .record_osv_scan(&snapshot, None, b"{}", Some(&reclaimed))
+                .await
+                .is_err()
+        );
         let authorize = || async {
             store
                 .schedule_evaluation(target, 300, now()?, Some(snapshot.provenance.id))
@@ -239,42 +299,66 @@ mod tests {
         let routes = NotificationRoutes::new();
 
         assert!(
-            run_due(&store, 1, false, &provider, &routes)
+            run_due(store, 1, false, &provider, &routes)
                 .await?
                 .attempts
                 .is_empty()
         );
         assert_eq!(provider.0.get(), 0);
-        let first = run_due(&store, 1, true, &provider, &routes).await?;
-        assert!(first.clean());
+        let first = run_due(store, 1, true, &provider, &routes).await?;
+        assert!(first.clean(), "{first:?}");
         let first = first.attempts[0].scan_id.unwrap();
-        let before = evaluation::lifecycle(&store, target, 0, 10, true).await?;
+        let before = evaluation::lifecycle(store, target, 0, 10, true).await?;
         assert_eq!(before["occurrences"], serde_json::json!([]));
 
         authorize().await?;
-        let updated = run_due(&store, 1, true, &provider, &routes).await?;
-        assert!(updated.clean());
+        let updated = run_due(store, 1, true, &provider, &routes).await?;
+        assert!(updated.clean(), "{updated:?}");
         let next = updated.attempts[0].scan_id.unwrap();
         assert!(next > first);
-        let after = evaluation::lifecycle(&store, target, 0, 10, true).await?;
+        let after = evaluation::lifecycle(store, target, 0, 10, true).await?;
         assert_eq!(after["evaluation"]["scan_id"], next);
         assert_eq!(after["occurrences"][0]["advisory_id"], "TEST-NEW");
         assert_eq!(after["occurrences"][0]["state"], "observed");
 
         authorize().await?;
-        store
-            .import_inventory(
-                target,
-                inventory,
-                1,
-                InventoryOrigin::Import,
-                InventoryContext::Deployed,
-            )
-            .await?;
-        let blocked = run_due(&store, 1, true, &provider, &routes).await?;
+        match store {
+            AdvisoryStore::Sqlite(database) => {
+                database
+                    .import_inventory(
+                        target,
+                        INVENTORY,
+                        1,
+                        InventoryOrigin::Import,
+                        InventoryContext::Deployed,
+                    )
+                    .await?
+            }
+            AdvisoryStore::Postgres(database) => {
+                database
+                    .import_inventory(
+                        target,
+                        INVENTORY,
+                        1,
+                        InventoryOrigin::Import,
+                        InventoryContext::Deployed,
+                    )
+                    .await?
+            }
+        };
+        let blocked = run_due(store, 1, true, &provider, &routes).await?;
         assert_eq!(blocked.attempts[0].status, "retry_scheduled");
         assert_eq!(provider.0.get(), 2);
         assert!(blocked.attempts[0].scan_id.is_none());
+        assert_eq!(
+            store
+                .evaluation_schedule(target)
+                .await?
+                .unwrap()
+                .consecutive_failures,
+            1
+        );
+        assert!(store.pause_evaluation_schedule(target).await?);
         Ok(())
     }
 }

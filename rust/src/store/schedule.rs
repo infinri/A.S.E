@@ -5,13 +5,13 @@ use super::{Snapshot, Store};
 
 const MIN_INTERVAL_SECONDS: u32 = 300;
 const MAX_INTERVAL_SECONDS: u32 = 604_800;
-const LEASE_SECONDS: i64 = 300;
-const REMATCH_LEASE_SECONDS: i64 = 600;
+pub(super) const LEASE_SECONDS: i64 = 300;
+pub(super) const REMATCH_LEASE_SECONDS: i64 = 600;
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct EvaluationSchedule {
     pub target_id: i64,
-    pub interval_seconds: u32,
+    pub interval_seconds: i64,
     pub enabled: bool,
     pub next_due_at: i64,
     pub lease_expires_at: Option<i64>,
@@ -40,11 +40,7 @@ impl Store {
         now: i64,
         rematch_observation_id: Option<i64>,
     ) -> Result<EvaluationSchedule> {
-        validate_timestamp(now)?;
-        ensure!(
-            (MIN_INTERVAL_SECONDS..=MAX_INTERVAL_SECONDS).contains(&interval_seconds),
-            "evaluation interval must be between {MIN_INTERVAL_SECONDS} and {MAX_INTERVAL_SECONDS} seconds"
-        );
+        validate_schedule(now, interval_seconds)?;
         sqlx::query_as::<_, EvaluationSchedule>(
             "INSERT INTO evaluation_schedules
                 (target_id, interval_seconds, next_due_at, rematch_observation_id)
@@ -222,12 +218,81 @@ impl Store {
     }
 }
 
-fn validate_timestamp(now: i64) -> Result<()> {
+pub(super) fn validate_schedule(now: i64, interval_seconds: u32) -> Result<()> {
+    validate_timestamp(now)?;
+    ensure!(
+        (MIN_INTERVAL_SECONDS..=MAX_INTERVAL_SECONDS).contains(&interval_seconds),
+        "evaluation interval must be between {MIN_INTERVAL_SECONDS} and {MAX_INTERVAL_SECONDS} seconds"
+    );
+    Ok(())
+}
+
+pub(super) fn validate_timestamp(now: i64) -> Result<()> {
     ensure!(
         (0..=i64::MAX - i64::from(MAX_INTERVAL_SECONDS)).contains(&now),
         "evaluation schedule time is outside the supported Unix timestamp range"
     );
     Ok(())
+}
+
+impl super::advisory::AdvisoryStore<'_> {
+    pub async fn schedule_evaluation(
+        self,
+        target: i64,
+        interval: u32,
+        now: i64,
+        rematch: Option<i64>,
+    ) -> Result<EvaluationSchedule> {
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .schedule_evaluation(target, interval, now, rematch)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .schedule_evaluation(target, interval, now, rematch)
+                    .await
+            }
+        }
+    }
+
+    pub async fn pause_evaluation_schedule(self, target: i64) -> Result<bool> {
+        match self {
+            Self::Sqlite(store) => store.pause_evaluation_schedule(target).await,
+            Self::Postgres(store) => store.pause_evaluation_schedule(target).await,
+        }
+    }
+
+    pub async fn evaluation_schedule(self, target: i64) -> Result<Option<EvaluationSchedule>> {
+        match self {
+            Self::Sqlite(store) => store.evaluation_schedule(target).await,
+            Self::Postgres(store) => store.evaluation_schedule(target).await,
+        }
+    }
+
+    pub async fn claim_due_evaluation(
+        self,
+        now: i64,
+        allow_rematch: bool,
+    ) -> Result<Option<EvaluationLease>> {
+        match self {
+            Self::Sqlite(store) => store.claim_due_evaluation(now, allow_rematch).await,
+            Self::Postgres(store) => store.claim_due_evaluation(now, allow_rematch).await,
+        }
+    }
+
+    pub async fn finish_evaluation(
+        self,
+        lease: &EvaluationLease,
+        now: i64,
+        succeeded: bool,
+    ) -> Result<bool> {
+        match self {
+            Self::Sqlite(store) => store.finish_evaluation(lease, now, succeeded).await,
+            Self::Postgres(store) => store.finish_evaluation(lease, now, succeeded).await,
+        }
+    }
 }
 
 #[cfg(test)]
