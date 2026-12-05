@@ -262,6 +262,11 @@ impl AdvisoryStore<'_> {
                     .enqueue_notification(evaluation, destinations, now)
                     .await
             }
+            Self::Mysql(store) => {
+                store
+                    .enqueue_notification(evaluation, destinations, now)
+                    .await
+            }
         }
     }
 
@@ -273,6 +278,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.claim_notification(now, destinations).await,
             Self::Postgres(store) => store.claim_notification(now, destinations).await,
+            Self::Mysql(store) => store.claim_notification(now, destinations).await,
         }
     }
 
@@ -285,6 +291,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.complete_notification(lease, now, outcome).await,
             Self::Postgres(store) => store.complete_notification(lease, now, outcome).await,
+            Self::Mysql(store) => store.complete_notification(lease, now, outcome).await,
         }
     }
 
@@ -292,6 +299,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.notification_deliveries(evaluation).await,
             Self::Postgres(store) => store.notification_deliveries(evaluation).await,
+            Self::Mysql(store) => store.notification_deliveries(evaluation).await,
         }
     }
 }

@@ -3,6 +3,7 @@ use anyhow::Result;
 use super::{
     Snapshot, Store, StoredScan,
     lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence},
+    mysql::MysqlInventory,
     postgres::PostgresInventory,
     schedule::EvaluationLease,
 };
@@ -11,6 +12,7 @@ use super::{
 pub enum AdvisoryStore<'a> {
     Sqlite(&'a Store),
     Postgres(&'a PostgresInventory),
+    Mysql(&'a MysqlInventory),
 }
 
 impl<'a> From<&'a Store> for AdvisoryStore<'a> {
@@ -25,11 +27,18 @@ impl<'a> From<&'a PostgresInventory> for AdvisoryStore<'a> {
     }
 }
 
+impl<'a> From<&'a MysqlInventory> for AdvisoryStore<'a> {
+    fn from(store: &'a MysqlInventory) -> Self {
+        Self::Mysql(store)
+    }
+}
+
 impl AdvisoryStore<'_> {
     pub async fn current_snapshot(self, target: i64) -> Result<Option<Snapshot>> {
         match self {
             Self::Sqlite(store) => store.current_snapshot(target).await,
             Self::Postgres(store) => store.current_snapshot(target).await,
+            Self::Mysql(store) => store.current_snapshot(target).await,
         }
     }
 
@@ -37,6 +46,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.inventory_for_snapshot(snapshot).await,
             Self::Postgres(store) => store.inventory_for_snapshot(snapshot).await,
+            Self::Mysql(store) => store.inventory_for_snapshot(snapshot).await,
         }
     }
 
@@ -48,6 +58,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.latest_scan(target, provider).await,
             Self::Postgres(store) => store.latest_scan(target, provider).await,
+            Self::Mysql(store) => store.latest_scan(target, provider).await,
         }
     }
 
@@ -55,6 +66,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.latest_osv_scan_id(observation).await,
             Self::Postgres(store) => store.latest_osv_scan_id(observation).await,
+            Self::Mysql(store) => store.latest_osv_scan_id(observation).await,
         }
     }
 
@@ -67,6 +79,11 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.record_scan(snapshot, provider, report).await,
             Self::Postgres(store) => {
+                store
+                    .record_provider_scan(snapshot, provider, report, None, None)
+                    .await
+            }
+            Self::Mysql(store) => {
                 store
                     .record_provider_scan(snapshot, provider, report, None, None)
                     .await
@@ -92,6 +109,11 @@ impl AdvisoryStore<'_> {
                     .record_provider_scan(snapshot, "OSV", report, Some(previous), lease)
                     .await
             }
+            Self::Mysql(store) => {
+                store
+                    .record_provider_scan(snapshot, "OSV", report, Some(previous), lease)
+                    .await
+            }
         }
     }
 
@@ -99,6 +121,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.evaluation_generation(scan).await,
             Self::Postgres(store) => store.evaluation_generation(scan).await,
+            Self::Mysql(store) => store.evaluation_generation(scan).await,
         }
     }
 
@@ -122,6 +145,11 @@ impl AdvisoryStore<'_> {
                     .record_evaluation(target, scan, previous, report, evidence, lease)
                     .await
             }
+            Self::Mysql(store) => {
+                store
+                    .record_evaluation(target, scan, previous, report, evidence, lease)
+                    .await
+            }
         }
     }
 
@@ -135,6 +163,7 @@ impl AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.lifecycle(target, after, limit, include_report).await,
             Self::Postgres(store) => store.lifecycle(target, after, limit, include_report).await,
+            Self::Mysql(store) => store.lifecycle(target, after, limit, include_report).await,
         }
     }
 }
@@ -260,6 +289,33 @@ mod tests {
     async fn postgres_advisory_persistence_contract() -> Result<()> {
         let ca = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE").map(std::path::PathBuf::from);
         let database = PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref()).await?;
+        let target = database.add_target("fixture", "test", None).await?;
+        let snapshot = database
+            .import_inventory(
+                target.id,
+                b"fixture",
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        exercise((&database).into(), &snapshot).await
+    }
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS MySQL test database"]
+    async fn mysql_advisory_persistence_contract() -> Result<()> {
+        mysql_contract("ASE_TEST_MYSQL_URL", "ASE_TEST_MYSQL_CA_FILE").await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS MariaDB test database"]
+    async fn mariadb_advisory_persistence_contract() -> Result<()> {
+        mysql_contract("ASE_TEST_MARIADB_URL", "ASE_TEST_MARIADB_CA_FILE").await
+    }
+
+    async fn mysql_contract(url_env: &str, ca_env: &str) -> Result<()> {
+        let ca = std::env::var_os(ca_env).map(std::path::PathBuf::from);
+        let database = MysqlInventory::open(url_env, ca.as_deref()).await?;
         let target = database.add_target("fixture", "test", None).await?;
         let snapshot = database
             .import_inventory(

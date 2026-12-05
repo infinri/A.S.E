@@ -254,6 +254,11 @@ impl super::advisory::AdvisoryStore<'_> {
                     .schedule_evaluation(target, interval, now, rematch)
                     .await
             }
+            Self::Mysql(store) => {
+                store
+                    .schedule_evaluation(target, interval, now, rematch)
+                    .await
+            }
         }
     }
 
@@ -261,6 +266,7 @@ impl super::advisory::AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.pause_evaluation_schedule(target).await,
             Self::Postgres(store) => store.pause_evaluation_schedule(target).await,
+            Self::Mysql(store) => store.pause_evaluation_schedule(target).await,
         }
     }
 
@@ -268,6 +274,7 @@ impl super::advisory::AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.evaluation_schedule(target).await,
             Self::Postgres(store) => store.evaluation_schedule(target).await,
+            Self::Mysql(store) => store.evaluation_schedule(target).await,
         }
     }
 
@@ -279,6 +286,7 @@ impl super::advisory::AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.claim_due_evaluation(now, allow_rematch).await,
             Self::Postgres(store) => store.claim_due_evaluation(now, allow_rematch).await,
+            Self::Mysql(store) => store.claim_due_evaluation(now, allow_rematch).await,
         }
     }
 
@@ -291,6 +299,7 @@ impl super::advisory::AdvisoryStore<'_> {
         match self {
             Self::Sqlite(store) => store.finish_evaluation(lease, now, succeeded).await,
             Self::Postgres(store) => store.finish_evaluation(lease, now, succeeded).await,
+            Self::Mysql(store) => store.finish_evaluation(lease, now, succeeded).await,
         }
     }
 }

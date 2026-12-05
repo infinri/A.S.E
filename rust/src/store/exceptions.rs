@@ -242,6 +242,11 @@ impl AdvisoryStore<'_> {
                     .grant_exception(target, occurrence, duration, actor, reason)
                     .await
             }
+            Self::Mysql(store) => {
+                store
+                    .grant_exception(target, occurrence, duration, actor, reason)
+                    .await
+            }
         }
     }
 
@@ -263,6 +268,11 @@ impl AdvisoryStore<'_> {
                     .revoke_exception(target, exception, actor, reason)
                     .await
             }
+            Self::Mysql(store) => {
+                store
+                    .revoke_exception(target, exception, actor, reason)
+                    .await
+            }
         }
     }
 
@@ -280,6 +290,11 @@ impl AdvisoryStore<'_> {
                     .await
             }
             Self::Postgres(store) => {
+                store
+                    .exception_history(target, occurrence, after, limit)
+                    .await
+            }
+            Self::Mysql(store) => {
                 store
                     .exception_history(target, occurrence, after, limit)
                     .await

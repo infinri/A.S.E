@@ -174,7 +174,8 @@ mod tests {
     use super::*;
     use crate::providers::{Advisory, Finding, ScanReport};
     use crate::store::{
-        InventoryContext, InventoryOrigin, Snapshot, Store, postgres::PostgresInventory,
+        InventoryContext, InventoryOrigin, Snapshot, Store, mysql::MysqlInventory,
+        postgres::PostgresInventory,
     };
 
     struct ScriptedMatcher(Cell<u8>);
@@ -244,6 +245,34 @@ mod tests {
     async fn postgres_scheduled_rematch_contract() -> Result<()> {
         let ca = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE").map(std::path::PathBuf::from);
         let store = PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref()).await?;
+        let target = store.add_target("example", "demo", None).await?.id;
+        let snapshot = store
+            .import_inventory(
+                target,
+                INVENTORY,
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await?;
+        exercise_rematch((&store).into(), snapshot).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS MySQL test database"]
+    async fn mysql_scheduled_rematch_contract() -> Result<()> {
+        mysql_rematch("ASE_TEST_MYSQL_URL", "ASE_TEST_MYSQL_CA_FILE").await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS MariaDB test database"]
+    async fn mariadb_scheduled_rematch_contract() -> Result<()> {
+        mysql_rematch("ASE_TEST_MARIADB_URL", "ASE_TEST_MARIADB_CA_FILE").await
+    }
+
+    async fn mysql_rematch(url_env: &str, ca_env: &str) -> Result<()> {
+        let ca = std::env::var_os(ca_env).map(std::path::PathBuf::from);
+        let store = MysqlInventory::open(url_env, ca.as_deref()).await?;
         let target = store.add_target("example", "demo", None).await?.id;
         let snapshot = store
             .import_inventory(
@@ -335,6 +364,17 @@ mod tests {
                     .await?
             }
             AdvisoryStore::Postgres(database) => {
+                database
+                    .import_inventory(
+                        target,
+                        INVENTORY,
+                        1,
+                        InventoryOrigin::Import,
+                        InventoryContext::Deployed,
+                    )
+                    .await?
+            }
+            AdvisoryStore::Mysql(database) => {
                 database
                     .import_inventory(
                         target,

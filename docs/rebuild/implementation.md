@@ -374,3 +374,44 @@ extending them for restart, backup and restore. Preserve safe proof for
 OSV and qualify Grype and cross-provider resolution independently. The
 remaining discovery, provider installation, guided setup, API/dashboard
 and V2 acceptance gates remain open.
+
+
+### Shared MySQL and MariaDB lifecycle and automation
+
+The MySQL-protocol adapter now stores OSV and Grype scan reports, OSV
+evaluation and intelligence evidence, vulnerability occurrences, expiring
+exceptions, scheduled rematches and reevaluations, routed notifications with
+durable delivery attempts, and verified OSV remediation and reopening.
+Migrations 0002–0006 preserve the original inventory migration. Both engines
+share SQLx, the InnoDB schema, and transactional SQL. The command paths,
+evidence and priority rules, consent checks, and delivery transitions are
+shared with SQLite and PostgreSQL.
+
+| Database | Verified evidence for this checkpoint |
+| --- | --- |
+| SQLite | Default Rust suite including concurrent scheduling, retries, lifecycle, and a restored live backup with inventory, outbox, and remediation history |
+| PostgreSQL 17.12 | Inventory, advisory, scheduler, outbox and remediation contracts, populated logical restore |
+| MySQL 8.4.10 | Inventory, advisory, scheduler, outbox and remediation contracts, populated logical restore |
+| MariaDB 11.4.14 LTS | Inventory, advisory, scheduler, outbox and remediation contracts, populated logical restore |
+| MariaDB 11.8.9 | Inventory, advisory, scheduler, outbox and remediation contracts, populated logical restore |
+
+The server contracts used dedicated loopback databases with verified TLS.
+Concurrent distinct-destination delivery claims exposed contention on
+MariaDB 11.4. Moving terminal lease retirement into its own commit and
+locking eligible deliveries by primary key let concurrent workers advance
+both destinations through all five attempts. See the [MySQL and MariaDB
+guide](mysql-inventory.md#advisory-lifecycle-and-automation) for reproduction
+commands, and [PostgreSQL validation](postgresql-inventory.md#scheduling-outbox-and-verified-remediation)
+for PostgreSQL restore instructions.
+
+Next qualify Grype and cross-provider remediation. Start with persisted Grype
+match coordinates and distro-specific fixed-version evidence, and require
+the same deployed selector in the affected and fixed observations, complete
+scan coverage, and a current authoritative provider database. Preserve the
+existing OSV workflow and verify resolution and reopening with affected,
+fixed, and regressed inventories. Then complete repository and organization
+registration, infrastructure discovery, and scheduled inventory refresh.
+Provider installation with verified release artifacts, guided configuration,
+operational health checks, API and dashboard, hosted delivery qualification,
+and the final V2 security and performance gates remain open. V3 begins after
+the V2 acceptance gates pass.
