@@ -175,6 +175,16 @@ beyond CycloneDX JSON, additional architecture and platform provider runs,
 and cross-provider enrichment and attribution. Retain provider provenance and
 explicit coverage in any future unified lifecycle.
 
+### Stored cross-provider correlation
+
+The read-only `correlate` command compares OSV and Grype findings for the
+same current inventory observation. It groups exact versioned package URLs
+by validated CVE or GHSA evidence, using aliases from the evaluation tied
+to the selected OSV scan. Both provider findings and their coverage remain
+visible. The service uses a shared indexed query shape across all database
+adapters. The [correlation guide](correlation.md) describes the contract
+and validation commands. Correlation performs no lifecycle transitions.
+
 ### V2 local provider configuration checkpoint
 
 Syft and Grype settings support persistent local executable pins.

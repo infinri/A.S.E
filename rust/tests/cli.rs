@@ -1241,3 +1241,16 @@ fn mysql_and_mariadb_profiles_reject_url_overrides() {
         assert!(!directory.join("ase.db").exists());
     }
 }
+
+#[test]
+fn correlation_reports_when_current_scan_evidence_is_missing() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let target = json_output(run(dir, &["add", "fixture:correlation"]));
+    let id = target["id"].as_i64().unwrap().to_string();
+    let report = json_output(run(dir, &["correlate", "--target", &id]));
+    assert_eq!(report["status"], "insufficient_current_reports");
+    assert!(report["comparison"].is_null());
+    assert!(report["scans"]["osv"].is_null());
+    assert!(report["scans"]["grype"].is_null());
+}
