@@ -157,8 +157,13 @@ directory and OCI archive inventory. The shared inventory CLI contract
 checks SHA-256 pin rejection, provider provenance, content deduplication,
 and exact raw export using an inert executable fixture. See the
 [local provider guide](local-providers.md) for the operator commands.
-Registry discovery, organization registration, and scheduled source refresh
-remain open.
+Local registration classifies existing directories and explicitly tagged OCI
+archives, retaining their canonical paths for `discover --target ID`. The
+`coverage` command reports the registered source kind and selected inventory.
+It lists saved components ineligible for OSV's exact selectors.
+These commands share existing inventory storage on all database profiles.
+Organization and registry discovery, broader infrastructure identification,
+and scheduled source refresh remain open.
 
 Grype can consume the exact CycloneDX JSON from a Syft OCI or root filesystem
 snapshot. The `scan --provider grype` adapter verifies the executable, stages

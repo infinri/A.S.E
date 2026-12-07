@@ -28,6 +28,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::config::{Config, PostgresConfig, ServerDatabaseConfig};
+use crate::discovery::SourceKind;
 use crate::inventory::{Inventory, parse_inventory};
 use crate::provider_setup::LocalProvider;
 use crate::providers::{AdvisoryProvider, Osv};
@@ -55,12 +56,6 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum DiscoverySource {
-    Directory,
-    OciArchive,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -99,8 +94,11 @@ enum Command {
     Init,
     /// Register a local path, repository, artifact or declared technology.
     Add {
-        /// Source identifier recorded with this target.
+        /// Existing local directory or a source identifier.
         source: String,
+        /// Require and register this kind of local source.
+        #[arg(long, value_enum)]
+        source_kind: Option<SourceKind>,
         /// Short display name. Defaults to the source identifier.
         #[arg(long)]
         name: Option<String>,
@@ -120,9 +118,11 @@ enum Command {
     },
     /// Discover packages in a trusted local directory or OCI image archive.
     Discover {
-        path: PathBuf,
-        #[arg(long, value_enum, default_value = "directory")]
-        source_kind: DiscoverySource,
+        /// Override the target's registered local source.
+        path: Option<PathBuf>,
+        /// Kind of explicit path. Defaults to directory.
+        #[arg(long, value_enum, requires = "path")]
+        source_kind: Option<SourceKind>,
         #[arg(long)]
         target: i64,
         /// Override the configured Syft executable.
@@ -142,6 +142,11 @@ enum Command {
         /// Return the exact input instead of the normalized view.
         #[arg(long)]
         raw: bool,
+    },
+    /// Inspect local discovery availability and saved inventory eligibility for OSV.
+    Coverage {
+        #[arg(long)]
+        target: i64,
     },
     /// Show the latest stored provider report and its inventory provenance.
     Findings {
@@ -404,12 +409,16 @@ async fn run(cli: Cli) -> Result<()> {
             syft.as_deref(),
             syft_sha256.as_deref(),
         )?;
-        store.current_snapshot(target).await?;
+        let registered_source = store.target_source(target).await?;
+        let (source_kind, path) = match path {
+            Some(path) => (source_kind.unwrap_or_default(), path),
+            None => discovery::resolve_registered_source(&registered_source)?,
+        };
         let raw = match source_kind {
-            DiscoverySource::Directory => {
+            SourceKind::Directory => {
                 discovery::discover_directory(&path, syft, syft_sha256).await?
             }
-            DiscoverySource::OciArchive => {
+            SourceKind::OciArchive => {
                 discovery::discover_oci_archive(&path, syft, syft_sha256).await?
             }
         };
@@ -474,7 +483,8 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Add { .. }
         | Command::Targets
         | Command::Import { .. }
-        | Command::Inventory { .. } => {
+        | Command::Inventory { .. }
+        | Command::Coverage { .. } => {
             run_inventory(command, "sqlite", InventoryDatabase::Sqlite(&store)).await
         }
         command => run_advisory(command, (&store).into(), &config).await,
@@ -654,6 +664,7 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
                 | Command::Targets
                 | Command::Import { .. }
                 | Command::Inventory { .. }
+                | Command::Coverage { .. }
         ),
         "this command requires SQLite; PostgreSQL supports inventory, scans, advisory evidence and exceptions"
     );
@@ -674,6 +685,7 @@ async fn run_mysql_inventory(
                 | Command::Targets
                 | Command::Import { .. }
                 | Command::Inventory { .. }
+                | Command::Coverage { .. }
         ),
         "this command requires SQLite; the current {driver} profile supports inventory registration, import and inspection"
     );
@@ -706,6 +718,14 @@ impl InventoryDatabase<'_> {
             Self::Sqlite(store) => store.list_targets().await,
             Self::Postgres(store) => store.list_targets().await,
             Self::Mysql(store) => store.list_targets().await,
+        }
+    }
+
+    async fn target_source(&self, target: i64) -> Result<String> {
+        match self {
+            Self::Sqlite(store) => store.target_source(target).await,
+            Self::Postgres(store) => store.target_source(target).await,
+            Self::Mysql(store) => store.target_source(target).await,
         }
     }
 
@@ -760,11 +780,17 @@ async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<
         }
         Command::Add {
             source,
+            source_kind,
             name,
             owner,
         } => {
             let name = target_name(&source, name.as_deref(), owner.as_deref())?;
-            print_json(&store.add_target(name, &source, owner.as_deref()).await?)
+            let recorded_source = discovery::registration_source(&source, source_kind)?;
+            print_json(
+                &store
+                    .add_target(name, &recorded_source, owner.as_deref())
+                    .await?,
+            )
         }
         Command::Targets => print_json(&store.list_targets().await?),
         Command::Import {
@@ -783,6 +809,24 @@ async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<
             })?;
             let input = store.inventory_for_snapshot(snapshot.id).await?;
             print_inventory(snapshot, &input, raw)
+        }
+        Command::Coverage { target } => {
+            let source = store.target_source(target).await?;
+            let source_kind = discovery::registered_source(&source).map(|(kind, _)| kind.name());
+            let snapshot = store.current_snapshot(target).await?;
+            let osv = match &snapshot {
+                Some(snapshot) => {
+                    let raw = store.inventory_for_snapshot(snapshot.id).await?;
+                    scan::osv_eligibility(parse_inventory(&raw)?)
+                }
+                None => serde_json::json!({"status": "no_inventory"}),
+            };
+            print_json(&serde_json::json!({
+                "target": target,
+                "registered_local_source_kind": source_kind,
+                "inventory": snapshot,
+                "osv_eligibility": osv,
+            }))
         }
         _ => unreachable!("unsupported server command was rejected before opening storage"),
     }

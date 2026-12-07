@@ -109,6 +109,16 @@ fn reports_missing_coverage_and_requires_explicit_network_consent() {
     let input = sbom("generic", "example-appliance", "1.0.0");
     fs::write(dir.join("example.json"), &input).unwrap();
     json_output(run(dir, &["import", "example.json", "--target", "1"]));
+    let coverage = json_output(run(dir, &["coverage", "--target", "1"]));
+    assert!(coverage["registered_local_source_kind"].is_null());
+    assert_eq!(
+        coverage["osv_eligibility"]["status"],
+        "no_eligible_components"
+    );
+    assert_eq!(
+        coverage["osv_eligibility"]["skipped"][0]["name"],
+        "example-appliance"
+    );
     let report = json_output(run(
         dir,
         &["scan", "--target", "1", "--allow-provider-upload"],
@@ -1094,6 +1104,30 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
     );
     assert!(!call(&["inventory", "--target", &id]).status.success());
 
+    let project = directory.join("registered project");
+    fs::create_dir(&project).unwrap();
+    let registered = json_output(call(&["add", "registered project"]));
+    let registered_id = registered["id"].as_i64().unwrap().to_string();
+    assert_eq!(registered["name"], "registered project");
+    assert!(
+        registered["source"]
+            .as_str()
+            .unwrap()
+            .ends_with(project.canonicalize().unwrap().to_str().unwrap())
+    );
+    let coverage = json_output(call(&["coverage", "--target", &registered_id]));
+    assert_eq!(coverage["registered_local_source_kind"], "directory");
+    assert!(coverage["inventory"].is_null());
+    assert_eq!(coverage["osv_eligibility"]["status"], "no_inventory");
+    let consent = call(&["discover", "--target", &registered_id]);
+    assert!(!consent.status.success());
+    assert!(String::from_utf8_lossy(&consent.stderr).contains("--trusted-source"));
+    assert!(
+        !call(&["add", "missing", "--source-kind", "directory"])
+            .status
+            .success()
+    );
+
     let exact = sbom("npm", "persistence-example", "1.0.0");
     fs::write(directory.join("one.cdx.json"), &exact).unwrap();
     let unknown = ["import", "one.cdx.json", "--target", &id];
@@ -1174,6 +1208,50 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
         let raw = call(&["inventory", "--target", &id, "--raw"]);
         assert!(raw.status.success());
         assert_eq!(raw.stdout, exact);
+
+        let registered_discovery = |target: &str| {
+            call(&[
+                "discover",
+                "--target",
+                target,
+                "--trusted-source",
+                "--syft",
+                source.to_str().unwrap(),
+                "--syft-sha256",
+                &digest,
+            ])
+        };
+        let opaque = registered_discovery(&id);
+        assert!(!opaque.status.success());
+        assert!(String::from_utf8_lossy(&opaque.stderr).contains("no registered local source"));
+        let snapshot = json_output(registered_discovery(&registered_id));
+        assert_eq!(snapshot["provenance"]["origin"], "syft");
+        assert_eq!(snapshot["provenance"]["context"], "unknown");
+        let coverage = json_output(call(&["coverage", "--target", &registered_id]));
+        assert_eq!(coverage["inventory"], snapshot);
+        assert_eq!(
+            coverage["osv_eligibility"]["distinct_eligible_selectors"],
+            1
+        );
+
+        let archive = json_output(call(&[
+            "add",
+            "fixture.tar",
+            "--source-kind",
+            "oci-archive",
+        ]));
+        let archive_id = archive["id"].as_i64().unwrap().to_string();
+        let coverage = json_output(call(&["coverage", "--target", &archive_id]));
+        assert_eq!(coverage["registered_local_source_kind"], "oci-archive");
+        let snapshot = json_output(registered_discovery(&archive_id));
+        assert_eq!(snapshot["provenance"]["origin"], "syft");
+
+        let other = directory.join("other");
+        fs::rename(&project, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &project).unwrap();
+        let redirected = registered_discovery(&registered_id);
+        assert!(!redirected.status.success());
+        assert!(String::from_utf8_lossy(&redirected.stderr).contains("different path"));
     }
 }
 

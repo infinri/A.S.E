@@ -53,6 +53,22 @@ fn provider_inputs(
     (inputs, coverage)
 }
 
+pub fn osv_eligibility(inventory: Inventory) -> Value {
+    let (_, coverage) = provider_inputs(inventory, &crate::providers::Osv);
+    let eligible = coverage.package_queries;
+    json!({
+        "status": if eligible == 0 {
+            "no_eligible_components"
+        } else if coverage.skipped.is_empty() {
+            "all_recorded_selectors_eligible"
+        } else {
+            "partial"
+        },
+        "distinct_eligible_selectors": eligible,
+        "skipped": coverage.skipped,
+    })
+}
+
 pub async fn require_snapshot<'a>(
     store: impl Into<AdvisoryStore<'a>>,
     target: i64,

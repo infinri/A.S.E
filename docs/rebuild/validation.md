@@ -142,6 +142,43 @@ unshare -Urn cargo test --locked --test cli grype_matches_affected -- --ignored
 Use the fixture and Syft exports in the previous section. The preseeded
 database must still meet Grype's age check for a live replay.
 
+### Registered local sources and coverage
+
+The shared inventory CLI contract exercises path registration with spaces,
+stored-source discovery and the explicit-path workflow, local provider consent
+and SHA-256 rejection, opaque target IDs, changed symlink targets, and exact
+inventory export. An inert Syft executable fixture makes the contract
+independent of downloads. The CLI coverage regression checks that an
+unsupported package is listed as skipped and the OSV provider is never
+contacted for eligibility inspection.
+
+The contract passed on Linux with SQLite and verified TLS connections to
+PostgreSQL 17.12, MySQL 8.4.10, MariaDB 11.4.14 LTS, and MariaDB 11.8.9. Set
+the fixture URL and CA variables described in the server
+[database profiles](mysql-inventory.md) and
+[PostgreSQL profile](postgresql-inventory.md) before running opt-in tests.
+
+```sh
+cargo test --locked --test cli sqlite_inventory_database_contract
+cargo test --locked --test cli reports_missing_coverage_and_requires_explicit_network_consent
+cargo test --locked --test cli postgres_inventory_database_contract -- --ignored
+cargo test --locked --test cli mysql_inventory_database_contract -- --ignored
+cargo test --locked --test cli mariadb_inventory_database_contract -- --ignored
+```
+
+Run the MariaDB contract once per supported series. The server contracts
+qualify registration and persistence.
+
+A separate Linux amd64 CLI smoke test used the verified Syft 1.57.2 release
+and SQLite. Register both the generated Debian root filesystem and its OCI
+archive using the commands under [containers and root filesystems](quick-start.md#containers-and-root-filesystems).
+Run `discover --target ID --trusted-source` with no explicit path and inspect
+the saved inventory and `coverage` for each target. Both discovered
+`pkg:deb/debian/ca-certificates@20230311?arch=all&distro=debian-12` with Syft
+provenance and unknown deployment context. The coverage output listed Debian
+packages as ineligible for OSV. Hosted cross-platform provider execution
+has a separate acceptance check.
+
 ### Local provider management
 
 ```sh
