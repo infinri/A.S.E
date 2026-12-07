@@ -14,7 +14,7 @@ pub enum LocalProvider {
 }
 
 impl LocalProvider {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Syft => "syft",
             Self::Grype => "grype",
@@ -28,6 +28,23 @@ pub enum ProviderCommand {
     List,
     /// Check an executable pin and, for Grype, the local cache layout.
     Verify { provider: LocalProvider },
+    /// Install a verified executable from a pinned official provider release.
+    Install {
+        provider: LocalProvider,
+        /// Operator-controlled directory for the versioned executable.
+        #[arg(long)]
+        directory: PathBuf,
+        /// Install an offline copy of the pinned official archive.
+        #[arg(
+            long,
+            conflicts_with = "allow_download",
+            required_unless_present = "allow_download"
+        )]
+        archive: Option<PathBuf>,
+        /// Download the pinned archive from the provider's official GitHub release.
+        #[arg(long)]
+        allow_download: bool,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -94,6 +111,14 @@ impl LocalProviders {
                 "syft": { "configured": self.syft.is_some() },
                 "grype": { "configured": self.grype.is_some() },
             })),
+            ProviderCommand::Install {
+                provider,
+                directory,
+                archive,
+                allow_download,
+            } => {
+                crate::provider_install::install(provider, directory, archive, allow_download).await
+            }
             ProviderCommand::Verify { provider } => {
                 let name = provider.name();
                 let (path, expected) = self.configured_executable(provider).with_context(|| {

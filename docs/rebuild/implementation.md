@@ -189,6 +189,18 @@ This checkpoint covers local configuration and verification. Guided
 installation and live qualification of provider executables and cache
 versions across supported platforms remain in the V2 acceptance scope.
 
+### Pinned provider installation
+
+`provider install` installs the pinned Syft or Grype archive from a local
+copy or its official GitHub release. The installer verifies SHA-256 before
+using a bounded archive reader, publishes a versioned executable without
+replacing a prior file, and reports its configuration path and executable
+pin. The [provider guide](local-providers.md#install-a-pinned-release)
+documents supported archive targets and the checksum trust boundary.
+The Linux x86-64 installer passed both online and offline release validation
+for each provider. Guided setup, cache provisioning, updates to new pins,
+and native macOS, Windows and ARM64 qualification remain open.
+
 ### Leased evaluation schedule checkpoint
 
 The SQLite schedule records one OSV evaluation interval per target. A

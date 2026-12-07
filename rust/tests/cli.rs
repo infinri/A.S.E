@@ -497,6 +497,37 @@ fn reevaluates_a_saved_match_without_reimporting_or_rescanning() {
 }
 
 #[test]
+fn provider_install_requires_an_explicit_source_and_rejects_unpinned_bytes() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let args = ["provider", "install", "syft", "--directory", "providers"];
+    let missing = run(dir, &args);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--archive"));
+
+    fs::write(dir.join("fixture.tar.gz"), b"not a pinned archive").unwrap();
+    let failed = run(dir, &[&args[..], &["--archive", "fixture.tar.gz"]].concat());
+    assert!(!failed.status.success());
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "macos",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "windows",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("pinned digest"));
+    assert!(!dir.join("providers").exists());
+    assert!(!dir.join("ase.db").exists());
+}
+
+#[test]
 fn provider_configuration_checks_pins_without_running_or_opening_storage() {
     use sha2::{Digest, Sha256};
 
