@@ -36,13 +36,18 @@ pub async fn verify<'a>(
     store: impl Into<AdvisoryStore<'a>>,
     target: i64,
     occurrence: i64,
+    provider: &str,
 ) -> Result<Value> {
     let store = store.into();
     let candidate = store.remediation_candidate(target, occurrence).await?;
+    ensure!(
+        candidate.provider == provider,
+        "the occurrence belongs to a different provider"
+    );
     let scan = store
-        .latest_scan(target, Some("OSV"))
+        .latest_scan(target, Some(provider))
         .await?
-        .context("target has no OSV scan")?;
+        .with_context(|| format!("target has no {provider} scan"))?;
     ensure!(
         scan.current_inventory
             && scan.current_provenance
@@ -51,6 +56,9 @@ pub async fn verify<'a>(
             && scan.id > candidate.affected_scan,
         "scan a newer deployed inventory observation before verifying a fix"
     );
+    if provider == crate::grype::NAME {
+        return crate::grype_remediation::verify(store, &candidate, &scan, occurrence).await;
+    }
     let evidence: ScanEvidence = serde_json::from_slice(&scan.report)
         .context("the scan lacks exact selectors; run a new OSV scan")?;
     let advisory = osv::fixed_advisory(&candidate.advisory_id).await?;

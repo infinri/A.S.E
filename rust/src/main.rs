@@ -4,6 +4,7 @@ mod config;
 mod discovery;
 mod evaluation;
 mod grype;
+mod grype_remediation;
 mod input;
 mod intelligence;
 mod inventory;
@@ -153,6 +154,8 @@ enum Command {
     Evaluate {
         #[arg(long)]
         target: i64,
+        #[arg(long, value_enum, default_value = "osv")]
+        provider: ScanProvider,
         /// Authorize lookup of public advisory and CVE IDs at OSV, CISA and FIRST.
         #[arg(long)]
         allow_advisory_lookup: bool,
@@ -173,6 +176,8 @@ enum Command {
     Remediate {
         #[arg(long)]
         target: i64,
+        #[arg(long, value_enum, default_value = "osv")]
+        provider: ScanProvider,
         #[arg(long)]
         occurrence: i64,
         #[arg(long)]
@@ -335,10 +340,12 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Evaluate {
+            provider: ScanProvider::Osv,
             allow_advisory_lookup: false,
             ..
         }
         | Command::Remediate {
+            provider: ScanProvider::Osv,
             allow_advisory_lookup: false,
             ..
         } => {
@@ -501,8 +508,11 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             }
         },
         Command::Remediate {
-            target, occurrence, ..
-        } => print_json(&remediation::verify(store, target, occurrence).await?),
+            target,
+            occurrence,
+            provider,
+            ..
+        } => print_json(&remediation::verify(store, target, occurrence, provider.name()).await?),
         Command::RemediationHistory {
             target,
             occurrence,
@@ -556,6 +566,11 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
                 "report": report,
             }))
         }
+        Command::Evaluate {
+            target,
+            provider: ScanProvider::Grype,
+            ..
+        } => print_json(&grype_remediation::evaluate(store, target).await?),
         Command::Evaluate { target, .. } => {
             print_json(&evaluation::evaluate(store, target, &Osv, None, None).await?)
         }

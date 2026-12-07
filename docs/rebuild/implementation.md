@@ -423,3 +423,33 @@ Provider installation with verified release artifacts, guided configuration,
 operational health checks, API and dashboard, hosted delivery qualification,
 and the final V2 security and performance gates remain open. V3 begins after
 the V2 acceptance gates pass.
+
+### Verified Grype remediation for Debian
+
+Master `4177c63f` includes PRs #21–#23. Its [Rust matrix](https://github.com/infinri/A.S.E/actions/runs/47579731435)
+passed on Ubuntu 24.04, macOS, and Windows. The [legacy PHP workflow](https://github.com/infinri/A.S.E/actions/runs/47579731384)
+also passed.
+
+The manual Grype evaluation records exact Debian CVE occurrences and
+reports untracked and ignored matches. The remediation proof requires the
+same qualified Debian package in affected and fixed deployed observations,
+direct Debian Security Tracker evidence for the exact fixed version, the
+same current catalog build and Grype version, and a scan that still covers
+the package. Only positive exact Grype evaluations of deployed regressions
+can reopen the episode. The providers share the existing remediation
+transactions and history schema across SQLite, PostgreSQL, MySQL and
+MariaDB. The [remediation guide](remediation.md#grype-with-debian-security-tracker-evidence)
+specifies scope and reproduction. The full affected, fixed, declared
+rollback and deployed rollback contract passed on SQLite, PostgreSQL
+17.12, MySQL 8.4.10, MariaDB 11.4.14 LTS and MariaDB 11.8.9.
+See [validation evidence](remediation.md#validation-results).
+
+For the next remediation checkpoint, extend distro support one verified
+provider and package family at a time. Start with the matching namespace,
+authoritative fixed-version semantics, and qualified package identity in the
+provider's real reports. Add affected, fixed, unchanged, and regressed
+fixtures, then replay the same CLI contract against every database profile.
+Keep cross-provider resolution separate until authoritative evidence proves
+the same package, advisory and deployment scope. Broader discovery,
+automated provider setup, onboarding, operational health, API and dashboard,
+hosted notification acceptance, and the full V2 qualification remain open.
