@@ -20,10 +20,14 @@ target/release/ase --database ./ase.db inventory --target 1 --raw > exported.cdx
 
 Replace `1` with the ID returned by `add`. Import detects CycloneDX JSON
 and SPDX 2.3 JSON from the document header.
-Registration stores the target identifier and owner. Run a separate discovery or
-import command to populate the newly registered target. Use a dedicated, operator-controlled database directory
-and keep the database private. The default path is `ase.db` in the current
-directory. Alternatively pass `--config ase.toml` with:
+Registration stores the target identifier and owner. For an existing local
+directory, `add` also records its canonical path for subsequent discovery.
+Use `add --source-kind directory` to require an existing directory. A source
+identifier such as `repo:storefront` can still be registered for manual
+inventory import or discovery with an explicit path. Use a dedicated,
+operator-controlled database directory and keep the database private. The
+default path is `ase.db` in the current directory. Alternatively pass
+`--config ase.toml` with the following configuration.
 
 ```toml
 [database]
@@ -60,11 +64,16 @@ Syft executable and the SHA-256 of that executable. Obtain Syft from its officia
 release and verify the release archive before extracting it.
 
 ```sh
-target/release/ase discover /opt/storefront --target 1 \
-  --syft /opt/tools/syft --syft-sha256 "$ASE_SYFT_SHA256" --trusted-directory
+target/release/ase discover --target 1 \
+  --syft /opt/tools/syft --syft-sha256 "$ASE_SYFT_SHA256" --trusted-source
+target/release/ase coverage --target 1
 ```
 
-A.S.E. verifies and executes a private copy, isolates provider configuration,
+Omit the path to use the target's registered local source. Run discovery on
+the host that holds that source. A.S.E. requires fresh operator trust for each
+invocation. Pass a path to discover a different trusted local source without
+changing its registration. A.S.E. verifies and executes a private copy, isolates
+provider configuration,
 clears inherited environment settings, disables Syft updates and documented
 network enrichment, and bounds runtime and output. Syft retains the local
 account's OS permissions. Use this command on directories you trust the
@@ -72,6 +81,13 @@ provider to read and run under an account scoped to the intended files.
 This adapter has been exercised with Syft 1.57.2 on Linux amd64.
 See the [Syft configuration reference](https://oss.anchore.com/docs/reference/syft/configuration/)
 and [official releases](https://github.com/anchore/syft/releases).
+
+`coverage` reports the registered local source kind, the selected inventory
+if present, and OSV selector eligibility without contacting a provider. It
+lists recorded components that OSV would skip, including packages from
+unsupported ecosystems and components without consistent versions. An empty
+or missing inventory cannot show whether uncatalogued components are present.
+Review saved provider reports for actual query coverage.
 
 To consult the public OSV service, explicitly authorize sending the inventory's
 eligible package names and versions. The request does not include source files,
@@ -101,11 +117,10 @@ signals are preserved. Its result is a decision on the evidence supplied,
 without automatic advisory enrichment or notification.
 
 This preview covers manual registration, trusted local discovery, CycloneDX and
-SPDX JSON, OSV matching and enrichment, persisted observations, and the
-standalone SQLite profile. Repository organization and registry discovery, native
-legacy migration, additional advisory providers, remaining
-database providers, API/dashboard, enterprise integrations and production
-artifacts are pending.
+SPDX JSON, OSV matching and enrichment, and persisted observations across
+SQLite, PostgreSQL, MySQL, and MariaDB. Organization and registry discovery,
+native legacy migration, additional advisory providers,
+API/dashboard, enterprise integrations and production artifacts are pending.
 
 ## Containers and root filesystems
 
@@ -114,8 +129,8 @@ root filesystem you trust. The original `--trusted-directory` spelling remains
 an alias for `--trusted-source`.
 
 ```sh
-target/release/ase add local:service-image --owner platform
-target/release/ase discover ./service.oci.tar --target 2 --source-kind oci-archive \
+target/release/ase add ./service.oci.tar --source-kind oci-archive --owner platform
+target/release/ase discover --target 2 \
   --syft /opt/tools/syft --syft-sha256 "$ASE_SYFT_SHA256" --trusted-source
 target/release/ase discover /srv/rootfs --target 2 --source-kind directory \
   --syft /opt/tools/syft --syft-sha256 "$ASE_SYFT_SHA256" --trusted-source

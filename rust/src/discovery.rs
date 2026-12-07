@@ -63,10 +63,80 @@ pub async fn discover_oci_archive(
     discover_local(SourceKind::OciArchive, archive, provider, expected_sha256).await
 }
 
-#[derive(Clone, Copy)]
-enum SourceKind {
+#[derive(Clone, Copy, Default, clap::ValueEnum)]
+pub enum SourceKind {
+    #[default]
     Directory,
     OciArchive,
+}
+
+impl SourceKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::OciArchive => "oci-archive",
+        }
+    }
+}
+
+const REGISTERED_DIRECTORY: &str = "ase-directory:";
+const REGISTERED_OCI_ARCHIVE: &str = "ase-oci-archive:";
+
+pub fn registration_source(source: &str, kind: Option<SourceKind>) -> Result<String> {
+    let path = Path::new(source);
+    let kind = kind.or_else(|| {
+        ((path.is_absolute() || !source.contains(':')) && path.is_dir())
+            .then_some(SourceKind::Directory)
+    });
+    let Some(kind) = kind else {
+        return Ok(source.to_owned());
+    };
+    let path = path
+        .canonicalize()
+        .context("resolving local registration path")?;
+    let prefix = match kind {
+        SourceKind::Directory => {
+            ensure!(path.is_dir(), "registered source must be a directory");
+            REGISTERED_DIRECTORY
+        }
+        SourceKind::OciArchive => {
+            ensure!(
+                path.is_file(),
+                "registered OCI archive must be a regular file"
+            );
+            REGISTERED_OCI_ARCHIVE
+        }
+    };
+    let path = path
+        .to_str()
+        .context("local registration path must be UTF-8")?;
+    Ok(format!("{prefix}{path}"))
+}
+
+pub fn registered_source(source: &str) -> Option<(SourceKind, &Path)> {
+    let (kind, path) = match source.strip_prefix(REGISTERED_DIRECTORY) {
+        Some(path) => (SourceKind::Directory, path),
+        None => (
+            SourceKind::OciArchive,
+            source.strip_prefix(REGISTERED_OCI_ARCHIVE)?,
+        ),
+    };
+    let path = Path::new(path);
+    path.is_absolute().then_some((kind, path))
+}
+
+pub fn resolve_registered_source(source: &str) -> Result<(SourceKind, PathBuf)> {
+    let (kind, registered) = registered_source(source).context(
+        "target has no registered local source; supply an explicit discovery path or import an SBOM",
+    )?;
+    let resolved = registered
+        .canonicalize()
+        .context("resolving registered local source")?;
+    ensure!(
+        resolved == registered,
+        "registered local source now resolves to a different path; register it again or supply an explicit trusted path"
+    );
+    Ok((kind, resolved))
 }
 
 async fn discover_local(

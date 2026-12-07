@@ -68,6 +68,14 @@ impl PostgresInventory {
             .context("could not list targets")
     }
 
+    pub async fn target_source(&self, target: i64) -> Result<String> {
+        sqlx::query_scalar("SELECT source FROM targets WHERE id = $1")
+            .bind(target)
+            .fetch_optional(&self.pool)
+            .await?
+            .with_context(|| format!("target {target} does not exist"))
+    }
+
     pub async fn import_inventory(
         &self,
         target_id: i64,
