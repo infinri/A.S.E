@@ -604,50 +604,89 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     let cache = setting("ASE_TEST_GRYPE_CACHE");
     let affected = setting("ASE_TEST_OCI_ARCHIVE");
     let fixed = setting("ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE");
-    fs::write(
-        dir.join("ase.toml"),
-        toml::to_string(&json!({
-            "providers": {
-                "syft": { "executable": syft, "sha256": syft_sha },
-                "grype": { "executable": grype, "sha256": grype_sha, "db_cache": cache }
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    json_output(run(dir, &["add", "demo:debian-12"]));
-
-    let discover = |archive: &str| {
-        json_output(run(
-            dir,
-            &[
-                "--config",
-                "ase.toml",
-                "discover",
-                archive,
-                "--target",
-                "1",
-                "--source-kind",
-                "oci-archive",
-                "--trusted-source",
-            ],
-        ))
+    let mut config = json!({
+        "providers": {
+            "syft": { "executable": syft, "sha256": syft_sha },
+            "grype": { "executable": grype, "sha256": grype_sha, "db_cache": cache }
+        }
+    });
+    if let Ok(driver) = std::env::var("ASE_TEST_GRYPE_DB_DRIVER") {
+        let (section, url_env, ca_env) = match driver.as_str() {
+            "postgresql" => (
+                "postgresql",
+                "ASE_TEST_POSTGRES_URL",
+                "ASE_TEST_POSTGRES_CA_FILE",
+            ),
+            "mysql" => ("mysql", "ASE_TEST_MYSQL_URL", "ASE_TEST_MYSQL_CA_FILE"),
+            "mariadb" => ("mysql", "ASE_TEST_MARIADB_URL", "ASE_TEST_MARIADB_CA_FILE"),
+            _ => panic!("unsupported Grype fixture database driver"),
+        };
+        setting(url_env);
+        config["database"] = json!({ "driver": driver });
+        config["database"][section] = json!({ "url_env": url_env });
+        if let Some(ca) = std::env::var_os(ca_env) {
+            config["database"][section]["tls_ca"] = json!(fs::canonicalize(ca).unwrap());
+        }
+    }
+    fs::write(dir.join("ase.toml"), toml::to_string(&config).unwrap()).unwrap();
+    let call = |args: &[&str]| run(dir, &[&["--config", "ase.toml"], args].concat());
+    let target = json_output(call(&["add", "demo:debian-12"]))["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let import_deployed = |file| {
+        json_output(call(&[
+            "import",
+            file,
+            "--target",
+            &target,
+            "--context",
+            "deployed",
+        ]))
     };
-    let grype_args = |cache| {
-        [
+    let capture = |archive, file| {
+        json_output(call(&[
+            "discover",
+            archive,
+            "--target",
+            &target,
+            "--source-kind",
+            "oci-archive",
+            "--trusted-source",
+        ]));
+        let raw = call(&["inventory", "--target", &target, "--raw"]);
+        assert!(raw.status.success());
+        fs::write(dir.join(file), raw.stdout).unwrap();
+        import_deployed(file)
+    };
+    let scan = || {
+        json_output(call(&[
             "scan",
             "--target",
-            "1",
+            &target,
             "--provider",
             "grype",
-            "--grype",
-            &grype,
-            "--grype-sha256",
-            &grype_sha,
-            "--grype-db-cache",
-            cache,
             "--trusted-provider-data",
-        ]
+        ]))
+    };
+    let evaluate = || {
+        json_output(call(&[
+            "evaluate",
+            "--target",
+            &target,
+            "--provider",
+            "grype",
+        ]))
+    };
+    let lifecycle = || json_output(call(&["lifecycle", "--target", &target, "--limit", "500"]));
+    let stored = || {
+        json_output(call(&[
+            "findings",
+            "--target",
+            &target,
+            "--provider",
+            "grype",
+        ]))
     };
     let matched = |report: &Value| {
         report["report"]["provider_report"]["findings"]
@@ -660,56 +699,112 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
                     && finding["artifact"]["name"] == "openssl"
             })
     };
-    let first_snapshot = discover(&affected);
-    let first = json_output(run(
-        dir,
-        &[
-            "--config",
-            "ase.toml",
-            "scan",
-            "--target",
-            "1",
-            "--provider",
-            "grype",
-            "--trusted-provider-data",
-        ],
-    ));
+    let first_snapshot = capture(&affected, "affected.cdx.json");
+    let first = scan();
     assert!(matched(&first));
     assert_eq!(first["report"]["snapshot_id"], first_snapshot["id"]);
     assert_eq!(
         first["report"]["provider_report"]["distro"]["version"],
         "12"
     );
+    let evaluated = evaluate();
+    let original = lifecycle()["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["advisory_id"] == "CVE-2024-2511")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let remediate = || {
+        call(&[
+            "remediate",
+            "--target",
+            &target,
+            "--occurrence",
+            &original,
+            "--provider",
+            "grype",
+        ])
+    };
+    assert!(!remediate().status.success());
 
+    // A corrupt cache must leave the previous verified provider report available.
     let broken = dir.join("bad-cache");
     fs::create_dir_all(broken.join("6")).unwrap();
     fs::write(broken.join("6/vulnerability.db"), b"invalid SQLite fixture").unwrap();
     assert!(
-        !run(dir, &grype_args(broken.to_str().unwrap()))
-            .status
-            .success()
+        !call(&[
+            "scan",
+            "--target",
+            &target,
+            "--provider",
+            "grype",
+            "--grype-db-cache",
+            broken.to_str().unwrap(),
+            "--trusted-provider-data",
+        ])
+        .status
+        .success()
     );
-    let persisted = json_output(run(
-        dir,
-        &["findings", "--target", "1", "--provider", "grype"],
-    ));
-    assert_eq!(persisted["scan_id"], first["scan_id"]);
+    assert_eq!(stored()["scan_id"], first["scan_id"]);
 
-    let second_snapshot = discover(&fixed);
+    let second_snapshot = capture(&fixed, "fixed.cdx.json");
     assert_ne!(second_snapshot["id"], first_snapshot["id"]);
-    let second = json_output(run(dir, &grype_args(&cache)));
+    assert!(!remediate().status.success());
+    let second = scan();
     assert!(!matched(&second));
-    let persisted = json_output(run(
-        dir,
-        &["findings", "--target", "1", "--provider", "grype"],
-    ));
-    assert_eq!(persisted["snapshot_id"], second_snapshot["id"]);
-    assert_eq!(persisted["current_inventory"], true);
+    assert_eq!(stored()["snapshot_id"], second_snapshot["id"]);
+    assert_eq!(stored()["current_inventory"], true);
+    let resolution = json_output(remediate());
+    assert_eq!(resolution["fixed_scan_id"], second["scan_id"]);
     assert_eq!(
-        json_output(run(
-            dir,
-            &["findings", "--target", "1", "--provider", "osv"]
-        ))["status"],
+        resolution["fixed_purls"],
+        json!(["pkg:deb/debian/openssl@3.0.14-1~deb12u1?arch=amd64&distro=debian-12"])
+    );
+    assert!(!remediate().status.success());
+
+    let history = || {
+        json_output(call(&[
+            "remediation-history",
+            "--target",
+            &target,
+            "--occurrence",
+            &original,
+        ]))["remediations"][0]
+            .clone()
+    };
+    json_output(call(&[
+        "import",
+        "affected.cdx.json",
+        "--target",
+        &target,
+        "--context",
+        "declared",
+    ]));
+    assert!(matched(&scan()));
+    evaluate();
+    assert!(history()["reopened_evaluation_id"].is_null());
+
+    import_deployed("affected.cdx.json");
+    assert!(matched(&scan()));
+    let rollback = evaluate();
+    let episode = history();
+    assert_eq!(episode["provider"], "grype");
+    assert_eq!(
+        episode["affected_evaluation_id"],
+        evaluated["evaluation_id"]
+    );
+    assert_eq!(episode["reopened_evaluation_id"], rollback["evaluation_id"]);
+    assert_eq!(
+        json_output(call(&[
+            "findings",
+            "--target",
+            &target,
+            "--provider",
+            "osv"
+        ]))["status"],
         "no_stored_scan"
     );
 }

@@ -14,6 +14,8 @@ pub struct RemediationCandidate {
     pub(super) target_id: i64,
     pub purl: String,
     pub advisory_id: String,
+    pub provider: String,
+    pub affected_report: Option<Vec<u8>>,
     pub(super) affected_evaluation: i64,
     pub affected_observation: i64,
     pub affected_scan: i64,
@@ -23,6 +25,7 @@ pub struct RemediationCandidate {
 pub struct Remediation {
     pub id: i64,
     pub occurrence_id: i64,
+    provider: String,
     affected_evaluation_id: i64,
     fixed_scan_id: i64,
     advisory_modified: String,
@@ -50,11 +53,11 @@ macro_rules! remediation_insert_sql {
                ON scan.snapshot_id = snapshot.id AND scan.observation_id = head.observation_id
              JOIN inventory_observations AS observation ON observation.id = scan.observation_id
              WHERE occurrence.target_id = ", $p9, " AND occurrence.id = ", $p4, " AND occurrence.last_match_evaluation_id = ", $p5, "
-               AND occurrence.state <> 'withdrawn' AND occurrence.provider = 'OSV'
-               AND scan.id = ", $p6, " AND scan.provider = 'OSV' AND observation.context = 'deployed'
+               AND occurrence.state <> 'withdrawn' AND occurrence.provider IN ('OSV', 'grype')
+               AND scan.id = ", $p6, " AND scan.provider = occurrence.provider AND observation.context = 'deployed'
                AND observation.id > ", $p7, " AND scan.id > ", $p8, "
                AND NOT EXISTS (SELECT 1 FROM provider_scans AS newer
-                   WHERE newer.observation_id = observation.id AND newer.provider = 'OSV' AND newer.id > scan.id)
+                   WHERE newer.observation_id = observation.id AND newer.provider = scan.provider AND newer.id > scan.id)
                AND NOT EXISTS (SELECT 1 FROM advisory_remediations
                    WHERE occurrence_id = occurrence.id AND reopened_evaluation_id IS NULL)
                AND NOT EXISTS (
@@ -77,7 +80,7 @@ impl Store {
             .bind(occurrence)
             .fetch_optional(&self.pool)
             .await?
-            .context("occurrence requires an unresolved OSV match on a deployed inventory")
+            .context("occurrence requires an unresolved provider match on a deployed inventory")
     }
 
     pub async fn record_remediation(
@@ -145,12 +148,13 @@ pub(super) async fn reopen(
     let active = sqlx::query_as::<_, (i64, String, String)>(ACTIVE_SQL)
         .bind(target)
         .bind(scan.id)
+        .bind(&scan.provider)
         .fetch_all(&mut **transaction)
         .await?;
     if active.is_empty() {
         return Ok(());
     }
-    let regressed = regressed_matches(matches);
+    let regressed = regressed_matches(&scan.provider, matches);
     for (id, key, advisory) in active {
         if let Some(purls) = regressed.get(&(key, advisory.as_str())) {
             reopen_episode(transaction, id, evaluation, purls).await?;
@@ -201,6 +205,8 @@ impl RemediationCandidate {
             target_id: 1,
             purl: "pkg:npm/example@1.0.0".into(),
             advisory_id: "FIXTURE-1".into(),
+            provider: "OSV".into(),
+            affected_report: None,
             affected_evaluation: 1,
             affected_observation: 1,
             affected_scan: 1,
@@ -210,6 +216,7 @@ impl RemediationCandidate {
 
 macro_rules! candidate_sql {
     ($identity:literal, $p1:literal, $p2:literal) => { concat!("SELECT occurrence.id, occurrence.target_id, ", $identity, ",
+                    CASE WHEN occurrence.provider = 'grype' THEN scan.report ELSE NULL END AS affected_report,
                     evaluation.id AS affected_evaluation, observation.id AS affected_observation,
                     scan.id AS affected_scan
              FROM advisory_occurrences AS occurrence
@@ -217,15 +224,18 @@ macro_rules! candidate_sql {
              JOIN provider_scans AS scan ON scan.id = evaluation.scan_id
              JOIN inventory_observations AS observation ON observation.id = scan.observation_id
              WHERE occurrence.target_id = ", $p1, " AND occurrence.id = ", $p2, "
-               AND occurrence.provider = 'OSV' AND occurrence.state <> 'withdrawn'
+               AND occurrence.provider IN ('OSV', 'grype') AND occurrence.state <> 'withdrawn'
                AND observation.context = 'deployed'
                AND NOT EXISTS (SELECT 1 FROM advisory_remediations
                                WHERE occurrence_id = occurrence.id AND reopened_evaluation_id IS NULL)") };
 }
-pub(super) const CANDIDATE_SQL: &str =
-    candidate_sql!("occurrence.purl, occurrence.advisory_id", "$1", "$2");
+pub(super) const CANDIDATE_SQL: &str = candidate_sql!(
+    "occurrence.purl, occurrence.advisory_id, occurrence.provider",
+    "$1",
+    "$2"
+);
 pub(super) const MYSQL_CANDIDATE_SQL: &str = candidate_sql!(
-    "CONVERT(occurrence.purl USING utf8mb4) AS purl, CONVERT(occurrence.advisory_id USING utf8mb4) AS advisory_id",
+    "CONVERT(occurrence.purl USING utf8mb4) AS purl, CONVERT(occurrence.advisory_id USING utf8mb4) AS advisory_id, CONVERT(occurrence.provider USING utf8mb4) AS provider",
     "?",
     "?"
 );
@@ -248,16 +258,17 @@ macro_rules! history_sql {
         )
     };
 }
-pub(super) const HISTORY_SQL: &str = history_sql!("history.*", "$1", "$2", "$3");
+pub(super) const HISTORY_SQL: &str =
+    history_sql!("history.*, occurrence.provider", "$1", "$2", "$3");
 pub(super) const MYSQL_HISTORY_SQL: &str = history_sql!(
-    "history.id, history.occurrence_id, history.affected_evaluation_id, history.fixed_scan_id, history.advisory_modified, history.fixed_purls, CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
+    "history.id, history.occurrence_id, CONVERT(occurrence.provider USING utf8mb4) AS provider, history.affected_evaluation_id, history.fixed_scan_id, history.advisory_modified, history.fixed_purls, CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
     "?",
     "?",
     "?"
 );
 
 macro_rules! active_sql {
-    ($advisory:literal, $p1:literal, $p2:literal) => {
+    ($advisory:literal, $p1:literal, $p2:literal, $p3:literal) => {
         concat!(
             "SELECT history.id, history.package_key, ",
             $advisory,
@@ -266,29 +277,44 @@ macro_rules! active_sql {
          JOIN advisory_remediations AS history ON history.occurrence_id = occurrence.id
          WHERE occurrence.target_id = ",
             $p1,
-            " AND occurrence.provider = 'OSV'
-           AND history.reopened_evaluation_id IS NULL AND history.fixed_scan_id < ",
+            " AND history.reopened_evaluation_id IS NULL AND history.fixed_scan_id < ",
             $p2,
-            ""
+            " AND occurrence.provider = ",
+            $p3
         )
     };
 }
-pub(super) const ACTIVE_SQL: &str = active_sql!("occurrence.advisory_id", "$1", "$2");
-pub(super) const MYSQL_ACTIVE_SQL: &str =
-    active_sql!("CONVERT(occurrence.advisory_id USING utf8mb4)", "?", "?");
+pub(super) const ACTIVE_SQL: &str = active_sql!("occurrence.advisory_id", "$1", "$2", "$3");
+pub(super) const MYSQL_ACTIVE_SQL: &str = active_sql!(
+    "CONVERT(occurrence.advisory_id USING utf8mb4)",
+    "?",
+    "?",
+    "?"
+);
 
 pub(super) fn can_reopen(scan: &StoredScan, matches: &[OccurrenceUpdate<'_>]) -> bool {
-    !matches.is_empty() && scan.provider == "OSV" && scan.provenance.context == "deployed"
+    !matches.is_empty()
+        && matches!(scan.provider.as_str(), "OSV" | crate::grype::NAME)
+        && scan.provenance.context == "deployed"
 }
 
 pub(super) fn regressed_matches<'a>(
+    provider: &str,
     matches: &[OccurrenceUpdate<'a>],
 ) -> BTreeMap<(String, &'a str), Vec<&'a str>> {
     let mut regressed = BTreeMap::<_, Vec<_>>::new();
     for matched in matches.iter().filter(|matched| !matched.withdrawn) {
         if let Ok(purl) = matched.purl.parse::<PackageUrl>() {
+            let key = if provider == crate::grype::NAME {
+                let Some(key) = crate::grype_remediation::debian_package_key(&purl) else {
+                    continue;
+                };
+                key
+            } else {
+                package_key(&purl)
+            };
             regressed
-                .entry((package_key(&purl), matched.advisory_id))
+                .entry((key, matched.advisory_id))
                 .or_default()
                 .push(matched.purl);
         }

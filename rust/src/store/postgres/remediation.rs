@@ -22,7 +22,7 @@ impl PostgresInventory {
             .bind(occurrence)
             .fetch_optional(&self.pool)
             .await?
-            .context("occurrence requires an unresolved OSV match on a deployed inventory")
+            .context("occurrence requires an unresolved provider match on a deployed inventory")
     }
 
     pub(crate) async fn record_remediation(
@@ -83,12 +83,13 @@ pub(in crate::store::postgres) async fn reopen(
     let active = sqlx::query_as::<_, (i64, String, String)>(ACTIVE_SQL)
         .bind(target)
         .bind(scan.id)
+        .bind(&scan.provider)
         .fetch_all(&mut **transaction)
         .await?;
     if active.is_empty() {
         return Ok(());
     }
-    let regressed = regressed_matches(matches);
+    let regressed = regressed_matches(&scan.provider, matches);
     for (id, key, advisory) in active {
         if let Some(purls) = regressed.get(&(key, advisory.as_str())) {
             reopen_episode(transaction, id, evaluation, purls).await?;

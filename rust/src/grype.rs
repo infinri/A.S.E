@@ -31,9 +31,9 @@ external-sources:
   enable: false
 "#;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct GrypeReport {
-    pub provider: &'static str,
+    pub provider: String,
     pub provider_version: String,
     pub database: Database,
     pub distro: Option<Distro>,
@@ -41,7 +41,7 @@ pub struct GrypeReport {
     pub findings: Vec<Finding>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Database {
     pub schema_version: String,
     pub built: String,
@@ -53,14 +53,14 @@ pub struct Distro {
     pub version: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Coverage {
     pub inventory_components: usize,
     pub provider_matches: usize,
     pub provider_ignored_matches: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Finding {
     pub vulnerability: Vulnerability,
     pub artifact: Artifact,
@@ -94,7 +94,7 @@ pub struct Artifact {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Location {
     pub path: String,
-    #[serde(rename(deserialize = "layerID"))]
+    #[serde(alias = "layerID")]
     pub layer_id: Option<String>,
 }
 
@@ -298,7 +298,7 @@ fn parse_report(raw: &[u8], cache: &Path, inventory_components: usize) -> Result
         .map(normalize_match)
         .collect::<Result<Vec<_>>>()?;
     Ok(GrypeReport {
-        provider: NAME,
+        provider: NAME.into(),
         provider_version: version,
         database: Database {
             schema_version: status.schema_version,
