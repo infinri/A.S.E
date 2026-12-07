@@ -4,6 +4,74 @@ Syft discovers software in trusted local directories and OCI archives.
 Grype scans a stored CycloneDX inventory using a preseeded local advisory
 database. Configure each provider once and reuse the settings across targets.
 
+## Install a pinned release
+
+Use an operator-controlled installation directory. The installer selects the
+official archive for the operating system and architecture of the running
+A.S.E. executable.
+
+```sh
+ase provider install syft --directory "$HOME/.ase/providers" --allow-download
+ase provider install grype --directory "$HOME/.ase/providers" --allow-download
+```
+
+On Windows, use an operator-controlled directory such as
+`"$env:LOCALAPPDATA/Ase/providers"` in PowerShell. For an offline
+installation, replace `--allow-download` with `--archive` and the matching
+official release archive path.
+
+```sh
+ase provider install syft --directory "$HOME/.ase/providers" \
+  --archive /media/releases/syft_1.57.2_linux_amd64.tar.gz
+```
+
+The compiled pins use the publisher's release checksum manifests. The archive
+must match the embedded SHA-256 before A.S.E. reads any archive entries.
+Download mode restricts redirects to GitHub and its official asset host over
+HTTPS. A.S.E. caps transfer and expansion sizes, reads only the expected
+executable into the destination, and publishes it with a versioned filename.
+An existing file at that path is preserved. The command makes no provider
+version calls and runs no provider code. Release signature or attestation
+verification remains a separate operator check.
+
+The output contains `provider_config.executable` and
+`provider_config.sha256` for the matching configuration section below. Retain
+your previous version and configuration pin until the new version passes
+`provider verify`. Grype additionally requires a verified local database
+cache before scanning.
+
+| Host | Pinned official assets |
+| --- | --- |
+| Linux x86-64 and ARM64 | Syft 1.57.2 and Grype 0.122.0 |
+| macOS x86-64 and ARM64 | Syft 1.57.2 and Grype 0.122.0 |
+| Windows x86-64 | Syft 1.57.2 and Grype 0.122.0 |
+| Windows ARM64 | Syft 1.57.2 |
+
+Host combinations without a pinned archive can follow the manual procedure
+below. To advance a built-in version, update the reviewed checksum pins and
+qualify the new archives before distribution.
+[Syft release](https://github.com/anchore/syft/releases/tag/v1.57.2) ·
+[Grype release](https://github.com/anchore/grype/releases/tag/v0.122.0)
+
+### Installer validation
+
+The Linux x86-64 installer downloaded and installed both pinned releases from
+GitHub. It also installed the same two archives from local files. The online
+and offline executables matched each other and the separately checksum-verified
+release binaries byte for byte. All 11 embedded archive digests matched the
+publisher manifests.
+
+```sh
+cargo test --locked provider_install
+```
+
+The default suite exercises both archive readers, digest mismatch, link and
+path rejection, destination collision, and rejected redirect authorities.
+Native macOS and Windows installer and provider smoke tests remain open, as
+do ARM64 execution and provider cache bootstrap qualification.
+
+## Manual installation
+
 1. Select a release for your operating system and architecture. Verify the
    release archive against the publisher's checksum and signature material
    before extracting it. Use the releases and fixture versions in the

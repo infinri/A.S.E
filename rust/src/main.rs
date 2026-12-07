@@ -12,6 +12,7 @@ mod inventory;
 mod notify;
 mod osv;
 mod priority;
+mod provider_install;
 mod provider_setup;
 mod providers;
 mod remediation;
