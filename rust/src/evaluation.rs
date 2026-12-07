@@ -310,7 +310,7 @@ fn identifiers(advisory: &Advisory, accepts: fn(&str) -> bool) -> Vec<&str> {
         .collect()
 }
 
-fn is_ghsa(id: &str) -> bool {
+pub(crate) fn is_ghsa(id: &str) -> bool {
     const ALPHABET: &[u8] = b"23456789cfghjmpqrvwx";
     id.strip_prefix("GHSA-").is_some_and(|suffix| {
         let groups = suffix.split('-');

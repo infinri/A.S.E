@@ -117,6 +117,19 @@ impl AdvisoryStore<'_> {
         }
     }
 
+    pub async fn latest_evaluation_report(self, scan: i64) -> Result<Option<(i64, Vec<u8>)>> {
+        match self {
+            Self::Sqlite(store) => Ok(sqlx::query_as(
+                "SELECT id, report FROM advisory_evaluations WHERE scan_id = ? ORDER BY id DESC LIMIT 1",
+            )
+            .bind(scan)
+            .fetch_optional(&store.pool)
+            .await?),
+            Self::Postgres(store) => store.latest_evaluation_report(scan).await,
+            Self::Mysql(store) => store.latest_evaluation_report(scan).await,
+        }
+    }
+
     pub async fn evaluation_generation(self, scan: i64) -> Result<i64> {
         match self {
             Self::Sqlite(store) => store.evaluation_generation(scan).await,

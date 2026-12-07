@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod correlation;
 mod discovery;
 mod evaluation;
 mod grype;
@@ -148,6 +149,11 @@ enum Command {
         target: i64,
         #[arg(long, value_enum)]
         provider: Option<ScanProvider>,
+    },
+    /// Compare saved OSV and Grype matches for the same current inventory.
+    Correlate {
+        #[arg(long)]
+        target: i64,
     },
     /// Enrich stored matches and persist a new advisory evaluation.
     Evaluate {
@@ -428,6 +434,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::RunDue { .. }
             | Command::Exception { .. }
             | Command::Findings { .. }
+            | Command::Correlate { .. }
             | Command::Scan { .. }
             | Command::Evaluate { .. }
             | Command::Lifecycle { .. } => {
@@ -447,6 +454,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::RunDue { .. }
             | Command::Exception { .. }
             | Command::Findings { .. }
+            | Command::Correlate { .. }
             | Command::Scan { .. }
             | Command::Evaluate { .. }
             | Command::Lifecycle { .. } => {
@@ -532,6 +540,7 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
         Command::Exception { command } => {
             print_json(&store::exceptions::execute(store, command).await?)
         }
+        Command::Correlate { target } => print_json(&correlation::correlate(store, target).await?),
         Command::Findings { target, provider } => {
             let Some(scan) = store
                 .latest_scan(target, provider.map(ScanProvider::name))
