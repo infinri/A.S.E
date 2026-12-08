@@ -34,6 +34,47 @@ impl<'a> From<&'a MysqlInventory> for AdvisoryStore<'a> {
 }
 
 impl AdvisoryStore<'_> {
+    pub async fn risk_history(self, target: i64, after: i64) -> Result<serde_json::Value> {
+        use futures_util::TryStreamExt;
+        use serde_json::{Value, json};
+        use sqlx::QueryBuilder;
+
+        anyhow::ensure!(
+            target > 0 && after >= 0,
+            "invalid target or evaluation cursor"
+        );
+        let mut rows = Vec::new();
+        let mut next_after = None;
+        macro_rules! history {
+            ($db:expr) => {{
+                let mut query = QueryBuilder::new(
+                    "SELECT e.id,e.report FROM advisory_evaluations e
+                     JOIN provider_scans s ON s.id=e.scan_id
+                     JOIN inventory_snapshots i ON i.id=s.snapshot_id
+                     WHERE s.provider='OSV' AND i.target_id=");
+                query.push_bind(target).push(" AND e.id>").push_bind(after).push(" ORDER BY e.id LIMIT 11");
+                let mut results = query.build_query_as::<(i64,Vec<u8>)>().fetch(&$db.pool);
+                while let Some((id,bytes)) = results.try_next().await? {
+                    if rows.len() == 10 { next_after = rows.last().map(|row: &Value| row["evaluation"].clone()); break; }
+                    let report: Value = serde_json::from_slice(&bytes)?;
+                    let bindings = report["advisories"].as_array().into_iter().flatten()
+                        .filter(|entry| entry.get("business_policy").is_some() || entry.get("package_policies").is_some())
+                        .map(|entry| json!({"advisory":entry["advisory"]["id"],"assessment":entry["assessment"],
+                            "business_policy":entry["business_policy"],"package_policies":entry["package_policies"]}))
+                        .collect::<Vec<_>>();
+                    rows.push(json!({"evaluation":id,"scan":report["scan_id"],"observation":report["observation_id"],
+                        "observed_at_unix_seconds":report["observed_at_unix_seconds"],"reviews":bindings}));
+                }
+            }};
+        }
+        match self {
+            Self::Sqlite(db) => history!(db),
+            Self::Postgres(db) => history!(db),
+            Self::Mysql(db) => history!(db),
+        }
+        Ok(json!({"target":target,"evaluations":rows,"next_after":next_after}))
+    }
+
     pub async fn current_snapshot(self, target: i64) -> Result<Option<Snapshot>> {
         match self {
             Self::Sqlite(store) => store.current_snapshot(target).await,

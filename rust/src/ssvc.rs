@@ -37,7 +37,11 @@ struct Assessment {
 
 fn evaluate(path: &Path, cve: &str, mission: Option<&str>) -> Result<Value> {
     let bytes = crate::input::read_limited(path, crate::MAX_SBOM_BYTES)?;
-    let record: Value = serde_json::from_slice(&bytes)?;
+    evaluate_bytes(&bytes, cve, mission)
+}
+
+pub(crate) fn evaluate_bytes(bytes: &[u8], cve: &str, mission: Option<&str>) -> Result<Value> {
+    let record: Value = serde_json::from_slice(bytes)?;
     ensure!(
         crate::intelligence::is_cve(cve)
             && record["cveMetadata"]["cveId"] == cve
@@ -48,7 +52,7 @@ fn evaluate(path: &Path, cve: &str, mission: Option<&str>) -> Result<Value> {
         "expected a matching CVE 5.x record"
     );
     let mut report = json!({"cve":cve,"model":"CISA Coordinator 2.0.3",
-        "record_sha256":format!("{:x}", Sha256::digest(&bytes)),
+        "record_sha256":format!("{:x}", Sha256::digest(bytes)),
         "mission":mission, "decision":null, "scenarios":{}, "coverage":"missing_cisa_assessment"});
     if record["cveMetadata"]["state"] != "PUBLISHED" {
         report["coverage"] = json!("unpublished_record");

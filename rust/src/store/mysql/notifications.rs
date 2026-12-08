@@ -267,8 +267,8 @@ pub(super) async fn route_evaluation(
         return Ok(());
     };
     for (destination, threshold) in route.thresholds() {
-        let candidates: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
-            "SELECT occurrence.id, CONVERT(occurrence.advisory_id USING utf8mb4),
+        let candidates: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT occurrence.id, CONVERT(occurrence.advisory_id USING utf8mb4), CONVERT(occurrence.purl USING utf8mb4),
                     watermark.urgent_priority
              FROM advisory_occurrences AS occurrence
              LEFT JOIN notification_watermarks AS watermark
@@ -286,8 +286,11 @@ pub(super) async fn route_evaluation(
         .await?;
         let advances: Vec<_> = candidates
             .into_iter()
-            .filter_map(|(id, advisory, old)| {
-                let priority = *routing.priorities.get(advisory.as_str())?;
+            .filter_map(|(id, advisory, purl, old)| {
+                let priority = *routing
+                    .priorities
+                    .get(advisory.as_str())?
+                    .get(purl.as_str())?;
                 (priority >= threshold && old.is_none_or(|old| priority > old))
                     .then_some((id, priority))
             })
@@ -377,7 +380,10 @@ mod tests {
             withdrawn: false,
         };
         let routes = toml::from_str("[team]\np1 = ['security']\np0 = ['pager']")?;
-        let rank = std::collections::BTreeMap::from([("FIXTURE-1", 1)]);
+        let rank = std::collections::BTreeMap::from([(
+            "FIXTURE-1",
+            std::collections::BTreeMap::from([(purl, 1)]),
+        )]);
         let evidence = |priorities| EvaluationEvidence {
             grype_rollbacks: &[],
             matches: std::slice::from_ref(&occurrence),
@@ -475,7 +481,10 @@ mod tests {
         let exception = store
             .grant_exception(target, occurrence_id, 600, "tester", "fixture hold")
             .await?;
-        let escalated = std::collections::BTreeMap::from([("FIXTURE-1", 2)]);
+        let escalated = std::collections::BTreeMap::from([(
+            "FIXTURE-1",
+            std::collections::BTreeMap::from([(purl, 2)]),
+        )]);
         let suppressed = store
             .record_evaluation(target, &scan, duplicate, b"{}", evidence(&escalated), None)
             .await?;

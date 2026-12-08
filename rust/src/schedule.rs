@@ -207,6 +207,7 @@ pub async fn run_due<'a>(
                 lease.target_id,
                 provider,
                 Some((&lease, &config.notification_routes)),
+                &config.business_risk,
                 scan_id,
             )
             .await
@@ -415,7 +416,7 @@ mod tests {
         }
 
         fn supports(&self, purl: &str) -> bool {
-            purl.starts_with("pkg:npm/")
+            purl.starts_with("pkg:npm/") || purl.starts_with("pkg:golang/")
         }
 
         async fn scan(&self, purls: &[String]) -> Result<ScanReport> {
@@ -423,11 +424,14 @@ mod tests {
             let findings = if previous == 0 {
                 Vec::new()
             } else {
-                vec![Finding {
-                    purl: purls[0].clone(),
-                    id: "TEST-NEW".into(),
-                    modified: "2026-01-01T00:00:00Z".into(),
-                }]
+                purls
+                    .iter()
+                    .map(|purl| Finding {
+                        purl: purl.clone(),
+                        id: "TEST-NEW".into(),
+                        modified: "2026-01-01T00:00:00Z".into(),
+                    })
+                    .collect()
             };
             Ok(ScanReport {
                 provider: self.name(),
@@ -439,10 +443,11 @@ mod tests {
 
         async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>> {
             Ok(findings
-                .iter()
+                .first()
+                .into_iter()
                 .map(|finding| Advisory {
                     id: finding.id.clone(),
-                    aliases: vec![],
+                    aliases: vec!["GO-2025-1000".to_owned()],
                     modified: finding.modified.clone(),
                     withdrawn: None,
                     severity: vec![],
@@ -620,6 +625,244 @@ mod tests {
     #[ignore = "requires a dedicated TLS MariaDB database"]
     async fn mariadb_scheduled_local_publication_contract() -> Result<()> {
         mysql_local_contract("ASE_TEST_MARIADB_URL", "ASE_TEST_MARIADB_CA_FILE").await
+    }
+
+    #[tokio::test]
+    async fn approved_deployment_policy_routes_only_the_current_review() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let db = Store::open(&directory.path().join("ase.db")).await?;
+        exercise_approved_policy(crate::runtime::Database::Sqlite(db)).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated empty server database profile"]
+    async fn live_approved_deployment_policy() -> Result<()> {
+        let profile =
+            std::env::var_os("ASE_RISK_TEST_PROFILE").context("set ASE_RISK_TEST_PROFILE")?;
+        let config = Config::load(Some(std::path::Path::new(&profile)))?;
+        exercise_approved_policy(crate::runtime::Database::open(&config, None).await?).await
+    }
+
+    async fn exercise_approved_policy(db: crate::runtime::Database) -> Result<()> {
+        let inventory = db.inventory();
+        let target = inventory
+            .register_target(
+                "demo",
+                "demo",
+                Some("ops"),
+                crate::store::Registration::Target,
+            )
+            .await?
+            .id;
+        let snapshot = inventory
+            .import_inventory(
+                target,
+                INVENTORY,
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Deployed,
+            )
+            .await?;
+        let store = db.advisory();
+        let observation = snapshot.provenance.id;
+        let provider = ScriptedMatcher(Cell::new(1));
+        let permissions = WorkerPermissions {
+            allow_provider_upload: true,
+            allow_advisory_lookup: true,
+            trusted_local_providers: false,
+            refresh_source: None,
+        };
+        let profile = format!(
+            r#"
+[notifications.ops]
+provider = "webhook"
+endpoint_env = "ASE_TEST_UNUSED_WEBHOOK"
+allowed_host = "example.invalid"
+[notification_routes.ops]
+p0 = ["ops"]
+[[business_risk]]
+target = {target}
+observation = {observation}
+advisory = "TEST-NEW"
+approved_by = "operator"
+evidence_reference = "review/42"
+expires_at = "2100-01-01T00:00:00Z"
+policy = '{{"version":"payments-1","rules":[{{"name":"exposed","priority":"p0","when":{{"internet_exposed":true}}}}]}}'
+[business_risk.context]
+internet_exposed = true
+"#
+        );
+        let run = |profile: String| {
+            let provider = &provider;
+            let permissions = &permissions;
+            async move {
+                let config =
+                    Config::parse(profile.as_bytes(), std::path::Path::new("profile.toml"))?;
+                store
+                    .schedule_evaluation(target, 300, now()?, Some(observation))
+                    .await?;
+                let summary = run_due(store, 1, permissions, provider, &config).await?;
+                ensure!(summary.clean(), "{summary:?}");
+                let eval = summary.attempts[0].evaluation_id.unwrap();
+                let status = store.notification_deliveries(eval).await?;
+                let lifecycle = evaluation::lifecycle(store, target, 0, 1, true).await?;
+                let advisory = lifecycle["evaluation"]["report"]["advisories"][0].clone();
+                Ok::<_, anyhow::Error>((status, advisory))
+            }
+        };
+        let (status, out) = run(profile.replace("TEST-NEW", "TEST-OTHER")).await?;
+        assert!(status.is_empty());
+        assert!(out["business_policy"].is_null());
+        let (status, out) = run(profile.replace("2100-01-01", "2000-01-01")).await?;
+        assert!(status.is_empty());
+        assert_eq!(out["business_policy"]["status"], "unapplied");
+        assert_eq!(out["assessment"]["priority"], "undetermined");
+        let (status, out) = run(profile.clone()).await?;
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].urgent_priority, Some(2));
+        assert_eq!(out["assessment"]["priority"], "p0");
+        assert_eq!(
+            out["business_policy"]["decision"]["baseline"]["priority"],
+            "undetermined"
+        );
+        assert_eq!(
+            out["business_policy"]["decision"]["policy_version"],
+            "payments-1"
+        );
+        assert_eq!(out["business_policy"]["review"]["observation"], observation);
+        assert!(
+            run(profile.replace("payments-1", "payments-2"))
+                .await?
+                .0
+                .is_empty()
+        );
+        let history = store.risk_history(target, 0).await?;
+        assert_eq!(
+            history["evaluations"][2]["reviews"][0]["business_policy"]["decision"]["policy_version"],
+            "payments-1"
+        );
+        assert_eq!(
+            history["evaluations"][3]["reviews"][0]["business_policy"]["decision"]["policy_version"],
+            "payments-2"
+        );
+        assert_eq!(
+            store.risk_history(target + 1, 0).await?["evaluations"],
+            serde_json::json!([])
+        );
+        let directory = tempfile::tempdir()?;
+        let evidence_file = directory.path().join("review.json");
+        let purl = "pkg:golang/example.org/lib@v1.0.0";
+        let sibling = "pkg:golang/example.org/lib@v2.0.0";
+        let raw = serde_json::json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+            "components":[{"type":"library","name":"lib","purl":purl},{"type":"library","name":"lib","purl":sibling}]});
+        let new_snapshot = inventory
+            .import_inventory(
+                target,
+                &serde_json::to_vec(&raw)?,
+                2,
+                InventoryOrigin::Import,
+                InventoryContext::Deployed,
+            )
+            .await?;
+        let go_report = r#"{"config":{"protocol_version":"v1.0.0","scanner_name":"govulncheck","scan_mode":"source","scan_level":"symbol"}}
+{"finding":{"osv":"GO-2025-1000","trace":[{"module":"example.org/lib","version":"v1.0.0","package":"example.org/lib","function":"Parse"}]}}"#;
+        let bundle = serde_json::json!({"go_advisory":"GO-2025-1000","govulncheck":go_report});
+        let bytes = serde_json::to_vec(&bundle)?;
+        std::fs::write(&evidence_file, &bytes)?;
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let observation = new_snapshot.provenance.id;
+        let package_profile = format!(
+            r#"
+[notifications.ops]
+provider="webhook"
+endpoint_env="ASE_TEST_UNUSED_WEBHOOK"
+allowed_host="example.invalid"
+[notification_routes.ops]
+p0=["ops"]
+[[business_risk]]
+target={target}
+observation={observation}
+advisory="TEST-NEW"
+package_purl="{purl}"
+approved_by="reviewer"
+evidence_reference="build/12"
+expires_at="2100-01-01T00:00:00Z"
+policy='{{"version":"symbol-1","rules":[{{"name":"called symbol","priority":"p0","when":{{"reachable":true}}}}]}}'
+context={{}}
+evidence={{file={},sha256="{digest}"}}
+"#,
+            toml::Value::String(evidence_file.to_string_lossy().into_owned())
+        );
+        let run_package = |profile: String| {
+            let provider = &provider;
+            let permissions = &permissions;
+            async move {
+                let config =
+                    Config::parse(profile.as_bytes(), std::path::Path::new("profile.toml"))?;
+                store
+                    .schedule_evaluation(target, 300, now()?, Some(observation))
+                    .await?;
+                let summary = run_due(store, 1, permissions, provider, &config).await?;
+                ensure!(summary.clean(), "{summary:?}");
+                let id = summary.attempts[0].evaluation_id.unwrap();
+                let life = evaluation::lifecycle(store, target, 0, 100, true).await?;
+                Ok::<_, anyhow::Error>((life, store.notification_deliveries(id).await?))
+            }
+        };
+        let (life, status) = run_package(package_profile.replace(&digest, &"0".repeat(64))).await?;
+        assert!(status.is_empty());
+        assert_eq!(
+            life["evaluation"]["report"]["advisories"][0]["package_policies"][purl]["business_policy"]
+                ["status"],
+            "unapplied"
+        );
+        let occurrence = life["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["purl"] == purl)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        use crate::store::exceptions::{ExceptionCommand, execute};
+        let granted = execute(
+            store,
+            ExceptionCommand::Grant {
+                target,
+                occurrence,
+                for_seconds: 3600,
+                actor: "reviewer".into(),
+                reason: "watermark scope fixture".into(),
+            },
+        )
+        .await?;
+        let (life, status) = run_package(package_profile.clone()).await?;
+        assert!(
+            status.is_empty(),
+            "package-specific promotion reached sibling occurrence"
+        );
+        let entry = &life["evaluation"]["report"]["advisories"][0];
+        assert_eq!(entry["assessment"]["priority"], "undetermined");
+        assert_eq!(
+            entry["package_policies"][purl]["assessment"]["priority"],
+            "p0"
+        );
+        assert!(entry["package_policies"][sibling].is_null());
+        execute(
+            store,
+            ExceptionCommand::Revoke {
+                target,
+                exception: granted["id"].as_i64().unwrap(),
+                actor: "reviewer".into(),
+                reason: "review complete".into(),
+            },
+        )
+        .await?;
+        let (_, status) = run_package(package_profile).await?;
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].urgent_priority, Some(2));
+        Ok(())
     }
 
     #[tokio::test]

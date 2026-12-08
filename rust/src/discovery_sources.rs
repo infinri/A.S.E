@@ -8,6 +8,7 @@ use reqwest::{
 };
 
 mod git;
+pub(crate) use git::stage_manifests;
 mod registry;
 mod repository;
 use serde::Deserialize;
@@ -376,7 +377,16 @@ pub(crate) async fn resolve_image(source: &str) -> Result<Value> {
     Ok(json!({"source": source, "sources": [format!("container:{identity}")]}))
 }
 
-pub(crate) async fn catalog(source: &str, page: u32, after_tag: Option<&str>) -> Result<Value> {
+pub(crate) async fn catalog(
+    source: &str,
+    page: u32,
+    after_tag: Option<&str>,
+    include_subgroups: bool,
+) -> Result<Value> {
+    ensure!(
+        !include_subgroups || source.starts_with("gitlab:"),
+        "--include-subgroups requires a GitLab group"
+    );
     ensure!(
         after_tag.is_none() || source.starts_with("container:"),
         "--after-tag requires an OCI registry"
@@ -432,6 +442,10 @@ pub(crate) async fn catalog(source: &str, page: u32, after_tag: Option<&str>) ->
         if !authenticated {
             url.query_pairs_mut().append_pair("visibility", "public");
         }
+        if include_subgroups {
+            url.query_pairs_mut()
+                .append_pair("include_subgroups", "true");
+        }
         url.query_pairs_mut()
             .append_pair("with_shared", "false")
             .append_pair("order_by", "id")
@@ -452,7 +466,16 @@ pub(crate) async fn catalog(source: &str, page: u32, after_tag: Option<&str>) ->
                 .rsplit_once('/')
                 .context("invalid project path")?;
             ensure!(
-                namespace.eq_ignore_ascii_case(group) && segment(project),
+                (namespace.eq_ignore_ascii_case(group)
+                    || (include_subgroups
+                        && namespace
+                            .get(..group.len())
+                            .is_some_and(|s| s.eq_ignore_ascii_case(group))
+                        && namespace
+                            .get(group.len()..)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                        && namespace.split('/').all(segment)))
+                    && segment(project),
                 "project outside requested GitLab group"
             );
             sources.push(format!("gitlab:{namespace}/{project}"));

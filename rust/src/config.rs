@@ -38,6 +38,7 @@ pub struct Config {
     pub worker: WorkerConfig,
     pub notifications: BTreeMap<String, Destination>,
     pub notification_routes: NotificationRoutes,
+    pub business_risk: Vec<crate::risk_policy::Activation>,
 }
 
 #[derive(Debug, Default, Deserialize)]

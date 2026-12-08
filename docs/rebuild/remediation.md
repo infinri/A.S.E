@@ -299,3 +299,80 @@ Each duration covers the complete CLI contract on its own fresh database.
 | MySQL 8.4.10 | 19.00s | 18.77s |
 | MariaDB 11.4.14 LTS | 21.68s | 20.43s |
 | MariaDB 11.8.9 | 18.84s | 18.49s |
+
+## Plan a repository update
+
+Use a current Grype report on the selected inventory. The CLI, dashboard and authenticated API use the same planner.
+
+```sh
+ase remediation-plan --target 1 --advisory GHSA-m5pq-gvj9-9vr8 --purl pkg:cargo/regex@1.5.4
+```
+
+The planner requires a direct application-package match, the exact version in the selected snapshot, and one higher stable fix version reported by Grype. Cargo and npm findings can produce a Renovate package rule. Ambiguous matches, unsupported packages, changed selections and stale catalogs return an unknown result. A candidate remains unverified until the repository's package manager updates its lockfile and CI passes.
+
+Review the generated rule under the target repository's Renovate `packageRules` using a separately authorized remediation identity. Review the effective repository configuration, including any vulnerability-alert overrides. The rule scopes the package and current version, requests a lockfile update within manifest constraints, requires dashboard approval and disables automatic merge. The CLI emits a plan locally. Repository operators control PR creation, CI and deployment. After rollout, use the deployed-inventory verification above. [Renovate configuration](https://docs.renovatebot.com/configuration-options/)
+
+For API access, send a GET to `/api/targets/{target}/remediation-plan` with URL-encoded `advisory` and `purl` query parameters. The dashboard exposes **Plan update** in each finding's remediation column.
+
+### Reproduce exposure and plan database parity
+
+Run the fixture with a local binary. To qualify server backends, pass freshly created, empty test database profiles. The fixture seeds SQLite, copies the same rows through A.S.E.'s database transfer command, and checks each backend using the public CLI.
+
+```sh
+python3 rust/qualification/exposure.py target/debug/ase postgres-test.toml mysql-test.toml mariadb-test.toml
+```
+
+SQLite and all seven TLS server profiles passed on December 8, 2026. The server versions were PostgreSQL 16.15, 17.12 and 18.4, MySQL 8.0.44 and 8.4.10, and MariaDB 11.4.14 and 11.8.9. Four targets contained the captured regex inventory and stored advisory reports. The replay uses a synthetic current catalog timestamp to exercise the candidate path. The repository compatibility result remained unknown. The selected package produced a review-only Renovate candidate at 1.5.5, while an absent package produced an unknown plan. The current observation was overdue on the one-day SLA. The target with a superseding OSV scan retained historical evidence and unknown SLA status. Pagination excluded the first occurrence after its cursor. Synthetic remediation episodes exercised the resolved status and a fresh SLA deadline on reopening.
+
+### Run the scoped Renovate workflow
+
+For a registered GitHub or GitLab repository, export a complete self-hosted
+configuration on a trusted remediation runner. Use a protected runner directory
+outside the checkout. This example assumes the directory already exists.
+
+```sh
+ase renovate-config --target 1 --advisory GHSA-m5pq-gvj9-9vr8 \
+  --purl pkg:cargo/regex@1.5.4 > "$RUNNER_PRIVATE_DIR/config.json"
+RENOVATE_CONFIG_FILE="$RUNNER_PRIVATE_DIR/config.json" renovate
+```
+
+The default config requests a full dry run. Review the scan ID, target,
+candidate version and Renovate output. To authorize the workflow, repeat
+the export with `--approve-scan <reviewed-scan-id>`. Use `--reviewer team:engineering` for a GitHub team or `--reviewer <username>` for a repository reviewer. The option is repeatable. Run Renovate with a
+separate least-privilege bot credential scoped to that repository. The
+approval dashboard issue tracks the candidate and allows a maintainer to
+request its PR. Run the bot again to process the approval. Require the
+repository's build, tests and dependency gate in branch protection. A
+passing PR moves the plan to review. Verified resolution requires the
+separate deployed evidence described above.
+
+The export scopes Renovate to one repository, manager and advisory plan.
+It disables unrelated packages, repository configuration, automatic merge,
+stale branch pruning, scripts, plugins and post-upgrade commands. Use a
+clean bot environment with operator-managed global configuration. Avoid
+additional presets or environment overrides that broaden its permissions.
+[Self-hosted Renovate configuration](https://docs.renovatebot.com/self-hosted-configuration/)
+
+### Synchronize an existing GitHub issue
+
+Preview the label decision locally using a registered GitHub repository target, its occurrence ID and an existing issue number. Inspect the repository, episode, and desired label state in the result.
+
+```sh
+ase sync-ticket --target 1 --occurrence 3 --issue 17
+```
+
+Add the returned `binding` marker on its own line in the intended issue's body. The marker binds that repository and issue number to the selected target, occurrence, provider, advisory and versioned package. Provision a dedicated fine-grained credential for the selected repository with Issues write permission. Load it through the secret manager as `ASE_TICKET_TOKEN` and set `ASE_TICKET_SCOPE` to the exact registered source, such as `github:example/app`. Reserve this credential for ticket synchronization within the owning organization.
+
+```sh
+ase sync-ticket --target 1 --occurrence 3 --issue 17 --apply
+```
+
+A.S.E. checks the issue number, repository, binding and issue type before editing labels. Verified resolution adds `ase:verified-resolved`. Verified reopening removes that label. An occurrence with no verified episode has an unknown decision and cannot update an issue. Repeating a completed synchronization reports `already_synchronized`. The command preserves the issue body, open or closed state, assignees and other labels. If the local episode changes during the request, the command reports the race. Run it again to reconcile. [GitHub issue labels API](https://docs.github.com/en/rest/issues/labels)
+
+The controlled loopback fixture exercised add, retry and removal. Mismatched repositories and issue numbers, pull requests, and missing or duplicate bindings all failed before mutation. Run `cargo test --locked --bin ase ticket::` to replay it. The database parity fixture above also checks preview decisions for unresolved, resolved and reopened occurrences.
+
+Renovate 45.23.2 accepted the generated GitHub configuration in strict
+global-config validation. A local Cargo resolver trial on the same labelled
+regex pair rejected the exact 1.5.4 constraint without modifying its lockfile,
+then resolved 1.5.5 inside a compatible `~1.5.4` constraint. The repository's
+actual constraints and CI remain part of each review.

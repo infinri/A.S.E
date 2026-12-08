@@ -12,6 +12,10 @@ use crate::runtime::Database;
 const TABLES: &[(&str, &str)] = &[
     ("targets", "id name source owner created_at"),
     (
+        "api_audit",
+        "id started_at finished_at principal request_method route_template resource_ids http_status",
+    ),
+    (
         "inventory_snapshots",
         "id target_id digest raw component_count created_at",
     ),
@@ -105,7 +109,8 @@ fn kind(column: &str) -> Kind {
         "name" | "source" | "owner" | "origin" | "context" | "provider" | "purl"
         | "advisory_id" | "state" | "granted_by" | "reason" | "revoked_by"
         | "revocation_reason" | "destination" | "idempotency_key" | "last_outcome"
-        | "package_key" | "advisory_modified" => Kind::Text,
+        | "package_key" | "advisory_modified" | "principal" | "request_method"
+        | "route_template" | "resource_ids" => Kind::Text,
         _ => Kind::Number,
     }
 }

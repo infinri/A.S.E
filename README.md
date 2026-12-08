@@ -17,7 +17,8 @@ the Slack channel of the team that owns it, ranked by real-world exploitability.
 ## Rust rebuild preview
 
 The standalone Rust development preview is documented in [the quick start](docs/rebuild/quick-start.md).
-See the [implementation ledger](docs/rebuild/implementation.md) for milestone and acceptance status.
+The preview supports [commit security gates](docs/rebuild/ci.md), [business-risk policies](docs/rebuild/v3-risk-evidence.md), [reviewed remediation workflows](docs/rebuild/remediation.md) and [isolated organization deployments](docs/rebuild/organization-deployment.md).
+See the [implementation ledger](docs/rebuild/implementation.md) for milestone status and the [V2 owner guide](docs/rebuild/v2-owner-acceptance.md) for outstanding release acceptance.
 
 ## How it fits together
 

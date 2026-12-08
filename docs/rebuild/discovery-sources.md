@@ -39,6 +39,21 @@ The command validates the entire page before inserting targets in one transactio
 
 The batch contract passed on SQLite, PostgreSQL 18, MySQL 8.0.44 and MariaDB 11.4.14 with SQLx 0.9.1. It covers malformed entries, replay, exact source matching, owner preservation and four concurrent imports. SQLite also exercised a database error after insertion began and verified rollback. To reproduce, run `python3 rust/tests/fixtures/catalog_batch.py target/debug/ase`. Add `--config PROFILE.toml` for a fresh, dedicated server database.
 
+## Synchronize an organization
+
+Run a one-time catalog sync with the read-only credential supplied through your secret manager. Each run registers every visible page and assigns the supplied owner to new targets. Existing target ownership and schedules are preserved. The output records per-page counts. Each page commits independently, so a retry after a catalog failure safely picks up newly visible repositories.
+
+```sh
+export ASE_SOURCE_SCOPE=github:example-org
+ase sync-repositories "$ASE_SOURCE_SCOPE" --owner platform --allow-source-lookup
+export ASE_SOURCE_SCOPE=gitlab:example-group
+ase sync-repositories "$ASE_SOURCE_SCOPE" --include-subgroups --owner platform --allow-source-lookup
+```
+
+GitLab includes directly owned projects by default. The subgroup option includes descendants of the requested namespace. Results reflect the repositories visible to the credential at lookup time. Catalog pages can change during a run. Repeat the command to enroll later additions. A repository disappearing from the catalog retains its local history.
+
+For a generic Git host, supply the authorized clone URLs from the host’s own catalog in an `add-batch` manifest. The [commit gate](ci.md) reads immutable revisions from any local Git clone, including CI checkouts on these providers.
+
 ## Capture an inventory
 
 Use the target ID returned by `add`.

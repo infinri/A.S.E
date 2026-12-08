@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>A.S.E. Operations</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
 <body><header><strong>A.S.E.</strong> Operations</header><main>
 <h1>Monitoring dashboard</h1>
-<form id="login"><label>Operator token <input type="password" id="token" required autocomplete="off"></label><button>Connect</button></form>
+<form id="login"><label>API token <input type="password" id="token" required autocomplete="off"></label><button>Connect</button></form>
 <p role="status" id="status"></p>
 <section id="workspace" hidden><nav aria-label="Session"><button id="refresh">Refresh</button><button id="disconnect">Disconnect</button></nav>
 <h2>Operational health</h2><div id="health"></div>
@@ -12,6 +12,14 @@
 <form id="routeForm"><label>Owner <input name="owner" list="routeOwners" required></label><datalist id="routeOwners"></datalist>
 <label>P0 only <select name="p0" multiple></select></label><label>P0 and P1 <select name="p1" multiple></select></label>
 <button>Save route</button><button name="remove" type="button">Remove route</button></form></details>
+<details><summary>Simulate business risk</summary>
+<form id="riskForm">
+<label>Priority signals (JSON)<textarea name="signals" required>{}</textarea></label>
+<label>Policy file <input type="file" name="policy" accept=".json,application/json" required></label>
+<label>Deployment context file <input type="file" name="context" accept=".json,application/json" required></label>
+<label>CISA CVE record (optional) <input type="file" name="ssvc_record" accept=".json,application/json"></label>
+<label>govulncheck stream (optional) <input type="file" name="govulncheck"></label>
+<button>Simulate priority</button></form><pre id="riskResult"></pre></details>
 <h2>Monitoring targets</h2><label>Target <select id="target"></select></label>
 <details><summary>Register target</summary>
 <form id="registerForm">
@@ -20,6 +28,13 @@
 <label>Owner <input name="owner"></label>
 <label>Declared technology version <input name="version"></label>
 <button>Register</button></form></details>
+<details id="inventoryPolicyControls" hidden><summary>Inventory policy</summary>
+<form id="inventoryPolicyForm">
+<label>Policy file <input type="file" name="policy" accept=".json,application/json" required></label>
+<label>As of <input type="date" name="asOf" required></label>
+<label>Evaluate <select name="scope"><option value="combined">License and lifecycle</option><option value="license">License</option><option value="lifecycle">Lifecycle</option></select></label>
+<button>Evaluate inventory</button>
+</form><pre id="inventoryPolicyResult"></pre></details>
 <template id="targetControls"><section>
 <form class="assignment"><label>Target owner <input name="owner" required></label><button>Save owner</button></form>
 <details><summary>Configure recurring schedule</summary>

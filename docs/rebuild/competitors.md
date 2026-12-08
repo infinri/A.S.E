@@ -152,3 +152,32 @@ Run the fixture with a profile containing absolute Syft, Grype and cache paths. 
 python3 rust/bench/rustsec.py --ase /path/to/ase --config /path/to/providers.toml \
   --cargo-audit /path/to/cargo-audit --rustsec /path/to/advisory-db
 ```
+
+### Remaining gaps at the V3 integration checkpoint
+
+| Area and reference products | A.S.E. capability at this checkpoint | Material gap or validation still due |
+| --- | --- | --- |
+| Reachability and exploitability (Mend, Endor Labs, Semgrep, Snyk) | Go called-symbol evidence from govulncheck, KEV/EPSS and mission-aware SSVC feed explainable decisions. [Go evidence](go-reachability.md) · [Risk policy](v3-risk-evidence.md) | Additional ecosystems and build/deployment-bound reachability need implementation. Real commercial result sets require authorized tenants. |
+| Supply-chain and binary analysis (Socket, Safety, Black Duck, Scorecard) | Direct OSV malicious-package matches enter existing urgent routing. Digest and publisher checks verify scoped evidence. [Malicious-package evidence](v3-risk-evidence.md#malicious-package-reports) · [Provenance](provider-provenance.md) | Behavioral malware, binary component identification and repository posture have distinct coverage. No measured commercial parity exists for those capabilities. |
+| Enterprise policy and portfolio (Dependency-Track, Sonatype, JFrog, GitLab) | Dependency paths, inventory policy simulation, current/historical exposure, owner/SLA evidence and publisher-scoped VEX. [Policy](v3-risk-evidence.md) · [Exposure](remediation.md#reproduce-exposure-and-plan-database-parity) | End-to-end organizational isolation, richer policy administration and ecosystem-specific license/lifecycle coverage remain incomplete. |
+| Remediation and PR gates (Renovate, Dependabot, GitHub Code Security) | Candidate and approval-bound Renovate configuration, commit-scoped SARIF, and deployed-snapshot resolution/reopening. [Repository workflow](remediation.md#run-the-scoped-renovate-workflow) · [CI gates](ci.md) | Validate real private PRs, provider permissions, ticket/team synchronization and deployment receipts. A passing PR gate alone cannot close a deployed vulnerability. |
+
+For cloud products, acquire consent and licensed access before sending private inputs. Record each product's tier, version or service date, data sent, and covered ecosystems when executing the owner trial. Record unavailable evidence as unknown. [Owner acceptance](v2-owner-acceptance.md)
+
+### Commit gate against direct Syft and Grype
+
+On December 8, 2026, both paths consumed identical regular Cargo.lock bytes from two local commits, one with regex 1.5.4 and one with the first published fix at 1.5.5. Both used Syft 1.57.2, Grype 0.122.0 and the preseeded catalog built at 06:21:43 UTC (schema v6.1.10). Direct Syft discovered the versioned components. Direct Grype returned exactly GHSA-m5pq-gvj9-9vr8 on 1.5.4 and zero findings on 1.5.5. A.S.E. used the same engines and reached both labelled outcomes. [RustSec fixture label](https://github.com/RustSec/advisory-db/blob/35cac1c5054654c38bccc4e77818412dd03f1f3d/crates/regex/RUSTSEC-2022-0013.md)
+
+| Linux x86-64 workload | Wall time | Maximum RSS |
+| --- | ---: | ---: |
+| Four direct invocations, Syft followed by Grype for each revision | 7.07 s total | 187,824 KiB |
+| A.S.E. comparison introducing 1.5.4, including two SBOMs exported to tar | 12.56 s | 183,336 KiB |
+| A.S.E. comparison with 1.5.5 as the repaired candidate | 11.66 s | 191,888 KiB |
+
+The direct arm read lockfiles extracted from the Git objects. The A.S.E. arm read the commit trees, staged regular manifests, verified provider executable hashes, scanned both revisions, and produced a deterministic package/advisory delta with a source manifest URI. The first gate blocked the newly introduced advisory. The repaired candidate and an unchanged vulnerable baseline both passed the new-finding policy. Only the fixed inventory demonstrates the labelled fix. No deployment was observed.
+
+Each row is one host observation during development with shared OS caches and an A.S.E. debug build. GNU time reports elapsed time and maximum RSS for each command. Direct time sums the four sequential commands and the RSS value is their maximum. Measurements exclude Git fixture creation, installation and catalog downloads. The native path requires A.S.E., two configured executable pins, Git objects and a local Grype cache. The direct path requires the two provider executables, input directories and the same cache. Neither arm requires a running database server. This single labelled advisory does not estimate ecosystem-wide detection accuracy.
+
+```sh
+python3 rust/qualification/ci.py /absolute/path/to/ase --config /absolute/path/to/providers.toml --benchmark
+```

@@ -56,6 +56,8 @@ def main():
                 INSERT INTO evaluation_schedules VALUES (401,3600,1,600,620,100,200,200,99,3,17,403,0,1,1);
                 INSERT INTO notification_deliveries VALUES
                     (410,407,'ops','0123456789abcdef0123456789abcdef','failed',5,100,NULL,NULL,220,222,'attempts_exhausted',2);
+                INSERT INTO api_audit VALUES (412,1,2,'auditor','POST','/api/profile','{}',403),
+                    (413,3,NULL,'operator','POST','/api/targets','{}',NULL);
                 INSERT INTO notification_watermarks VALUES (408,'ops',2),(408,'OPS',1);
                 INSERT INTO advisory_remediations VALUES
                     (411,408,'pkg:npm/transfer',406,405,'2026-01-01',X'5b5d','2026-01-02T12:34:56.789Z',407,405);
@@ -151,7 +153,7 @@ def main():
         expected = run(src, "migrate-database", "--to-config", dst)
         if args.scale:
             print(f"Transferred 8,192 additional targets and 128 MiB in {time.monotonic()-start:.2f}s", flush=True)
-        assert len(expected) == 12 and all(v["rows"] for v in expected.values())
+        assert len(expected) == 13 and all(v["rows"] for v in expected.values())
         prev = dst
         for target in [*args.profiles, profile("final")]:
             evidence = run(prev, "migrate-database", "--to-config", target)

@@ -76,6 +76,8 @@ def qualify(binary, root, offline, verify_service):
     assert profile.read_bytes() == original
     for provider in ("syft", "grype"):
         run("provider", "verify", provider)
+    subprocess.run([sys.executable, Path(__file__).with_name("ci.py"), binary, "--config", profile],
+                   check=True, timeout=900)
     if platform.system() == "Linux":
         syft, = (root / "ase-providers").glob("syft-*")
         subprocess.run([sys.executable, Path(__file__).with_name("private_registry.py"),

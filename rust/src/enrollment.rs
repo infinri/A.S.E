@@ -59,7 +59,21 @@ pub(crate) async fn refresh(
             bulk::register_sources(db.inventory(), sources, count, None).await?,
         ]);
     }
-    let organization = organization.context("select a root or organization")?;
+    refresh_organization(
+        db,
+        organization.context("select a root or organization")?,
+        None,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn refresh_organization(
+    db: &Database,
+    organization: &str,
+    owner: Option<&str>,
+    include_subgroups: bool,
+) -> Result<Vec<bulk::Receipt>> {
     ensure!(
         ["github:", "gitlab:", "bitbucket:", "azure:"]
             .iter()
@@ -69,9 +83,9 @@ pub(crate) async fn refresh(
     let mut page = 1;
     let mut receipts = Vec::new();
     loop {
-        let data = discovery_sources::catalog(organization, page, None).await?;
+        let data = discovery_sources::catalog(organization, page, None, include_subgroups).await?;
         let sources = serde_json::from_value(data["sources"].clone())?;
-        receipts.push(bulk::register_page(db.inventory(), sources, None).await?);
+        receipts.push(bulk::register_page(db.inventory(), sources, owner).await?);
         if data["next_page"].is_null() {
             break;
         }

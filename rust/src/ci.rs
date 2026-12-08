@@ -1,0 +1,253 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use git2::{Oid, Repository};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::grype::{Finding, GrypeReport};
+use crate::provider_setup::{LocalProvider, LocalProviders};
+
+#[derive(clap::Args)]
+pub(crate) struct Options {
+    /// Local repository containing both commit objects.
+    #[arg(long, default_value = ".")]
+    repository: PathBuf,
+    /// Full baseline commit SHA-1 from trusted CI metadata.
+    #[arg(long, value_parser = commit)]
+    base: Oid,
+    /// Full candidate commit SHA-1 from trusted CI metadata.
+    #[arg(long, value_parser = commit)]
+    head: Oid,
+    /// Save both exact CycloneDX inputs to a new tar archive.
+    #[arg(long)]
+    inventory_archive: Option<PathBuf>,
+    /// Authorize verified local Syft and Grype with the configured offline cache.
+    #[arg(long)]
+    trusted_local_providers: bool,
+}
+
+fn commit(value: &str) -> Result<Oid> {
+    ensure!(value.len() == 40, "expected full Git commit SHA-1");
+    Ok(Oid::from_str(value)?)
+}
+
+struct Snapshot {
+    commit: Oid,
+    report: GrypeReport,
+    inventory: Vec<u8>,
+    paths: BTreeMap<String, String>,
+}
+
+async fn scan(path: &Path, revision: Oid, providers: &LocalProviders) -> Result<Snapshot> {
+    let directory = tempfile::tempdir()?;
+    let paths = {
+        let repo = Repository::open(path)?;
+        let object = repo.find_commit(revision).context("missing CI commit")?;
+        crate::discovery_sources::stage_manifests(&repo, object.tree_id(), directory.path(), true)?
+    };
+    let (syft, digest) = providers.executable(LocalProvider::Syft, None, None)?;
+    let raw = crate::discovery::discover_git_manifests(
+        directory.path(),
+        syft,
+        digest,
+        "ci-repository",
+        &revision.to_string(),
+    )
+    .await?;
+    let (grype, digest) = providers.executable(LocalProvider::Grype, None, None)?;
+    let report =
+        crate::grype::scan_cyclonedx(&raw, grype, digest, providers.grype_cache(None)?).await?;
+    ensure!(
+        report.coverage.inventory_components > 0,
+        "unknown coverage: commit {revision} has no inventoried dependencies"
+    );
+    ensure!(
+        report.coverage.provider_ignored_matches == 0,
+        "unknown coverage: Grype ignored matches for {revision}"
+    );
+    Ok(Snapshot {
+        commit: revision,
+        inventory: raw,
+        report,
+        paths,
+    })
+}
+
+fn identity(finding: &Finding) -> [&str; 6] {
+    let artifact = &finding.artifact;
+    [
+        &finding.vulnerability.namespace,
+        &finding.vulnerability.id,
+        &artifact.package_type,
+        &artifact.name,
+        &artifact.version,
+        artifact.purl.as_deref().unwrap_or(""),
+    ]
+}
+
+fn manifest_uri(path: &str) -> Option<String> {
+    if path.split('/').any(|name| matches!(name, "" | "." | "..")) {
+        return None;
+    }
+    let mut url = reqwest::Url::parse("https://repository.invalid/").ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .extend(path.split('/'));
+    Some(format!(".{}", url.path()))
+}
+
+fn compare(base: &Snapshot, head: &Snapshot) -> Result<(Value, bool)> {
+    ensure!(
+        base.report.database.built == head.report.database.built
+            && base.report.database.schema_version == head.report.database.schema_version
+            && base.report.provider_version == head.report.provider_version,
+        "provider or advisory database changed during CI comparison"
+    );
+    let existing: BTreeSet<_> = base.report.findings.iter().map(identity).collect();
+    let mut introduced = BTreeMap::new();
+    for finding in &head.report.findings {
+        let key = identity(finding);
+        if existing.contains(&key) {
+            continue;
+        }
+        let (example, paths) = introduced.entry(key).or_insert((finding, BTreeSet::new()));
+        ensure!(
+            example.vulnerability.severity == finding.vulnerability.severity,
+            "conflicting provider severity for one finding"
+        );
+        for loc in finding.artifact.locations.iter().flatten() {
+            if let Some(uri) = head
+                .paths
+                .get(loc.path.replace('\\', "/").trim_start_matches('/'))
+                .and_then(|p| manifest_uri(p))
+            {
+                paths.insert(uri);
+            }
+        }
+    }
+    let mut results = vec![];
+    for (key, (finding, paths)) in introduced {
+        let fingerprint = Sha256::digest(serde_json::to_vec(&key)?);
+        let locations: Vec<_> = paths
+            .into_iter()
+            .map(|uri| {
+                json!({
+                    "physicalLocation": {"artifactLocation": {"uri": uri}}
+                })
+            })
+            .collect();
+        results.push(json!({
+            "ruleId": finding.vulnerability.id, "baselineState": "new", "level": "error",
+            "message": {"text": format!("{} affects {} {} ({})", finding.vulnerability.id,
+                finding.artifact.name, finding.artifact.version, finding.vulnerability.severity)},
+            "partialFingerprints": {"asePackageAdvisory/v1": format!("{fingerprint:x}")},
+            "locations": locations,
+            "properties": {"namespace": key[0], "packageType": key[2], "package": key[3],
+                "version": key[4], "purl": finding.artifact.purl, "severity": finding.vulnerability.severity,
+                "fix": finding.vulnerability.fix}
+        }));
+    }
+    let blocked = !results.is_empty();
+    Ok((
+        json!({
+            "$schema":"https://json.schemastore.org/sarif-2.1.0.json", "version":"2.1.0",
+            "runs":[{"tool":{"driver":{"name":"A.S.E. CI", "version": env!("CARGO_PKG_VERSION")}},
+                "properties":{"baseCommit":base.commit.to_string(), "headCommit":head.commit.to_string(),
+                  "baseInventorySha256":format!("{:x}", Sha256::digest(&base.inventory)),
+              "headInventorySha256":format!("{:x}", Sha256::digest(&head.inventory)),
+              "provider":head.report.provider, "providerVersion":head.report.provider_version,
+                  "database":head.report.database, "baseCoverage":base.report.coverage,
+                  "headCoverage":head.report.coverage, "policy":"deny-new-package-advisories"},
+                "results":results}]
+        }),
+        blocked,
+    ))
+}
+
+pub(crate) async fn run(options: Options, providers: &LocalProviders) -> Result<()> {
+    ensure!(
+        options.trusted_local_providers,
+        "authorize offline providers with --trusted-local-providers"
+    );
+    let base = scan(&options.repository, options.base, providers).await?;
+    let head = scan(&options.repository, options.head, providers).await?;
+    let (sarif, blocked) = compare(&base, &head)?;
+    if let Some(path) = options.inventory_archive {
+        let path = std::path::absolute(path)?;
+        let mut file = tempfile::NamedTempFile::new_in(
+            path.parent().context("expected an archive filename")?,
+        )?;
+        let mut tar = tar::Builder::new(file.as_file_mut());
+        for (name, snapshot) in [("base", &base), ("head", &head)] {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(0o600);
+            header.set_size(snapshot.inventory.len() as u64);
+            tar.append_data(
+                &mut header,
+                format!("{name}-{}.cdx.json", snapshot.commit),
+                snapshot.inventory.as_slice(),
+            )?;
+        }
+        tar.into_inner()?;
+        file.persist_noclobber(path)
+            .context("publishing inventory archive")?;
+    }
+    crate::print_json(&sarif)?;
+    ensure!(
+        !blocked,
+        "CI policy blocked newly observed package advisories"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(version: &str) -> Snapshot {
+        let report = serde_json::from_value(json!({
+            "provider": "grype", "provider_version": "0.122.0",
+            "database": {"schema_version":"v6","built":"2026-12-08T00:00:00Z"},
+            "coverage":{"inventory_components":1,"provider_matches":1,"provider_ignored_matches":0},
+            "findings":[{"vulnerability":{"namespace":"test","id":"TEST-1","severity":"Unknown",
+                  "fix":{"state":"unknown","versions":null}},
+                "artifact":{"type":"npm","name":"example","version":version,
+                    "purl":null,"locations":[{"path":"/abc/package-lock.json"}]},
+                "match_types":["exact-direct-match"]}]
+        }))
+        .unwrap();
+        Snapshot {
+            commit: Oid::ZERO_SHA1,
+            inventory: vec![],
+            report,
+            paths: BTreeMap::from([(
+                "abc/package-lock.json".into(),
+                "space #1/package-lock.json".into(),
+            )]),
+        }
+    }
+
+    #[test]
+    fn commit_gate_uses_stable_versioned_identity_and_rejects_different_databases() {
+        let base = snapshot("1");
+        let mut head = snapshot("2");
+        assert!(!compare(&base, &base).unwrap().1);
+        let duplicate =
+            serde_json::from_value(serde_json::to_value(&head.report.findings[0]).unwrap())
+                .unwrap();
+        head.report.findings.push(duplicate);
+        let (sarif, blocked) = compare(&base, &head).unwrap();
+        assert!(blocked);
+        let results = sarif["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "./space%20%231/package-lock.json"
+        );
+        head.report.database.built = "later".into();
+        assert!(compare(&base, &head).is_err());
+    }
+}

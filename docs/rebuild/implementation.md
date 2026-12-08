@@ -674,3 +674,29 @@ The V2 acceptance classifications above still apply. This checkpoint adds offlin
 | VEX | Read-only CycloneDX claim matching with exact advisory, versioned package identity and declared product context. The issuer remains unverified. [VEX usage](v3-risk-evidence.md) |
 
 Open V3 milestones include runtime reachability evidence, malicious-package and build provenance intelligence, organization-wide correlation, approved repository remediation, enterprise identity and isolation, SLAs, audit and restricted-network deployment qualification. The scope and release gates in the V3 work order remain in effect.
+
+### Merged baseline and V3 enterprise workflows
+
+Master `b7cd373e342934f98d32ef6bcf7292ce05729640` contains the tips of PRs 33 and 34. Its Git tree matches the final stacked PR. The two original PR native matrices passed. The consolidated [V2 owner acceptance guide](v2-owner-acceptance.md) tracks the five outstanding owner decisions.
+
+| Workflow | Implemented and exercised |
+| --- | --- |
+| Security intelligence | Offline source-level Go call evidence, active and withdrawn OSV malicious-package reports, publisher-pinned CycloneDX VEX, Sigstore integrity and signed build provenance. The originating providers own these detections and attestations. [Go evidence](go-reachability.md) · [Artifact evidence](provider-provenance.md) |
+| Business priority | Existing P0/P1 evaluation with versioned policy, SSVC, explicitly scoped business facts and explainable unknowns. Approved, current deployed evidence can raise notification priority. The CLI, authenticated API and dashboard share evaluation logic. [Risk policy and history](v3-risk-evidence.md) |
+| Repository workflows | Read-scoped catalog synchronization, Git commit inventories and pull-request gates using offline Syft and Grype. SARIF connects introduced findings to known manifest paths. GitHub Actions, GitLab CI, Jenkins and generic examples use the same command. [Catalogs](discovery-sources.md) · [CI qualification](ci.md) |
+| Inventory policy | SPDX requirements and exact product lifecycle evidence can block a gate, including uncertain inputs. [License and lifecycle policy](inventory-policy.md) |
+| Remediation | Current exact Cargo/npm Grype matches can produce a bounded Renovate dry run. Reviewed scan selection enables a dashboard approval and repository PR workflow. Team review, CI and the deployed fix/reopen check remain distinct steps. Existing GitHub issues can synchronize a dedicated label to a verified episode. [Update plans and ticket binding](remediation.md) |
+| Enterprise operations | Per-organization instances, target grants, team membership, read-only auditors, OIDC gateway integration, scoped API credentials, API mutation auditing and paged evidence exports. Exact advisory lookup spans targets within one database. Deadlines use the first observed or verified reopened episode. [Organization deployment](organization-deployment.md) · [SSO](oidc-gateway.md) · [Database qualification](database-transfer.md) |
+| Competitive evidence | A labelled two-commit comparison records detection, wall time, peak memory and fixed-candidate outcome for the direct providers and A.S.E. [Results and material gaps](competitors.md#commit-gate-against-direct-syft-and-grype) |
+
+The seeded cross-target and remediation fixture passed on SQLite, PostgreSQL 16.15, 17.12 and 18.4, MySQL 8.0.44 and 8.4.10, and MariaDB 11.4.14 and 11.8.9. Audit and policy history survived populated transfers. The isolated organization fixture exercised two live APIs with overlapping target IDs and distinct authorization, schedules and reports.
+
+| Outstanding classification | Scope |
+| --- | --- |
+| Required validation | Run the five native jobs on the integrated V3 candidate. Exercise real private repository PR creation, lockfile update, protected CI, issue reconciliation and deployment receipts under separately scoped credentials. Qualify the production IdP, team mapping, deployment isolation and administrative recovery in the target environment. |
+| External owner actions | Complete the V2 owner guide, provide hosted credentials and test tenants, and authorize any licensed competitor measurements. Production signing and public distribution have separate authorization. |
+| Release-blocking implementation | Assess remaining mandate gaps against the supported operating model. Go is the qualified function-level reachability provider. Renovate plans currently cover unambiguous Cargo/npm fixes, GitHub is the qualified ticket API, and a database belongs to one organization. Any required provider or deployment outside these bounds needs implementation or qualification before acceptance. |
+| Security defects | A failed authorization, evidence-binding or integrity check blocks candidate acceptance. See the audit and isolation fixtures for the exercised boundaries. |
+| Non-blocking improvements | Additional dashboard presentation and filter conveniences. |
+
+V3 acceptance remains open.

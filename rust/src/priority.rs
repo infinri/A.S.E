@@ -1,18 +1,20 @@
 use anyhow::{Result, ensure};
 use cvss::Cvss;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Signals {
     pub cvss: Option<f64>,
     pub vector: Option<String>,
     pub epss: Option<f64>,
+    #[serde(rename = "kev")]
     pub in_kev: Option<bool>,
     pub ransomware: Option<bool>,
     pub installed: Option<bool>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Priority {
     P0,
@@ -21,7 +23,7 @@ enum Priority {
     Undetermined,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Assessment {
     priority: Priority,
     reason: &'static str,
@@ -31,6 +33,16 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    pub(crate) fn apply_business_priority(&mut self, priority: Option<&str>) {
+        let promoted = match priority {
+            Some("p0") if self.priority != Priority::P0 => Priority::P0,
+            Some("p1") if self.urgent_rank().is_none() => Priority::P1,
+            _ => return,
+        };
+        self.priority = promoted;
+        self.reason = "matched approved deployment risk policy";
+    }
+
     pub fn urgent_rank(&self) -> Option<i64> {
         match self.priority {
             Priority::P0 => Some(2),
@@ -41,6 +53,13 @@ impl Assessment {
 }
 
 pub fn assess(input: Signals) -> Result<Assessment> {
+    assess_advisory(input, false)
+}
+
+pub(crate) fn assess_advisory(
+    input: Signals,
+    malicious_package_report: bool,
+) -> Result<Assessment> {
     ensure!(
         input.cvss.is_none() || input.vector.is_none(),
         "provide a CVSS base score or a vector"
@@ -78,6 +97,11 @@ pub fn assess(input: Signals) -> Result<Assessment> {
         (Priority::P0, "listed in CISA KEV")
     } else if critical && likely {
         (Priority::P0, "critical severity and high EPSS")
+    } else if malicious_package_report {
+        (
+            Priority::P1,
+            "OSV reports malicious package activity for the matched version",
+        )
     } else if input.ransomware == Some(true) {
         (Priority::P1, "known ransomware association")
     } else if high && likely {

@@ -36,6 +36,9 @@ jobs:
           if [ "${RUNNER_OS}" = Windows ]; then executable="${executable}.exe"; fi
           python3 rust/qualification/graph.py "$executable"
           python3 rust/qualification/inventory_policy.py "$executable"
+          python3 rust/qualification/exposure.py "$executable"
+          python3 rust/qualification/api_audit.py "$executable"
+          python3 rust/qualification/organizations.py "$executable"
           python3 rust/tests/fixtures/database_transfer.py "$executable"
           python3 rust/qualification/native_install.py "$executable" --candidate-dir "$RUNNER_TEMP/ase-candidate" --verify-service
       - name: Verify catalog registration against local TLS fixtures

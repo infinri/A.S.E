@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    extract::{DefaultBodyLimit, MatchedPath, Path, Query, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -27,7 +27,26 @@ struct App {
     profile: Option<PathBuf>,
     database_path: Option<PathBuf>,
     token_hash: [u8; 32],
+    auditor_hash: Option<[u8; 32]>,
+    projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Session {
+    role: &'static str,
+    targets: Vec<i64>,
+}
+
+async fn grants(State(app): State<Shared>) -> ApiResult {
+    Ok(Json(
+        json!({"project_accounts":app.projects.iter().map(|p| p.grant()).collect::<Vec<_>>(),
+        "instance_auditor_enabled":app.auditor_hash.is_some()}),
+    ))
+}
+
+async fn session(Extension(session): Extension<Session>) -> Json<Session> {
+    Json(session)
 }
 
 type Shared = Arc<App>;
@@ -43,18 +62,108 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "));
-    if !token.is_some_and(|s| bool::from(app.token_hash.ct_eq(&Sha256::digest(s.as_bytes())))) {
+    let Some(token) = token else {
         return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let digest = Sha256::digest(token.as_bytes());
+    let mut allowed = true;
+    let write = !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
+    let (principal, session) = if bool::from(app.token_hash.ct_eq(&digest)) {
+        (
+            "operator".to_owned(),
+            Session {
+                role: "operator",
+                targets: vec![],
+            },
+        )
+    } else if app
+        .auditor_hash
+        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)))
+    {
+        allowed = !write;
+        (
+            "auditor".to_owned(),
+            Session {
+                role: "auditor",
+                targets: vec![],
+            },
+        )
+    } else if let Some(project) = app.projects.iter().find(|account| account.matches(&digest)) {
+        allowed = !write && project.allows(request.uri().path());
+        (
+            format!("project:{}", project.name),
+            Session {
+                role: "project_auditor",
+                targets: project.target_ids(),
+            },
+        )
+    } else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !write && !allowed {
+        return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(_permit) = app.requests.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let config = match current_config(&app) {
-        Ok(config) => config,
-        Err(status) => return status.into_response(),
+    let store = app.db.advisory();
+    let intent = if write {
+        let route = request
+            .extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str)
+            .unwrap_or("unknown");
+        let ids = route
+            .split('/')
+            .rev()
+            .zip(request.uri().path().split('/').rev())
+            .filter_map(|(slot, raw)| {
+                let field = slot.strip_prefix('{')?.strip_suffix('}')?;
+                let id = raw.parse::<i64>().ok().filter(|id| *id > 0)?;
+                Some((field, id))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let method = match request.method().as_str() {
+            "POST" => "POST",
+            "PUT" => "PUT",
+            "PATCH" => "PATCH",
+            "DELETE" => "DELETE",
+            _ => "OTHER",
+        };
+        match store
+            .audit_intent(&principal, method, route, &json!(ids).to_string())
+            .await
+        {
+            Ok(id) => Some(id),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    } else {
+        None
     };
-    request.extensions_mut().insert(Arc::new(config));
-    next.run(request).await
+    let result = if !allowed {
+        StatusCode::FORBIDDEN.into_response()
+    } else {
+        match current_config(&app) {
+            Ok(config) => {
+                request.extensions_mut().insert(session);
+                request.extensions_mut().insert(Arc::new(config));
+                next.run(request).await
+            }
+            Err(status) => status.into_response(),
+        }
+    };
+    if let Some(id) = intent
+        && store
+            .audit_outcome(id, result.status().as_u16())
+            .await
+            .is_err()
+    {
+        eprintln!("A.S.E. could not record HTTP outcome for API audit intent {id}");
+    }
+    result
 }
 
 fn current_config(app: &App) -> Result<Config, StatusCode> {
@@ -105,6 +214,30 @@ async fn update_profile(State(app): State<Shared>, Json(input): Json<ProfileChan
             StatusCode::UNPROCESSABLE_ENTITY
         }
     })?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RiskSimulation {
+    signals: crate::priority::Signals,
+    policy: Box<serde_json::value::RawValue>,
+    context: Box<serde_json::value::RawValue>,
+    ssvc_record: Option<Box<serde_json::value::RawValue>>,
+    govulncheck: Option<String>,
+}
+
+async fn simulate_risk(Json(input): Json<RiskSimulation>) -> ApiResult {
+    let baseline =
+        crate::priority::assess(input.signals).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    crate::risk_policy::simulate(
+        input.policy.get().as_bytes(),
+        input.context.get().as_bytes(),
+        input.ssvc_record.as_ref().map(|r| r.get().as_bytes()),
+        input.govulncheck.as_deref().map(str::as_bytes),
+        baseline,
+    )
+    .map(Json)
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
 async fn targets(State(app): State<Shared>) -> ApiResult {
@@ -179,6 +312,41 @@ async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiRes
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryPolicyRequest {
+    policy: String,
+    as_of: chrono::NaiveDate,
+    gate: Option<crate::inventory_policy::Gate>,
+}
+
+async fn simulate_inventory_policy(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Json(input): Json<InventoryPolicyRequest>,
+) -> ApiResult {
+    let db = app.db.advisory();
+    let snapshot = db
+        .current_snapshot(target)
+        .await
+        .map_err(stored)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let raw = db
+        .inventory_for_snapshot(snapshot.id)
+        .await
+        .map_err(stored)?;
+    let inventory = parse_inventory(&raw).map_err(stored)?;
+    crate::inventory_policy::evaluate(
+        &snapshot,
+        &inventory,
+        input.policy.as_bytes(),
+        input.as_of,
+        input.gate,
+    )
+    .map(Json)
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
+
 async fn graph(
     State(app): State<Shared>,
     Path(target): Path<i64>,
@@ -223,6 +391,34 @@ async fn import(State(app): State<Shared>, Path(target): Path<i64>, raw: Bytes) 
 struct Page {
     #[serde(default)]
     after: i64,
+}
+
+async fn audit_events(State(app): State<Shared>, Query(page): Query<Page>) -> ApiResult {
+    if page.after < 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    app.db
+        .advisory()
+        .audit_events(page.after)
+        .await
+        .map(Json)
+        .map_err(stored)
+}
+
+async fn risk_history(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(page): Query<Page>,
+) -> ApiResult {
+    if target < 1 || page.after < 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    app.db
+        .advisory()
+        .risk_history(target, page.after)
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 async fn lifecycle(
@@ -363,6 +559,27 @@ async fn deliveries(State(app): State<Shared>, Path(evaluation): Path<i64>) -> A
     )))
 }
 
+async fn exposure(
+    State(app): State<Shared>,
+    Query(query): Query<crate::store::exposure::Query>,
+) -> ApiResult {
+    crate::store::exposure::report(app.db.advisory(), &query)
+        .await
+        .map(Json)
+        .map_err(stored)
+}
+
+async fn remediation_plan(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(selection): Query<crate::remediation_plan::Selection>,
+) -> ApiResult {
+    crate::remediation_plan::build(app.db.advisory(), target, &selection)
+        .await
+        .map(Json)
+        .map_err(stored)
+}
+
 async fn correlation(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
     Ok(Json(
         crate::correlation::correlate(app.db.advisory(), target)
@@ -477,17 +694,47 @@ pub async fn serve(
         (32..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
         "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
     );
+    let auditor_hash = match std::env::var("ASE_AUDITOR_TOKEN") {
+        Ok(auditor) => {
+            ensure!(
+                (32..=1024).contains(&auditor.len())
+                    && auditor.bytes().all(|b| b.is_ascii_graphic())
+                    && auditor != token,
+                "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
+            );
+            Some(Sha256::digest(auditor.as_bytes()).into())
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let token_hash = Sha256::digest(token.as_bytes()).into();
+    let mut reserved = vec![token_hash];
+    reserved.extend(auditor_hash);
+    let projects = std::env::var_os("ASE_PROJECT_ACCOUNTS")
+        .map(|path| crate::project_access::Credential::load(std::path::Path::new(&path), &reserved))
+        .transpose()?
+        .unwrap_or_default();
     let db = Database::open(&config, database_path.as_deref()).await?;
     let app = Arc::new(App {
         db,
         config,
         profile: profile_path,
         database_path,
-        token_hash: Sha256::digest(token.as_bytes()).into(),
+        auditor_hash,
+        token_hash,
+        projects,
         requests: Semaphore::new(8),
     });
     let api = Router::new()
+        .route("/session", get(session))
+        .route("/access", get(grants))
         .route("/health", get(health))
+        .route("/audit", get(audit_events))
+        .route("/exposure", get(exposure))
+        .route(
+            "/risk/simulate",
+            post(simulate_risk).layer(DefaultBodyLimit::max(512 * 1024)),
+        )
         .route(
             "/profile",
             get(profile)
@@ -501,8 +748,13 @@ pub async fn serve(
                 .layer(DefaultBodyLimit::max(8192)),
         )
         .route("/targets/{target}/graph", get(graph))
+        .route(
+            "/targets/{target}/inventory-policy",
+            post(simulate_inventory_policy).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
+        .route("/targets/{target}/risk-history", get(risk_history))
         .route(
             "/targets/{target}/owner",
             post(assign_owner).layer(DefaultBodyLimit::max(8192)),
@@ -516,6 +768,7 @@ pub async fn serve(
         .route("/targets/{target}/schedule/offline", post(schedule_offline))
         .route("/targets/{target}/schedule/pause", post(pause))
         .route("/destinations", get(destinations))
+        .route("/targets/{target}/remediation-plan", get(remediation_plan))
         .route("/targets/{target}/correlation", get(correlation))
         .route(
             "/targets/{target}/exceptions/{occurrence}",

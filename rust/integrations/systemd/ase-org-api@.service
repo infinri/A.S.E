@@ -1,0 +1,20 @@
+[Unit]
+Description=A.S.E. API for organization %i
+
+[Service]
+User=ase-%i
+Group=ase-%i
+UMask=0077
+StateDirectory=ase-%i
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ase-%i
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+PrivateTmp=true
+EnvironmentFile=/etc/ase/%i/api.env
+ExecStart=/usr/local/bin/ase --config /var/lib/ase-%i/monitor.toml serve --port ${ASE_PORT}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

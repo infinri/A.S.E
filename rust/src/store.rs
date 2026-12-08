@@ -1,4 +1,5 @@
 pub mod advisory;
+pub mod api_audit;
 pub(crate) mod bulk;
 pub mod exceptions;
 pub mod lifecycle;
@@ -7,6 +8,7 @@ pub mod portable;
 pub mod remediation;
 pub mod schedule;
 
+pub mod exposure;
 pub mod mysql;
 pub mod postgres;
 

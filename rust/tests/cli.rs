@@ -1900,11 +1900,24 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .as_i64()
         .unwrap();
     let token = "operator-test-token-for-local-integration";
+    let auditor = "auditor-test-token-for-local-integration";
+    let project_token = "project-test-token-for-local-integration";
+    fs::write(
+        dir.join("accounts.json"),
+        serde_json::to_vec(&json!({"teams":{"finance":[target]}, "accounts":[{
+            "name":"evidence-export","token_env":"ASE_FIXTURE_PROJECT_TOKEN","teams":["finance"]
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
     let mut server = Server(
         std::process::Command::new(env!("CARGO_BIN_EXE_ase"))
             .current_dir(dir)
             .env("ASE_CONFIG", "profile.toml")
             .env("ASE_API_TOKEN", token)
+            .env("ASE_AUDITOR_TOKEN", auditor)
+            .env("ASE_PROJECT_ACCOUNTS", "accounts.json")
+            .env("ASE_FIXTURE_PROJECT_TOKEN", project_token)
             .args(["serve", "--port", "0"])
             .stderr(Stdio::piped())
             .spawn()
@@ -1924,7 +1937,184 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     assert_eq!(home.status(), 200);
     assert!(home.headers().contains_key("content-security-policy"));
     assert!(home.text().await.unwrap().contains("Monitoring dashboard"));
+    let risk = format!("{url}/api/risk/simulate");
+    let risk_input =
+        json!({"signals":{"kev":true},"context":{},"policy":{"version":"review-1","rules":[]}});
+    assert_eq!(
+        client
+            .post(&risk)
+            .json(&risk_input)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let decision: Value = client
+        .post(&risk)
+        .bearer_auth(token)
+        .json(&risk_input)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(decision["priority"], "p0");
+    assert_eq!(decision["policy_version"], "review-1");
+    let mut invalid_risk = risk_input;
+    invalid_risk["signals"]["epss"] = json!(1.5);
+    assert_eq!(
+        client
+            .post(&risk)
+            .bearer_auth(token)
+            .json(&invalid_risk)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    let project_get = |path: String| {
+        client
+            .get(format!("{url}/api/{path}"))
+            .bearer_auth(project_token)
+    };
+    assert_eq!(
+        project_get(format!("targets/{target}/correlation"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    for path in [
+        "targets".to_owned(),
+        "health".to_owned(),
+        format!("targets/{}/correlation", target + 1),
+    ] {
+        assert_eq!(project_get(path).send().await.unwrap().status(), 403);
+    }
+    assert_eq!(
+        client
+            .post(format!("{url}/api/targets/{target}/inventory"))
+            .bearer_auth(project_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let session: Value = project_get("session".into())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        session,
+        json!({"role":"project_auditor","targets":[target]})
+    );
+    assert_eq!(
+        project_get("access".into()).send().await.unwrap().status(),
+        403
+    );
+    let directory: Value = client
+        .get(format!("{url}/api/access"))
+        .bearer_auth(auditor)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        directory["project_accounts"][0]["teams"],
+        json!(["finance"])
+    );
+    assert!(!directory.to_string().contains("ASE_FIXTURE_PROJECT_TOKEN"));
     let settings = format!("{url}/api/profile");
+    assert_eq!(
+        client
+            .get(&settings)
+            .bearer_auth(auditor)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    for route in [
+        "profile",
+        "targets",
+        "targets/1/inventory",
+        "evaluations/1/deliveries",
+    ] {
+        assert_eq!(
+            client
+                .post(format!("{url}/api/{route}"))
+                .bearer_auth(auditor)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+    }
+    let sensitive = "private-fixture-request-marker";
+    assert_eq!(
+        client
+            .post(format!(
+                "{url}/api/targets/{target}/owner?private={sensitive}"
+            ))
+            .bearer_auth(auditor)
+            .json(&json!({"owner":sensitive}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let journal: Value = client
+        .get(format!("{url}/api/audit"))
+        .bearer_auth(auditor)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let events = journal["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| {
+        e["principal"] == "auditor"
+            && e["http_status"] == 403
+            && e["route_template"]
+                .as_str()
+                .unwrap()
+                .ends_with("/targets/{target}/owner")
+            && serde_json::from_str::<Value>(e["resource_ids"].as_str().unwrap()).unwrap()["target"]
+                == target
+    }));
+    assert!(
+        events
+            .iter()
+            .any(|e| e["principal"] == "operator" && e["http_status"] == 200)
+    );
+    assert!(events.iter().any(
+        |e| e["principal"].as_str().unwrap().starts_with("project:") && e["http_status"] == 403
+    ));
+    assert!(!journal.to_string().contains(sensitive));
+    assert!(!journal.to_string().contains(token));
+    assert_eq!(
+        project_get("audit".into()).send().await.unwrap().status(),
+        403
+    );
     let request = |input: Value| client.post(&settings).bearer_auth(token).json(&input);
     let initial = json_output(run(dir, &["--config", "profile.toml", "profile", "show"]));
     assert!(!initial.to_string().contains("ASE_UNUSED_TEST_DESTINATION"));
@@ -2018,6 +2208,14 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .unwrap();
     assert_eq!(registered["owner"], "platform");
     let registered_id = registered["id"].as_i64().unwrap();
+    let restricted = client
+        .get(format!("{registration}/{registered_id}/inventory"))
+        .bearer_auth(project_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restricted.status(), 403);
+    assert!(!restricted.text().await.unwrap().contains("openssl"));
     let owner_url = format!("{registration}/{registered_id}/owner");
     for (owner, expected) in [(" ", 422), ("operations", 200), ("operations", 200)] {
         let response = client
@@ -2317,4 +2515,172 @@ fn profile_updates_preserve_a_protected_windows_dacl() {
             $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or
             $rules[0].FileSystemRights -ne 'FullControl') { throw 'Protected profile rules changed' }
     "#);
+}
+
+#[test]
+fn business_risk_simulation_preserves_urgent_floor_and_unknowns() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let policy = json!({"version":"ops/2","rules":[{"name":"production exposure","priority":"p0",
+        "when":{"deployment":"production","reachable":true,"min_affected_projects":2}}]});
+    fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
+    let args = [
+        "prioritize",
+        "--risk-policy",
+        "policy.json",
+        "--context",
+        "context.json",
+    ];
+    let simulate = |ctx: Value, extra: &[&str]| {
+        fs::write(dir.join("context.json"), ctx.to_string()).unwrap();
+        json_output(run(dir, &[args.as_slice(), extra].concat()))
+    };
+    let unknown = simulate(
+        json!({"deployment":"production","affected_projects":2}),
+        &[],
+    );
+    assert_eq!(unknown["priority"], "undetermined");
+    assert_eq!(unknown["possible_higher_policy_priority"], "p0");
+    assert_eq!(unknown["rules"][0]["status"], "unknown");
+    assert!(unknown["rules"][0]["conditions"]["reachable"].is_null());
+    let matched = simulate(
+        json!({"deployment":"production","reachable":true,"affected_projects":2}),
+        &[],
+    );
+    assert_eq!(matched["priority"], "p0");
+    assert_eq!(matched["policy_version"], "ops/2");
+    assert_eq!(matched["policy_sha256"].as_str().unwrap().len(), 64);
+    let kev = simulate(json!({"deployment":"test"}), &["--kev", "true"]);
+    assert_eq!(kev["priority"], "p0");
+    assert_eq!(kev["rules"][0]["status"], "unmatched");
+    assert!(!dir.join("ase.db").exists());
+    fs::write(
+        dir.join("policy.json"),
+        r#"{"version":"bad","rules":[{"name":"typo","priority":"p0","when":{"raechable":true}}]}"#,
+    )
+    .unwrap();
+    assert!(!run(dir, &args).status.success());
+}
+
+#[test]
+fn replays_committed_policy_with_subject_bound_reachability() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let repo = git2::Repository::init(dir).unwrap();
+    let policy = json!({"version":"r1","rules":[{"name":"reachable","priority":"p0","when":{"reachable":true}}]});
+    let mut tree = repo.treebuilder(None).unwrap();
+    tree.insert(
+        "policy.json",
+        repo.blob(policy.to_string().as_bytes()).unwrap(),
+        0o100644,
+    )
+    .unwrap();
+    let sig = git2::Signature::now("fixture", "test@example.invalid").unwrap();
+    let commit = repo
+        .commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "reviewed policy",
+            &repo.find_tree(tree.write().unwrap()).unwrap(),
+            &[],
+        )
+        .unwrap()
+        .to_string();
+    fs::write(dir.join("policy.json"), "{}").unwrap();
+    let cve = "CVE-2025-12345";
+    let go_advisory = "GO-2025-1000";
+    let ctx = json!({"cve":cve,"go_component":{"advisory":go_advisory,"module":"example.org/mod","version":"v1.0.0"}});
+    fs::write(dir.join("context.json"), ctx.to_string()).unwrap();
+    let report = [
+        json!({"config":{"scanner_name":"govulncheck","protocol_version":"v1.0.0","scan_mode":"source","scan_level":"symbol"}}),
+        json!({"osv":{"id":go_advisory,"aliases":[cve]}}),
+        json!({"finding":{"osv":go_advisory,"trace":[{"module":"example.org/mod","version":"v1.0.0","package":"example.org/mod","function":"parse"}]}})
+    ].map(|m| m.to_string()).join("\n");
+    let args = [
+        "prioritize",
+        "--risk-policy",
+        "policy.json",
+        "--context",
+        "context.json",
+        "--policy-commit",
+        &commit,
+        "--govulncheck",
+        "report.json",
+    ];
+    fs::write(dir.join("report.json"), &report).unwrap();
+    let result = json_output(run(dir, &args));
+    assert_eq!(result["priority"], "p0");
+    assert_eq!(result["policy_commit"], commit);
+    assert_eq!(
+        result["reachability_report"]["authority"],
+        "operator_supplied_unverified"
+    );
+    fs::write(
+        dir.join("report.json"),
+        report.replace(cve, "CVE-2025-10000"),
+    )
+    .unwrap();
+    let unbound = json_output(run(dir, &args));
+    assert_eq!(unbound["priority"], "undetermined");
+    assert_eq!(
+        unbound["reachability_report"]["risk_context_match"],
+        "unconfirmed_cve_alias"
+    );
+}
+
+#[test]
+fn business_risk_binds_signed_vex_to_policy_product_and_package() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let dir = tempdir().unwrap();
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();
+    let hex = |buf: &[u8]| buf.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let cve = "CVE-2025-12345";
+    let package = "pkg:cargo/lib@1";
+    let product = "pkg:cargo/app@1";
+    let inventory = json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+        "metadata":{"component":{"type":"application","name":"app","purl":product,"bom-ref":"app"}},
+        "components":[{"type":"library","name":"lib","purl":package,"bom-ref":"lib"}]});
+    let policy = json!({"version":"signed-v1","vex_publisher":{"public_key":hex(signer.public_key().as_ref()),"product_purl":product},
+        "rules":[{"name":"vendor confirms affected","priority":"p0","when":{"publisher_reports_exploitable":true}}]});
+    let mut document = inventory.clone();
+    document["vulnerabilities"] =
+        json!([{"id":cve,"analysis":{"state":"exploitable"},"affects":[{"ref":"lib"}]}]);
+    let mut bundle = json!({"document":document.to_string(),"signature_hex":hex(signer.sign(document.to_string().as_bytes()).as_ref()),
+        "package_purl":package,"inventory":inventory});
+    fs::write(dir.path().join("policy.json"), policy.to_string()).unwrap();
+    let simulate = |bundle: &Value| {
+        fs::write(
+            dir.path().join("ctx.json"),
+            json!({"cve":cve,"signed_vex":bundle}).to_string(),
+        )
+        .unwrap();
+        run(
+            dir.path(),
+            &[
+                "prioritize",
+                "--context",
+                "ctx.json",
+                "--risk-policy",
+                "policy.json",
+            ],
+        )
+    };
+    let report = json_output(simulate(&bundle));
+    assert_eq!(report["priority"], "p0");
+    assert_eq!(report["publisher_vex"]["selected_state"], "exploitable");
+    bundle["inventory"]["metadata"]["component"]["purl"] = json!("pkg:cargo/app@2");
+    assert_eq!(json_output(simulate(&bundle))["priority"], "undetermined");
+    bundle["inventory"] = inventory.clone();
+    bundle["package_purl"] = json!("pkg:cargo/lib@2");
+    assert_eq!(json_output(simulate(&bundle))["priority"], "undetermined");
+    bundle["package_purl"] = json!(package);
+    document["vulnerabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":cve,"analysis":{"state":"not_affected"},"affects":[{"ref":"lib"}]}));
+    bundle["document"] = json!(document.to_string());
+    assert!(!simulate(&bundle).status.success());
+    bundle["signature_hex"] = json!(hex(signer.sign(document.to_string().as_bytes()).as_ref()));
+    assert_eq!(json_output(simulate(&bundle))["priority"], "undetermined");
 }

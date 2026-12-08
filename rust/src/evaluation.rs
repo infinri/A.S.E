@@ -61,6 +61,17 @@ struct AssessedAdvisory<'a> {
     cves: Vec<&'a str>,
     ghsas: Vec<&'a str>,
     assessment: Option<Assessment>,
+    package_intelligence: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    business_policy: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    package_policies: BTreeMap<String, PackageAssessment>,
+}
+
+#[derive(Serialize)]
+struct PackageAssessment {
+    assessment: Assessment,
+    business_policy: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -75,6 +86,7 @@ pub async fn evaluate<'a>(
     target: i64,
     provider: &impl AdvisoryProvider,
     schedule: Option<(&EvaluationLease, &NotificationRoutes)>,
+    active_policies: &[crate::risk_policy::Activation],
     expected_scan: Option<i64>,
 ) -> Result<EvaluationOutcome> {
     let store = store.into();
@@ -141,10 +153,74 @@ pub async fn evaluate<'a>(
         .into_iter()
         .collect();
     let sources = intelligence::fetch_signals(&cves).await?;
-    let advisories = details
+    let mut advisories = details
         .iter()
         .map(|advisory| assess(advisory, &sources, by_id[advisory.id.as_str()]))
         .collect::<Result<Vec<_>>>()?;
+    let mut matched_packages = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for finding in findings {
+        matched_packages
+            .entry(&finding.id)
+            .or_default()
+            .insert(&finding.purl);
+    }
+    let mut deployment_inventory = None;
+    for entry in &mut advisories {
+        let Some(assessment) = &mut entry.assessment else {
+            continue;
+        };
+        let mut reviews = BTreeMap::<Option<&str>, Vec<_>>::new();
+        for binding in active_policies.iter().filter(|binding| {
+            binding.target == target
+                && binding.advisory == entry.advisory.id
+                && binding.observation == scan.provenance.id
+        }) {
+            let purl = binding.package_purl.as_deref();
+            if purl.is_none_or(|p| {
+                matched_packages
+                    .get(entry.advisory.id.as_str())
+                    .is_some_and(|ps| ps.contains(p))
+            }) {
+                reviews.entry(purl).or_default().push(binding);
+            }
+        }
+        let duplicate = || serde_json::json!({"status":"unapplied","reason":"duplicate review for the same deployment scope"});
+        if let Some(target_reviews) = reviews.remove(&None) {
+            entry.business_policy = Some(match target_reviews.as_slice() {
+                [binding] => {
+                    binding.apply(&scan, observed_at_signed, entry.advisory, None, assessment)
+                }
+                _ => duplicate(),
+            });
+        }
+        for (package, bindings) in reviews {
+            let Some(purl) = package else { continue };
+            let mut effective = assessment.clone();
+            let policy = match bindings.as_slice() {
+                [binding] => {
+                    if deployment_inventory.is_none() {
+                        deployment_inventory =
+                            Some(store.inventory_for_snapshot(scan.snapshot_id).await?);
+                    }
+                    binding.apply(
+                        &scan,
+                        observed_at_signed,
+                        entry.advisory,
+                        deployment_inventory.as_deref(),
+                        &mut effective,
+                    )
+                }
+                _ => duplicate(),
+            };
+            entry.package_policies.insert(
+                purl.to_owned(),
+                PackageAssessment {
+                    assessment: effective,
+                    business_policy: policy,
+                },
+            );
+        }
+    }
     let display_ids: BTreeMap<_, _> = advisories
         .iter()
         .map(|assessed| (assessed.advisory.id.as_str(), assessed.display_id))
@@ -173,16 +249,20 @@ pub async fn evaluate<'a>(
         advisories,
     };
     let raw = serde_json::to_vec(&report)?;
-    let priorities = report
-        .advisories
-        .iter()
-        .filter_map(|entry| {
-            Some((
-                entry.advisory.id.as_str(),
-                entry.assessment.as_ref()?.urgent_rank()?,
-            ))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut priorities = BTreeMap::<&str, BTreeMap<&str, i64>>::new();
+    for entry in &report.advisories {
+        let id = entry.advisory.id.as_str();
+        for purl in matched_packages.get(id).into_iter().flatten() {
+            let assessment = entry
+                .package_policies
+                .get(*purl)
+                .map(|policy| &policy.assessment)
+                .or(entry.assessment.as_ref());
+            if let Some(rank) = assessment.and_then(Assessment::urgent_rank) {
+                priorities.entry(id).or_default().insert(*purl, rank);
+            }
+        }
+    }
     let routing = schedule.map(|(_, routes)| RoutingEvidence {
         routes,
         priorities: &priorities,
@@ -272,26 +352,41 @@ fn assess<'a>(
         ([], [ghsa]) => *ghsa,
         _ => &advisory.id,
     };
+    let malicious_report = advisory
+        .id
+        .strip_prefix("MAL-")
+        .and_then(|id| id.split_once('-'))
+        .is_some_and(|(year, serial)| {
+            year.len() == 4
+                && !serial.is_empty()
+                && year
+                    .bytes()
+                    .chain(serial.bytes())
+                    .all(|b| b.is_ascii_digit())
+        });
     let assessment = if withdrawn {
         None
     } else {
         let known: Vec<_> = cves.iter().map(|cve| sources.for_cve(cve)).collect();
-        Some(priority::assess(Signals {
-            cvss: advisory
-                .severity
-                .iter()
-                .filter_map(|entry| entry.score)
-                .max_by(f64::total_cmp),
-            vector: None,
-            epss: known
-                .iter()
-                .filter_map(|signals| signals.epss)
-                .max_by(f64::total_cmp),
-            in_kev: aggregate_signal(&known, |signals| signals.in_kev),
-            ransomware: aggregate_signal(&known, |signals| signals.ransomware),
-            // The scan establishes a match against inventory coordinates.
-            installed: None,
-        })?)
+        Some(priority::assess_advisory(
+            Signals {
+                cvss: advisory
+                    .severity
+                    .iter()
+                    .filter_map(|entry| entry.score)
+                    .max_by(f64::total_cmp),
+                vector: None,
+                epss: known
+                    .iter()
+                    .filter_map(|signals| signals.epss)
+                    .max_by(f64::total_cmp),
+                in_kev: aggregate_signal(&known, |signals| signals.in_kev),
+                ransomware: aggregate_signal(&known, |signals| signals.ransomware),
+                // The scan establishes a match against inventory coordinates.
+                installed: None,
+            },
+            malicious_report,
+        )?)
     };
     Ok(AssessedAdvisory {
         advisory,
@@ -299,6 +394,13 @@ fn assess<'a>(
         cves,
         ghsas,
         assessment,
+        business_policy: None,
+        package_policies: BTreeMap::new(),
+        package_intelligence: match (malicious_report, withdrawn) {
+            (true, false) => "provider_reported_malicious",
+            (true, true) => "withdrawn_report",
+            _ => "unknown",
+        },
     })
 }
 
@@ -339,6 +441,27 @@ fn aggregate_signal(
 mod tests {
     use super::*;
 
+    #[test]
+    fn active_malicious_package_report_is_urgent_without_cve_scores() -> Result<()> {
+        let mut advisory = Advisory {
+            id: "MAL-2026-123".into(),
+            aliases: vec![],
+            modified: "2026-12-01T00:00:00Z".into(),
+            severity: vec![],
+            withdrawn: None,
+        };
+        let sources = Intelligence::default();
+        let result = assess(&advisory, &sources, false)?;
+        assert_eq!(result.package_intelligence, "provider_reported_malicious");
+        assert_eq!(result.assessment.unwrap().urgent_rank(), Some(1));
+        assert!(assess(&advisory, &sources, true)?.assessment.is_none());
+        advisory.id = "MAL-2026-test".into();
+        assert_eq!(
+            assess(&advisory, &sources, false)?.package_intelligence,
+            "unknown"
+        );
+        Ok(())
+    }
     #[test]
     fn explicit_aliases_resolve_without_guessing_between_multiple_cves() -> Result<()> {
         let mut advisory = Advisory {
