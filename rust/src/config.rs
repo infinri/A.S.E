@@ -11,11 +11,11 @@ use crate::store::notifications::{MAX_DESTINATIONS, is_destination_name};
 
 pub type NotificationRoutes = BTreeMap<String, OwnerRoute>;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OwnerRoute {
-    p1: Vec<String>,
-    p0: Vec<String>,
+    pub p1: Vec<String>,
+    pub p0: Vec<String>,
 }
 
 impl OwnerRoute {
@@ -28,7 +28,7 @@ impl OwnerRoute {
     }
 }
 
-const MAX_CONFIG_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_CONFIG_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -46,7 +46,7 @@ pub struct WorkerConfig {
     pub trusted_local_providers: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct Database {
     driver: Driver,
@@ -55,7 +55,7 @@ struct Database {
     mysql: Option<ServerDatabaseConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Driver {
     Sqlite,
@@ -75,7 +75,7 @@ impl Default for Database {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ServerDatabaseConfig {
     pub url_env: String,
@@ -90,7 +90,19 @@ impl Config {
             return Ok(Self::default());
         };
         let input = read_limited(path, MAX_CONFIG_BYTES)?;
-        let input = std::str::from_utf8(&input).context("configuration must be UTF-8")?;
+        Self::parse(&input, path)
+    }
+
+    pub fn check_database(&self, active: &Self) -> Result<()> {
+        ensure!(
+            self.database == active.database,
+            crate::profile::Conflict("profile database changed; restart the service")
+        );
+        Ok(())
+    }
+
+    pub fn parse(input: &[u8], path: &Path) -> Result<Self> {
+        let input = std::str::from_utf8(input).context("configuration must be UTF-8")?;
         let mut config: Self = toml::from_str(input).map_err(|error: toml::de::Error| {
             // TOML's formatted error can include the source line verbatim.
             if let Some(span) = error.span() {

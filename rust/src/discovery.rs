@@ -49,7 +49,31 @@ pub async fn discover_directory(
     provider: &Path,
     expected_sha256: &str,
 ) -> Result<Vec<u8>> {
-    discover_local(SourceKind::Directory, directory, provider, expected_sha256).await
+    discover_local(
+        SourceKind::Directory,
+        directory,
+        provider,
+        expected_sha256,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn discover_git_manifests(
+    directory: &Path,
+    provider: &Path,
+    expected_sha256: &str,
+    repository: &str,
+    commit: &str,
+) -> Result<Vec<u8>> {
+    discover_local(
+        SourceKind::Directory,
+        directory,
+        provider,
+        expected_sha256,
+        Some((repository, commit)),
+    )
+    .await
 }
 
 /// Inventory an operator-trusted, local OCI archive. The input cap applies to
@@ -60,7 +84,14 @@ pub async fn discover_oci_archive(
     provider: &Path,
     expected_sha256: &str,
 ) -> Result<Vec<u8>> {
-    discover_local(SourceKind::OciArchive, archive, provider, expected_sha256).await
+    discover_local(
+        SourceKind::OciArchive,
+        archive,
+        provider,
+        expected_sha256,
+        None,
+    )
+    .await
 }
 
 #[derive(Clone, Copy, Default, clap::ValueEnum)]
@@ -139,11 +170,12 @@ pub fn resolve_registered_source(source: &str) -> Result<(SourceKind, PathBuf)> 
     Ok((kind, resolved))
 }
 
-async fn discover_local(
+pub(crate) async fn discover_local(
     kind: SourceKind,
     source: &Path,
     provider: &Path,
     expected_sha256: &str,
+    identity: Option<(&str, &str)>,
 ) -> Result<Vec<u8>> {
     let source = source.to_path_buf();
     let provider = provider.to_path_buf();
@@ -173,8 +205,16 @@ async fn discover_local(
     })
     .await
     .context("preparing Syft discovery")??;
-    let mut command = syft_command(&executable, &working, kind, &source);
-    if matches!(kind, SourceKind::OciArchive) {
+    let input = if identity.is_some() {
+        Path::new(source.file_name().context("discovery source has no name")?)
+    } else {
+        &source
+    };
+    let mut command = syft_command(&executable, &working, kind, input);
+    if let Some((source_name, revision)) = identity {
+        command.current_dir(source.parent().context("discovery source has no parent")?);
+        command.args(["--source-name", source_name, "--source-version", revision]);
+    } else if matches!(kind, SourceKind::OciArchive) {
         command.args(["--source-name", "local-oci-archive"]);
     }
     run_bounded(&mut command, DISCOVERY_TIMEOUT, "syft").await

@@ -214,8 +214,7 @@ fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
         false,
         "npm",
         "lodash",
-        "4.17.20",
-        "4.17.21",
+        ("4.17.20", "4.17.21", "4.17.20"),
         "GHSA-35jh-r3h4-6jhm",
     );
 }
@@ -227,8 +226,7 @@ fn live_osv_remediation_records_current_grype_cross_check() {
         true,
         "npm",
         "lodash",
-        "4.17.20",
-        "4.17.21",
+        ("4.17.20", "4.17.21", "4.17.20"),
         "GHSA-35jh-r3h4-6jhm",
     );
 }
@@ -240,8 +238,7 @@ fn live_rustsec_later_fix_and_grype_alias_rollback() {
         true,
         "cargo",
         "regex",
-        "1.5.4",
-        "1.5.6",
+        ("1.5.4", "1.5.6", "1.5.4"),
         "RUSTSEC-2022-0013",
     );
 }
@@ -249,7 +246,13 @@ fn live_rustsec_later_fix_and_grype_alias_rollback() {
 #[test]
 #[ignore = "requires public OSV and a verified local Grype executable and cache"]
 fn live_pysec_later_fix_and_grype_alias_rollback() {
-    exercise_osv_remediation(true, "pypi", "flask", "0.12.2", "3.1.0", "PYSEC-2018-66");
+    exercise_osv_remediation(
+        true,
+        "pypi",
+        "flask",
+        ("0.12.2", "3.1.0", "0.12.2"),
+        "PYSEC-2018-66",
+    );
 }
 
 #[test]
@@ -286,16 +289,33 @@ fn live_application_grype_rollback_matrix() {
             "GHSA-qppj-fm5r-hxr3",
         ),
     ] {
-        exercise_osv_remediation(true, ecosystem, name, affected, patched, advisory);
+        exercise_osv_remediation(
+            true,
+            ecosystem,
+            name,
+            (affected, patched, affected),
+            advisory,
+        );
     }
+}
+
+#[test]
+#[ignore = "requires public OSV and a verified local Grype executable and cache"]
+fn live_go_later_fix_and_different_affected_regression() {
+    exercise_osv_remediation(
+        true,
+        "golang",
+        "golang.org/x/net",
+        ("0.7.0", "0.18.0", "0.8.0"),
+        "GHSA-qppj-fm5r-hxr3",
+    );
 }
 
 fn exercise_osv_remediation(
     check_grype: bool,
     ecosystem: &str,
     name: &str,
-    affected: &str,
-    patched: &str,
+    (affected, patched, regression): (&str, &str, &str),
     advisory_id: &str,
 ) {
     let temporary = tempdir().unwrap();
@@ -416,7 +436,7 @@ fn exercise_osv_remediation(
         occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
         "resolved"
     );
-    deploy(affected);
+    deploy(regression);
     let latest = if check_grype {
         scan_grype();
         json_output(run(
@@ -1848,6 +1868,31 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
             .success()
     );
     assert_eq!(original, fs::read(dir.join("profile.toml")).unwrap());
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("profile.toml"))
+        .unwrap();
+    writeln!(file, "\n# Keep the operator's note\n[notifications.release]\nprovider='webhook'\nendpoint_env='ASE_UNUSED_TEST_DESTINATION'\nallowed_host='example.org'").unwrap();
+    drop(file);
+    let provider = dir.join("provider-fixture");
+    fs::write(&provider, b"pinned test fixture").unwrap();
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(b"pinned test fixture"));
+    json_output(run(
+        dir,
+        &[
+            "--config",
+            "profile.toml",
+            "profile",
+            "bind",
+            "syft",
+            "--executable",
+            provider.to_str().unwrap(),
+            "--sha256",
+            &digest,
+        ],
+    ));
     let target = json_output(run(
         dir,
         &["--config", "profile.toml", "add", "fixture:api"],
@@ -1879,6 +1924,74 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     assert_eq!(home.status(), 200);
     assert!(home.headers().contains_key("content-security-policy"));
     assert!(home.text().await.unwrap().contains("Monitoring dashboard"));
+    let settings = format!("{url}/api/profile");
+    let request = |input: Value| client.post(&settings).bearer_auth(token).json(&input);
+    let initial = json_output(run(dir, &["--config", "profile.toml", "profile", "show"]));
+    assert!(!initial.to_string().contains("ASE_UNUSED_TEST_DESTINATION"));
+    let invalid = json!({"action":"route","owner":"team","p0":[],"p1":["undefined"]});
+    let valid = json!({"action":"route","owner":"team","p0":["release"],"p1":[]});
+    let input = |change: Value| json!({"revision":initial["revision"], "change":change});
+    assert_eq!(request(input(invalid)).send().await.unwrap().status(), 422);
+    assert_eq!(
+        request(input(
+            json!({"action":"bind","provider":"syft","executable":"foreign"})
+        ))
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        422
+    );
+    let saved: Value = request(input(valid))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["routes"]["team"]["p0"], json!(["release"]));
+    let trust = json!({"action":"worker","trusted":true});
+    assert_eq!(
+        request(input(trust.clone())).send().await.unwrap().status(),
+        409
+    );
+    let toggled: Value = request(json!({"revision":saved["revision"],"change":trust}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(toggled["trusted"], true);
+    let paused = json_output(run(
+        dir,
+        &["--config", "profile.toml", "profile", "worker", "false"],
+    ));
+    assert_eq!(paused["trusted"], false);
+    let cleared = json_output(run(
+        dir,
+        &["--config", "profile.toml", "profile", "route", "team"],
+    ));
+    assert!(cleared["routes"].get("team").is_none());
+    let current: Value = client
+        .get(&settings)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(current, cleared);
+    assert!(
+        fs::read_to_string(dir.join("profile.toml"))
+            .unwrap()
+            .contains("# Keep the operator's note")
+    );
     let registration = format!("{url}/api/targets");
     let declaration = json!({"source":"openssl","version":"3.0","owner":"platform"});
     assert_eq!(
@@ -1905,6 +2018,39 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .unwrap();
     assert_eq!(registered["owner"], "platform");
     let registered_id = registered["id"].as_i64().unwrap();
+    let owner_url = format!("{registration}/{registered_id}/owner");
+    for (owner, expected) in [(" ", 422), ("operations", 200), ("operations", 200)] {
+        let response = client
+            .post(&owner_url)
+            .bearer_auth(token)
+            .json(&json!({"owner":owner}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let schedule_url = format!("{registration}/{registered_id}/schedule");
+    for (options, expected) in [
+        (json!({"every_seconds":299,"scan_grype":true}), 422),
+        (
+            json!({"every_seconds":3600,"scan_grype":true,"allow_provider_upload":true}),
+            422,
+        ),
+        (
+            json!({"every_seconds":3600,"scan_grype":true,"allow_source_lookup":true}),
+            422,
+        ),
+        (json!({"every_seconds":3600,"scan_grype":true}), 200),
+    ] {
+        let response = client
+            .post(&schedule_url)
+            .bearer_auth(token)
+            .json(&options)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
     let declared: Value = client
         .get(format!("{registration}/{registered_id}/inventory"))
         .bearer_auth(token)
@@ -1996,6 +2142,22 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["database"]["migration_ledger"], "current");
+    fs::write(
+        dir.join("profile.toml"),
+        "[database]\npath='different.db'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .get(&registration)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert!(!dir.join("different.db").exists());
 }
 
 #[test]
@@ -2038,4 +2200,121 @@ fn public_source_catalogs_and_github_declared_inventory() {
     assert_eq!(raw["spdxVersion"], "SPDX-2.3");
     let report = json_output(run(dir, &["findings", "--target", &target]));
     assert_eq!(report["status"], "no_stored_scan");
+}
+
+#[tokio::test]
+async fn correlates_pinned_osv_and_grype_snapshots_offline() -> anyhow::Result<()> {
+    let captured: Value =
+        serde_json::from_slice(include_bytes!("fixtures/regex-provider-snapshot.json"))?;
+    let dir = tempdir()?;
+    let root = dir.path();
+    json_output(run(root, &["add", "fixture:regex"]));
+    fs::write(
+        root.join("fixture.json"),
+        serde_json::to_vec(&captured["inventory"])?,
+    )?;
+    let snapshot = json_output(run(
+        root,
+        &[
+            "import",
+            "fixture.json",
+            "--target",
+            "1",
+            "--context",
+            "deployed",
+        ],
+    ));
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.join("ase.db")),
+    )
+    .await?;
+    let mut osv_scan = 0;
+    for (key, provider) in [("osv", "OSV"), ("grype", "grype")] {
+        let scan = sqlx::query("INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(?,?,?,?)")
+            .bind(snapshot["id"].as_i64().unwrap())
+            .bind(snapshot["provenance"]["id"].as_i64().unwrap())
+            .bind(provider)
+            .bind(serde_json::to_vec(&captured[key])?)
+            .execute(&pool).await?.last_insert_rowid();
+        if key == "osv" {
+            osv_scan = scan;
+        }
+    }
+    assert_eq!(captured["evaluation"]["report"]["scan_id"], osv_scan);
+    sqlx::query("INSERT INTO advisory_evaluations(scan_id,report) VALUES(?,?)")
+        .bind(osv_scan)
+        .bind(serde_json::to_vec(&captured["evaluation"]["report"])?)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    let result = json_output(run(root, &["correlate", "--target", "1"]));
+    assert_eq!(result["status"], "compared");
+    assert_eq!(result["coverage"]["osv"]["report"]["package_queries"], 2);
+    assert_eq!(
+        captured["osv"]["queried_purls"],
+        json!(["pkg:cargo/regex@1.5.4", "pkg:cargo/regex@1.5.6"])
+    );
+    assert_eq!(result["coverage"]["grype"]["inventory_components"], 2);
+    assert_eq!(
+        result["comparison"]["unmatched_finding_indexes"],
+        json!({"osv":[],"grype":[]})
+    );
+    assert_eq!(
+        result["comparison"]["correlations"],
+        json!([{
+            "purl":"pkg:cargo/regex@1.5.4","shared_advisory_id":"GHSA-m5pq-gvj9-9vr8",
+            "finding_indexes":{"grype":[0],"osv":[0,1]}
+        }])
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn profile_updates_preserve_a_protected_windows_dacl() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    json_output(run(dir, &["init", "--setup", "profile.toml"]));
+    let profile = dir.join("profile.toml");
+    let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let acl = |script: &str| {
+        let output = Command::new(&powershell)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ])
+            .env("ASE_TEST_PROFILE", dunce::simplified(&profile))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    acl(r#"
+        $ErrorActionPreference='Stop'
+        $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl=[Security.AccessControl.FileSecurity]::new()
+        $acl.SetAccessRuleProtection($true,$false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+        [IO.File]::SetAccessControl($env:ASE_TEST_PROFILE,$acl)
+    "#);
+    json_output(run(
+        dir,
+        &["--config", "profile.toml", "profile", "worker", "false"],
+    ));
+    acl(r#"
+        $ErrorActionPreference='Stop'
+        $acl=[IO.File]::GetAccessControl($env:ASE_TEST_PROFILE)
+        $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+        $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+        if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IsInherited -or
+            $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or
+            $rules[0].FileSystemRights -ne 'FullControl') { throw 'Protected profile rules changed' }
+    "#);
 }

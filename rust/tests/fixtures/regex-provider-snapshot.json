@@ -1,0 +1,236 @@
+{
+  "inventory": {
+    "bomFormat": "CycloneDX",
+    "specVersion": "1.6",
+    "version": 1,
+    "components": [
+      {
+        "type": "library",
+        "name": "regex",
+        "version": "1.5.4",
+        "purl": "pkg:cargo/regex@1.5.4"
+      },
+      {
+        "type": "library",
+        "name": "regex",
+        "version": "1.5.6",
+        "purl": "pkg:cargo/regex@1.5.6"
+      }
+    ]
+  },
+  "osv": {
+    "coverage": {
+      "package_queries": 2,
+      "skipped": []
+    },
+    "inventory_provenance": {
+      "context": "deployed",
+      "first_recorded_at": "2026-12-08T20:08:12.173Z",
+      "id": 1,
+      "origin": "import"
+    },
+    "provider_report": {
+      "findings": [
+        {
+          "id": "GHSA-m5pq-gvj9-9vr8",
+          "modified": "2023-11-08T04:08:33.272453Z",
+          "purl": "pkg:cargo/regex@1.5.4"
+        },
+        {
+          "id": "RUSTSEC-2022-0013",
+          "modified": "2023-11-08T04:08:33.272453Z",
+          "purl": "pkg:cargo/regex@1.5.4"
+        }
+      ],
+      "observed_at_unix_seconds": 1796760492,
+      "provider": "OSV",
+      "queried_packages": 2
+    },
+    "queried_purls": [
+      "pkg:cargo/regex@1.5.4",
+      "pkg:cargo/regex@1.5.6"
+    ],
+    "snapshot_id": 1,
+    "status": "queried",
+    "target": 1
+  },
+  "grype": {
+    "inventory_provenance": {
+      "context": "deployed",
+      "first_recorded_at": "2026-12-08T20:08:12.173Z",
+      "id": 1,
+      "origin": "import"
+    },
+    "provider_report": {
+      "coverage": {
+        "inventory_components": 2,
+        "provider_ignored_matches": 0,
+        "provider_matches": 1
+      },
+      "database": {
+        "built": "2026-12-08T06:21:43Z",
+        "schema_version": "v6.1.10"
+      },
+      "distro": null,
+      "findings": [
+        {
+          "artifact": {
+            "locations": null,
+            "name": "regex",
+            "purl": "pkg:cargo/regex@1.5.4",
+            "type": "rust-crate",
+            "version": "1.5.4"
+          },
+          "direct_package_name": "regex",
+          "direct_version_constraint": "<1.5.5 (unknown)",
+          "match_types": [
+            "exact-direct-match"
+          ],
+          "vulnerability": {
+            "fix": {
+              "state": "fixed",
+              "versions": [
+                "1.5.5"
+              ]
+            },
+            "id": "GHSA-m5pq-gvj9-9vr8",
+            "namespace": "github:language:rust",
+            "severity": "High"
+          }
+        }
+      ],
+      "provider": "grype",
+      "provider_version": "0.122.0"
+    },
+    "provider_sha256": "a9f39bf31dbe7b863dc458aade4cb94c10f672921ff2393c0d018101e023e42c",
+    "snapshot_id": 1,
+    "status": "provider_report",
+    "target": 1
+  },
+  "evaluation": {
+    "evaluation_id": 1,
+    "report": {
+      "advisories": [
+        {
+          "advisory": {
+            "aliases": [
+              "CVE-2022-24713",
+              "RUSTSEC-2022-0013"
+            ],
+            "id": "GHSA-m5pq-gvj9-9vr8",
+            "modified": "2023-11-08T04:08:33.272453Z",
+            "severity": [
+              {
+                "kind": "CVSS_V3",
+                "score": 7.5,
+                "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+              }
+            ],
+            "withdrawn": null
+          },
+          "assessment": {
+            "cvss": 7.5,
+            "epss": 0.1446,
+            "missing_signals": [
+              "ransomware",
+              "installed"
+            ],
+            "priority": "p1",
+            "reason": "high severity and high EPSS"
+          },
+          "cves": [
+            "CVE-2022-24713"
+          ],
+          "display_id": "CVE-2022-24713",
+          "ghsas": [
+            "GHSA-m5pq-gvj9-9vr8"
+          ]
+        },
+        {
+          "advisory": {
+            "aliases": [
+              "CVE-2022-24713",
+              "GHSA-m5pq-gvj9-9vr8"
+            ],
+            "id": "RUSTSEC-2022-0013",
+            "modified": "2023-11-08T04:08:33.272453Z",
+            "severity": [
+              {
+                "kind": "CVSS_V3",
+                "score": 7.5,
+                "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+              }
+            ],
+            "withdrawn": null
+          },
+          "assessment": {
+            "cvss": 7.5,
+            "epss": 0.1446,
+            "missing_signals": [
+              "ransomware",
+              "installed"
+            ],
+            "priority": "p1",
+            "reason": "high severity and high EPSS"
+          },
+          "cves": [
+            "CVE-2022-24713"
+          ],
+          "display_id": "CVE-2022-24713",
+          "ghsas": [
+            "GHSA-m5pq-gvj9-9vr8"
+          ]
+        }
+      ],
+      "distinct_package_display_ids": 1,
+      "match_completed_at": "2026-12-08T20:08:12.685Z",
+      "match_coverage": {
+        "exact_selectors_recorded": true,
+        "package_queries": 2,
+        "skipped_components": 0,
+        "status": "queried"
+      },
+      "matched_packages_and_advisories": 2,
+      "observation_id": 1,
+      "observed_at_unix_seconds": 1796760497,
+      "provider": "OSV",
+      "scan_id": 1,
+      "snapshot_id": 1,
+      "sources": {
+        "cisa_kev": {
+          "checked_at_unix_seconds": 1796760498,
+          "covered_cves": 1,
+          "dataset_version": "2026.12.08",
+          "endpoint": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+          "issues": [],
+          "matched_cves": 0,
+          "published_dates": [
+            "2026-12-08T17:37:16.9325Z"
+          ],
+          "requested_cves": 1,
+          "state": "available"
+        },
+        "first_epss": {
+          "checked_at_unix_seconds": 1796760497,
+          "covered_cves": 1,
+          "dataset_version": null,
+          "endpoint": "https://api.first.org/data/v1/epss",
+          "issues": [],
+          "matched_cves": 1,
+          "published_dates": [
+            "2026-12-08"
+          ],
+          "requested_cves": 1,
+          "state": "available"
+        },
+        "signals": {
+          "CVE-2022-24713": {
+            "epss": 0.1446,
+            "in_kev": false,
+            "ransomware": null
+          }
+        }
+      }
+    }
+  }
+}

@@ -8,7 +8,10 @@ import plistlib
 from pathlib import Path
 import subprocess
 import shutil
+import sys
 import tempfile
+import time
+import uuid
 
 
 from package import prepare
@@ -39,7 +42,17 @@ def windows_catalog_diagnostics(root):
                   f"exit={result.returncode} diagnostics={tags}", flush=True)
 
 
-def qualify(binary, root, offline):
+def wait_for_agent(service):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        info = subprocess.check_output(["launchctl", "print", service], text=True)
+        if any(line.strip() == "state = running" for line in info.splitlines()):
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"{service} did not start")
+
+
+def qualify(binary, root, offline, verify_service):
     profile = root / "monitor.toml"
     env = dict(os.environ, ASE_CONFIG=str(profile))
 
@@ -63,6 +76,10 @@ def qualify(binary, root, offline):
     assert profile.read_bytes() == original
     for provider in ("syft", "grype"):
         run("provider", "verify", provider)
+    if platform.system() == "Linux":
+        syft, = (root / "ase-providers").glob("syft-*")
+        subprocess.run([sys.executable, Path(__file__).with_name("private_registry.py"),
+                        binary, "--syft", syft], check=True)
     if platform.system() == "Windows":
         cache = root / "ase-grype-cache"
         if cache.is_dir():
@@ -98,14 +115,30 @@ def qualify(binary, root, offline):
         with launch_agent.open("rb") as file:
             definition = plistlib.load(file)
         assert definition["ProgramArguments"] == ["ASE_EXECUTABLE", "--config", "ASE_PROFILE", "start"]
+        if verify_service:
+            definition["Label"] = "org.infinri.ase.qualification." + uuid.uuid4().hex
         definition["ProgramArguments"] = [str(binary), "--config", str(profile), "start"]
         with launch_agent.open("wb") as file:
             plistlib.dump(definition, file)
         subprocess.run(["plutil", "-lint", launch_agent], check=True)
+        if verify_service:
+            domain = f"gui/{os.getuid()}"
+            service = domain + "/" + definition["Label"]
+            subprocess.run(["launchctl", "bootstrap", domain, launch_agent], check=True)
+            try:
+                wait_for_agent(service)
+                subprocess.run(["launchctl", "kickstart", "-k", service], check=True)
+                wait_for_agent(service)
+            finally:
+                subprocess.run(["launchctl", "bootout", service], check=True)
     elif platform.system() == "Windows":
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
                         binary.parent / "register-worker.ps1", "-Executable", binary,
                         "-Profile", profile, "-DefinitionOnly"], check=True)
+        if verify_service:
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                            Path(__file__).with_name("windows_worker.ps1"), "-Executable", binary,
+                            "-Profile", profile], check=True)
     print("Verified fresh initialization, profile protection, native providers, inventory, "
           "scheduled assessment and idle restart.")
 
@@ -114,14 +147,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("--offline-fixture", type=Path)
+    parser.add_argument("--verify-service", action="store_true")
+    parser.add_argument("--candidate-dir", type=Path)
     args = parser.parse_args()
     fixture = args.offline_fixture.resolve() if args.offline_fixture else None
     offline = (["--syft-archive", fixture / "syft.tgz", "--grype-archive", fixture / "grype.tgz",
                 "--grype-cache", fixture / "cache"] if fixture else ["--allow-download"])
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
-        archive = prepare(args.binary.resolve(), root / "package")
+        if args.candidate_dir:
+            candidate = json.loads((args.candidate_dir / "release.json").read_bytes())
+            archive = args.candidate_dir / candidate["archive"]
+            assert hashlib.sha256(archive.read_bytes()).hexdigest() == candidate["sha256"][archive.name]
+        else:
+            archive = prepare(args.binary.resolve(), root / "package")
         digest = archive.with_suffix(archive.suffix + ".sha256").read_text().split()[0]
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
         shutil.unpack_archive(archive, root / "install")
-        qualify(root / "install" / args.binary.name, root, offline)
+        qualify(root / "install" / args.binary.name, root, offline, args.verify_service)

@@ -248,12 +248,22 @@ async fn fetch_advisory_document(client: &reqwest::Client, id: &str) -> Result<V
 enum PackageVersion {
     Semver(semver::Version),
     Python(pep440_rs::Version),
+    Literal(String),
 }
 
 impl PackageVersion {
+    fn identity(ecosystem: &str, version: &str) -> Self {
+        Self::parse(ecosystem, version).unwrap_or_else(|| Self::Literal(version.to_owned()))
+    }
+
     fn parse(ecosystem: &str, version: &str) -> Option<Self> {
         match ecosystem {
-            "cargo" | "npm" => {
+            "cargo" | "npm" | "golang" => {
+                let version = if ecosystem == "golang" {
+                    version.strip_prefix('v').unwrap_or(version)
+                } else {
+                    version
+                };
                 let mut parsed = semver::Version::parse(version).ok()?;
                 parsed.build = semver::BuildMetadata::EMPTY;
                 Some(Self::Semver(parsed))
@@ -270,15 +280,13 @@ impl PackageVersion {
 #[derive(Default)]
 struct AffectedVersions {
     intervals: Vec<(Option<PackageVersion>, PackageVersion)>,
-    listed: BTreeSet<PackageVersion>,
 }
 
 impl AffectedVersions {
     fn includes(&self, version: &PackageVersion) -> bool {
-        self.listed.contains(version)
-            || self.intervals.iter().any(|(lower, upper)| {
-                lower.as_ref().is_none_or(|start| version >= start) && version < upper
-            })
+        self.intervals.iter().any(|(lower, upper)| {
+            lower.as_ref().is_none_or(|start| version >= start) && version < upper
+        })
     }
 }
 
@@ -296,7 +304,7 @@ impl AffectedRange {
         };
         if !matches!(
             (package_type, self.kind.as_str()),
-            ("cargo" | "npm", "SEMVER") | ("pypi", "ECOSYSTEM")
+            ("cargo" | "npm" | "golang", "SEMVER") | ("pypi", "ECOSYSTEM")
         ) || start.len() != 1
             || end.len() != 1
         {
@@ -319,6 +327,7 @@ pub struct FixedAdvisory {
     pub modified: String,
     pub aliases: Vec<String>,
     affected_versions: BTreeMap<String, Option<AffectedVersions>>,
+    listed: BTreeMap<String, BTreeSet<PackageVersion>>,
     pub fixed: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -327,6 +336,12 @@ impl FixedAdvisory {
         let mut base = purl.clone();
         base.without_version();
         let key = base.to_string();
+        let listed = self.listed.get(&key);
+        if listed.is_some_and(|versions| {
+            versions.contains(&PackageVersion::identity(purl.ty(), deployed))
+        }) {
+            return false;
+        }
         let exact = self
             .fixed
             .get(&key)
@@ -344,7 +359,9 @@ impl FixedAdvisory {
             || (purl
                 .version()
                 .and_then(|v| PackageVersion::parse(purl.ty(), v))
-                .is_some_and(|v| evidence.includes(&v))
+                .is_some_and(|v| {
+                    evidence.includes(&v) || listed.is_some_and(|versions| versions.contains(&v))
+                })
                 && evidence
                     .intervals
                     .iter()
@@ -385,7 +402,9 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
     let document: Document = serde_json::from_slice(raw).context("invalid OSV affected data")?;
     let mut fixed = BTreeMap::<_, BTreeSet<_>>::new();
     let mut affected_versions = BTreeMap::<String, Option<AffectedVersions>>::new();
+    let mut listed = BTreeMap::<String, BTreeSet<PackageVersion>>::new();
     let mut unidentified_package = false;
+    let mut incomplete_fix_ranges = BTreeSet::new();
     for affected in document.affected {
         let ecosystem = affected
             .package
@@ -404,27 +423,32 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
             unidentified_package = true;
             continue;
         };
+        let versions = listed.entry(base.to_string()).or_default();
+        let mut comparable = true;
+        for version in &affected.versions {
+            let identity = PackageVersion::identity(base.ty(), version);
+            comparable &= !matches!(identity, PackageVersion::Literal(_));
+            versions.insert(identity);
+        }
         let evidence = affected_versions
             .entry(base.to_string())
             .or_insert_with(|| Some(AffectedVersions::default()));
         if let Some(known) = evidence {
             if matches!(
                 (base.ty(), ecosystem),
-                ("cargo", Some("crates.io")) | ("npm", Some("npm")) | ("pypi", Some("PyPI"))
+                ("cargo", Some("crates.io"))
+                    | ("npm", Some("npm"))
+                    | ("pypi", Some("PyPI"))
+                    | ("golang", Some("Go"))
             ) && !affected.ranges.is_empty()
                 && let Some(intervals) = affected
                     .ranges
                     .iter()
                     .map(|range| range.interval(base.ty()))
                     .collect::<Option<Vec<_>>>()
-                && let Some(listed) = affected
-                    .versions
-                    .iter()
-                    .map(|v| PackageVersion::parse(base.ty(), v))
-                    .collect::<Option<Vec<_>>>()
+                && comparable
             {
                 known.intervals.extend(intervals);
-                known.listed.extend(listed);
             } else {
                 *evidence = None;
             }
@@ -433,6 +457,13 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
         for range in affected.ranges {
             if !matches!(range.kind.as_str(), "SEMVER" | "ECOSYSTEM") {
                 continue;
+            }
+            if !range
+                .events
+                .last()
+                .is_some_and(|event| event.len() == 1 && event.contains_key("fixed"))
+            {
+                incomplete_fix_ranges.insert(base.to_string());
             }
             for event in range.events {
                 if event.len() == 1
@@ -446,11 +477,15 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
     }
     if unidentified_package {
         affected_versions.clear();
+        fixed.clear();
+    } else {
+        fixed.retain(|package, _| !incomplete_fix_ranges.contains(package));
     }
     Ok(FixedAdvisory {
         affected_versions,
         modified: metadata.modified,
         aliases: metadata.aliases,
+        listed,
         fixed,
     })
 }
@@ -682,12 +717,35 @@ mod tests {
         assert!(parsed.confirms_fix(&affected, "2.0.1"));
         record["ranges"][0]["events"] = json!([{"introduced":"1.5.6"}]);
         assert!(!advisory(json!([record, original]))?.confirms_fix(&affected, "2.0.1"));
+        record["ranges"][0]["events"] = json!([{"introduced":"1.5.4"}]);
+        assert!(!advisory(json!([record, original]))?.confirms_fix(&affected, "1.5.5"));
         record = original.clone();
         record["versions"] = json!(["2.0.1"]);
         assert!(!advisory(json!([original, record]))?.confirms_fix(&affected, "2.0.1"));
         record = original.clone();
         record["ranges"][0]["type"] = json!("ECOSYSTEM");
         assert!(!advisory(json!([record]))?.confirms_fix(&affected, "2.0.1"));
+        record["versions"] = json!(["1.5.5+listed"]);
+        assert!(!advisory(json!([record]))?.confirms_fix(&affected, "1.5.5"));
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_go_semver_boundary_and_requires_an_affected_deployment() -> Result<()> {
+        let id = "GHSA-qppj-fm5r-hxr3";
+        let advisory = parse_fixed_advisory(
+            id,
+            &serde_json::to_vec(&serde_json::json!({
+                "id":id, "modified":"2026-09-10T03:50:04.757558216Z", "affected":[{
+                    "package":{"ecosystem":"Go","purl":"pkg:golang/golang.org/x/net"},
+                    "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"0.17.0"}]}]
+                }]
+            }))?,
+        )?;
+        let affected = "pkg:golang/golang.org/x/net@v0.7.0".parse()?;
+        assert!(advisory.confirms_fix(&affected, "v0.18.0"));
+        assert!(!advisory.confirms_fix(&affected, "v0.17.0-rc.1"));
+        assert!(!advisory.confirms_fix(&"pkg:golang/golang.org/x/net@0.17.1".parse()?, "0.18.0"));
         Ok(())
     }
 

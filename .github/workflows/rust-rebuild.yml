@@ -26,19 +26,20 @@ jobs:
       - run: cargo +1.100.1 fmt --all -- --check
       - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.100.1 test --locked
-      - run: cargo +1.100.1 build --release --locked
+      - name: Prepare private native release candidate
+        shell: bash
+        run: python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-candidate"
       - name: Qualify native installation and monitoring
         shell: bash
         run: |
-          executable=target/release/ase
+          executable="target/ase-release-builds/$GITHUB_SHA/release/ase"
           if [ "${RUNNER_OS}" = Windows ]; then executable="${executable}.exe"; fi
           python3 rust/tests/fixtures/database_transfer.py "$executable"
-          python3 rust/qualification/native_install.py "$executable"
-      - name: Verify scoped private source acquisition against local TLS fixtures
+          python3 rust/qualification/native_install.py "$executable" --candidate-dir "$RUNNER_TEMP/ase-candidate" --verify-service
+      - name: Verify catalog registration against local TLS fixtures
         if: runner.os == 'Linux'
         run: |
-          python3 rust/qualification/private_registry.py target/release/ase
-          python3 rust/tests/fixtures/catalog_batch.py target/release/ase
+          python3 rust/tests/fixtures/catalog_batch.py "target/ase-release-builds/$GITHUB_SHA/release/ase"
 
       - name: Check out the previous revision for the native upgrade rehearsal
         if: github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
@@ -51,10 +52,10 @@ jobs:
         shell: bash
         working-directory: prior
         run: |
-          cp ../target/release/ase "$RUNNER_TEMP/ase-candidate"
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
           cargo +1.100.1 fmt --all -- --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
           cargo +1.100.1 test --locked
-          cargo +1.100.1 build --release --locked
-          python3 ../rust/qualification/upgrade.py "$CARGO_TARGET_DIR/release/ase" "$RUNNER_TEMP/ase-candidate"
+          python3 ../rust/qualification/release.py build "$RUNNER_TEMP/ase-prior"
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python3 ../rust/qualification/signed_upgrade.py "$RUNNER_TEMP/ase-prior" "$(git rev-parse HEAD)" "$RUNNER_TEMP/ase-candidate" "$GITHUB_SHA"

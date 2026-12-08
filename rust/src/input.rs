@@ -35,20 +35,35 @@ pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
         .context("invalid remote response JSON")
 }
 
+#[derive(Debug)]
+pub(crate) struct RemoteStatus(pub reqwest::StatusCode);
+
+impl std::fmt::Display for RemoteStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "remote source returned HTTP {}", self.0.as_u16())
+    }
+}
+impl std::error::Error for RemoteStatus {}
+
 pub(crate) async fn read_response(
     request: reqwest::RequestBuilder,
     limit: usize,
 ) -> Result<Vec<u8>> {
-    let mut response = request
+    let response = request
         .send()
         .await
         .map_err(reqwest::Error::without_url)
         .context("remote request failed")?;
-    ensure!(
-        response.status() == reqwest::StatusCode::OK,
-        "remote source returned HTTP {}",
-        response.status().as_u16()
-    );
+    read_response_body(response, limit).await
+}
+
+pub(crate) async fn read_response_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(RemoteStatus(response.status()).into());
+    }
     ensure!(
         response
             .content_length()

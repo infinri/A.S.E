@@ -56,6 +56,22 @@ def exercise(binary, config, tmp):
     assert len(targets) == len({t["source"] for t in targets}) == 6
     for target in targets:
         assert run("schedule", "show", "--target", str(target["id"]))["schedule"] is None
+    root = tmp / "projects"
+    root.mkdir()
+    app = root / "one"
+    app.mkdir()
+    (app / "package.json").write_text("{}")
+    (root / "unrelated").mkdir()
+    watch = ["start", "--once", "--watch-root", root]
+    assert run(*watch)[0]["created"] == 1
+    assert run(*watch)[0]["already_registered"] == 1
+    second = root / "two"
+    second.mkdir()
+    (second / "Cargo.toml").write_text("")
+    assert run(*watch)[0]["created"] == 1
+    sources = {row["source"] for row in run("targets")}
+    assert "ase-directory:" + str(app.resolve()) in sources
+    assert "ase-directory:" + str(second.resolve()) in sources
     print("Verified first import, repeated pages, existing metadata, normalized aliases, tag case, "
           "malformed input rollback, four concurrent imports and registration-only consent.")
 

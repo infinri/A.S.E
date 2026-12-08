@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$Profile,
+    [string]$TaskName = 'A.S.E. local monitor',
     [switch]$DefinitionOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,6 @@ $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-T
 $task = New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings
 if ($DefinitionOnly) {
     $task
-} elseif ($PSCmdlet.ShouldProcess('A.S.E. local monitor', 'Register logon task for current user')) {
-    Register-ScheduledTask -TaskName 'A.S.E. local monitor' -InputObject $task
+} elseif ($PSCmdlet.ShouldProcess($TaskName, 'Register logon task for current user')) {
+    Register-ScheduledTask -TaskName $TaskName -InputObject $task
 }

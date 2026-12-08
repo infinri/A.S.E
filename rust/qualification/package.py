@@ -9,8 +9,8 @@ import tarfile
 import zipfile
 
 
-def prepare(binary, output):
-    root = Path(__file__).resolve().parents[2]
+def prepare(binary, output, root=None, notices=()):
+    root = root or Path(__file__).resolve().parents[2]
     files = [(binary, binary.name), (root / "LICENSE", "LICENSE"),
              (root / "README.md", "README.md"), (root / "Cargo.lock", "Cargo.lock")]
     files.extend((p, p.relative_to(root).as_posix()) for p in sorted((root / "docs/rebuild").glob("*.md")))
@@ -19,6 +19,7 @@ def prepare(binary, output):
                   "windows":"register-worker.ps1"}.get(system)
     if supervisor:
         files.append((root / "rust/packaging" / supervisor, supervisor))
+    files.extend(notices)
     machine = platform.machine().lower()
     name = f"ase-{system}-{machine}"
     output.mkdir(parents=True, exist_ok=True)

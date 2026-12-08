@@ -64,7 +64,7 @@ pub enum InventoryOrigin {
 }
 
 impl InventoryOrigin {
-    fn refresh_context(self) -> InventoryContext {
+    pub(crate) fn refresh_context(self) -> InventoryContext {
         match self {
             Self::Import => InventoryContext::Declared,
             Self::Syft => InventoryContext::Unknown,
@@ -213,6 +213,15 @@ impl Store {
         }
         transaction.commit().await?;
         Ok(target)
+    }
+
+    pub async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
+        let result = sqlx::query("UPDATE targets SET owner = ? WHERE id = ?")
+            .bind(owner)
+            .bind(target)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     pub async fn list_targets(&self) -> Result<Vec<Target>> {

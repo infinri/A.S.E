@@ -68,6 +68,18 @@ pub async fn configure<'a>(
             allow_provider_upload,
         } => {
             ensure!(
+                (300..=604_800).contains(&every_seconds),
+                "invalid schedule interval"
+            );
+            ensure!(
+                !allow_source_lookup || refresh_inventory,
+                "source lookup requires inventory refresh"
+            );
+            ensure!(
+                !allow_provider_upload || rematch,
+                "provider upload requires rematch"
+            );
+            ensure!(
                 !rematch || (allow_advisory_lookup && allow_provider_upload && !refresh_inventory),
                 "rematch requires upload and advisory consent for an existing observation"
             );
@@ -171,11 +183,7 @@ pub async fn run_due<'a>(
         let mut refreshed_snapshot_id = None;
         let result = async {
             if lease.actions.refresh_inventory {
-                refreshed_snapshot_id = Some(
-                    refresh(store, &lease, config, permissions.refresh_source)
-                        .await?
-                        .id,
-                );
+                refreshed_snapshot_id = Some(refresh(store, &lease, config, permissions).await?.id);
             }
             if lease.actions.scan_grype {
                 let (scan, evaluation) = scan_grype(store, &lease, config).await?;
@@ -242,36 +250,46 @@ async fn refresh(
     store: AdvisoryStore<'_>,
     lease: &EvaluationLease,
     config: &Config,
-    refresh_source: Option<&str>,
+    permissions: &WorkerPermissions<'_>,
 ) -> Result<crate::store::Snapshot> {
     use crate::{discovery, provider_setup::LocalProvider};
     let expected = store.selection_generation(lease.target_id).await?;
     let registered = source(store, lease.target_id).await?;
-    if crate::discovery_sources::is_remote_source(&registered) {
+    let (raw, origin) = if crate::discovery_sources::is_remote_source(&registered) {
         ensure!(
-            refresh_source == Some(registered.as_str()),
+            permissions.refresh_source == Some(registered.as_str()),
             "worker lacks authorization for this remote source"
         );
-        let raw = crate::discovery_sources::repository_inventory(&registered).await?;
-        let count = crate::inventory::parse_inventory(&raw)?.components.len();
-        return store
-            .publish_refresh(lease, expected, &raw, count, InventoryOrigin::Import)
-            .await;
-    }
-    let (kind, path) = discovery::resolve_registered_source(&registered)?;
-    let (exe, digest) = config
-        .providers
-        .executable(LocalProvider::Syft, None, None)?;
-    let raw = match kind {
-        discovery::SourceKind::Directory => {
-            discovery::discover_directory(&path, exe, digest).await?
-        }
-        discovery::SourceKind::OciArchive => {
-            discovery::discover_oci_archive(&path, exe, digest).await?
-        }
+        crate::discovery_sources::repository_inventory(
+            &registered,
+            permissions
+                .trusted_local_providers
+                .then_some(&config.providers),
+        )
+        .await?
+    } else {
+        let (kind, path) = discovery::resolve_registered_source(&registered)?;
+        let (exe, digest) = config
+            .providers
+            .executable(LocalProvider::Syft, None, None)?;
+        let raw = match kind {
+            discovery::SourceKind::Directory => {
+                discovery::discover_directory(&path, exe, digest).await?
+            }
+            discovery::SourceKind::OciArchive => {
+                discovery::discover_oci_archive(&path, exe, digest).await?
+            }
+        };
+        (raw, InventoryOrigin::Syft)
     };
-    let count = crate::inventory::parse_cyclonedx(&raw)?.components.len();
-    if let Some(snapshot) = store.current_snapshot(lease.target_id).await?
+    let count = match origin {
+        InventoryOrigin::Syft => crate::inventory::parse_cyclonedx(&raw)?,
+        InventoryOrigin::Import => crate::inventory::parse_inventory(&raw)?,
+    }
+    .components
+    .len();
+    if matches!(origin, InventoryOrigin::Syft)
+        && let Some(snapshot) = store.current_snapshot(lease.target_id).await?
         && snapshot.provenance.origin == "syft"
         && snapshot.provenance.context == "unknown"
     {
@@ -283,7 +301,7 @@ async fn refresh(
         }
     }
     store
-        .publish_refresh(lease, expected, &raw, count, InventoryOrigin::Syft)
+        .publish_refresh(lease, expected, &raw, count, origin)
         .await
 }
 

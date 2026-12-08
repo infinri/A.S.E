@@ -6,6 +6,7 @@ mod correlation;
 mod discovery;
 mod discovery_sources;
 mod doctor;
+mod enrollment;
 mod evaluation;
 mod grype;
 mod grype_remediation;
@@ -16,6 +17,7 @@ mod notify;
 mod onboarding;
 mod osv;
 mod priority;
+mod profile;
 mod provider_install;
 mod provider_setup;
 mod providers;
@@ -100,6 +102,11 @@ enum Command {
     },
     /// Check the database migration ledger and configured local provider pins.
     Doctor,
+    /// Inspect or update provider permissions and owner routing in the active profile.
+    Profile {
+        #[command(subcommand)]
+        command: profile::ProfileCommand,
+    },
     /// Inspect configuration and executable pins for local providers.
     Provider {
         #[command(subcommand)]
@@ -161,6 +168,13 @@ enum Command {
         #[arg(long)]
         allow_source_lookup: bool,
     },
+    /// Reassign a target to the owner used for notification routing.
+    AssignOwner {
+        #[arg(long)]
+        target: i64,
+        #[arg(long)]
+        owner: String,
+    },
     /// List registered targets as JSON.
     Targets,
     /// Validate and store a CycloneDX or SPDX 2.3 JSON inventory for a target.
@@ -187,8 +201,8 @@ enum Command {
         /// Expected SHA-256 of the extracted Syft executable.
         #[arg(long, requires = "syft")]
         syft_sha256: Option<String>,
-        /// Fetch the registered repository or digest-pinned OCI image's published SBOM.
-        #[arg(long, conflicts_with_all = ["path", "syft", "trusted_source"])]
+        /// Fetch the registered source inventory, optionally allowing passive generation with verified Syft.
+        #[arg(long, conflicts_with_all = ["path", "syft"])]
         allow_source_lookup: bool,
         /// Approve running the verified provider with local user permissions and this trusted source.
         #[arg(long, visible_alias = "trusted-directory")]
@@ -511,7 +525,10 @@ async fn run(cli: Cli) -> Result<()> {
             .then(|| std::env::var_os("ASE_CONFIG").map(PathBuf::from))
             .flatten()
     });
-    let profile = profile.or_else(|| implicit_profile.filter(|path| path.is_file()));
+    let profile = profile
+        .or_else(|| implicit_profile.filter(|path| path.is_file()))
+        .map(std::path::absolute)
+        .transpose()?;
     let config = Config::load(profile.as_deref())?;
     if let Command::Add {
         source,
@@ -550,11 +567,17 @@ async fn run(cli: Cli) -> Result<()> {
         let destination = runtime::Database::open(&destination, None).await?;
         return print_json(&store::portable::transfer(&source, &destination, verify_only).await?);
     }
+    if let Command::Profile { command } = command {
+        let path = profile
+            .as_deref()
+            .context("select a configuration profile")?;
+        return print_json(&profile::execute(path, command)?);
+    }
     if let Command::Start(start) = command {
-        return onboarding::work(&config, cli.database.as_deref(), start).await;
+        return onboarding::work(&config, cli.database.as_deref(), profile.as_deref(), start).await;
     }
     if let Command::Serve { port } = command {
-        return api::serve(config, cli.database, port).await;
+        return api::serve(config, cli.database, profile, port).await;
     }
     if matches!(command, Command::Doctor) {
         let report = doctor::inspect(&config, cli.database.as_deref()).await;
@@ -583,7 +606,7 @@ async fn run(cli: Cli) -> Result<()> {
         syft,
         syft_sha256,
         allow_source_lookup,
-        ..
+        trusted_source,
     } = command
     {
         let sqlite;
@@ -602,15 +625,13 @@ async fn run(cli: Cli) -> Result<()> {
         };
         let registered_source = store.target_source(target).await?;
         if allow_source_lookup {
-            let raw = discovery_sources::repository_inventory(&registered_source).await?;
-            return save_inventory(
-                store,
-                target,
-                &raw,
-                InventoryOrigin::Import,
-                InventoryContext::Declared,
+            let (raw, origin) = discovery_sources::repository_inventory(
+                &registered_source,
+                trusted_source.then_some(&config.providers),
             )
-            .await;
+            .await?;
+            let context = origin.refresh_context();
+            return save_inventory(store, target, &raw, origin, context).await;
         }
         let (syft, syft_sha256) = config.providers.executable(
             LocalProvider::Syft,
@@ -691,6 +712,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Add { .. }
         | Command::AddBatch { .. }
+        | Command::AssignOwner { .. }
         | Command::Targets
         | Command::Import { .. }
         | Command::Inventory { .. }
@@ -883,6 +905,7 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
             Command::Init { .. }
                 | Command::Add { .. }
                 | Command::AddBatch { .. }
+                | Command::AssignOwner { .. }
                 | Command::Targets
                 | Command::Import { .. }
                 | Command::Inventory { .. }
@@ -905,6 +928,7 @@ async fn run_mysql_inventory(
             Command::Init { .. }
                 | Command::Add { .. }
                 | Command::AddBatch { .. }
+                | Command::AssignOwner { .. }
                 | Command::Targets
                 | Command::Import { .. }
                 | Command::Inventory { .. }
@@ -946,6 +970,15 @@ impl InventoryDatabase<'_> {
                     .register_target(name, source, owner, registration)
                     .await
             }
+        }
+    }
+
+    async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
+        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
+        match self {
+            Self::Sqlite(store) => store.assign_owner(target, owner).await,
+            Self::Postgres(store) => store.assign_owner(target, owner).await,
+            Self::Mysql(store) => store.assign_owner(target, owner).await,
         }
     }
 
@@ -1074,6 +1107,13 @@ async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<
         ),
         Command::AddBatch { file, owner } => {
             print_json(&store::bulk::register(store, &file, owner.as_deref()).await?)
+        }
+        Command::AssignOwner { target, owner } => {
+            ensure!(
+                store.assign_owner(target, &owner).await?,
+                "target does not exist"
+            );
+            print_json(&serde_json::json!({"target":target, "owner":owner}))
         }
         Command::Targets => print_json(&store.list_targets().await?),
         Command::Import {

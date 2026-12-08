@@ -19,6 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ase", type=Path)
     parser.add_argument("profiles", type=Path, nargs="*", help="empty destination profiles, in transfer order")
+    parser.add_argument("--scale", action="store_true", help="include 8,192 targets and 128 MiB of synthetic snapshot data")
     args = parser.parse_args()
     binary = args.ase.resolve()
 
@@ -134,7 +135,22 @@ def main():
         with database(root / "recovered.db") as db:
             assert db.execute("SELECT COUNT(*) FROM targets").fetchone() == (0,)
             db.execute("DROP TRIGGER reject_transfer")
+        if args.scale:
+            with database(root / "original.db") as db:
+                db.executescript("""
+                    PRAGMA foreign_keys=ON;
+                    WITH RECURSIVE ids(id) AS (VALUES(1000) UNION ALL SELECT id+1 FROM ids WHERE id<9191)
+                    INSERT INTO targets(id,name,source) SELECT id,'scale-'||id,'fixture:'||id FROM ids;
+                    INSERT INTO inventory_snapshots(id,target_id,digest,raw,component_count)
+                        SELECT id,id,zeroblob(32),zeroblob(16384),0 FROM targets WHERE id>=1000;
+                    INSERT INTO inventory_observations(id,snapshot_id,origin,context)
+                        SELECT id,id,'import','unknown' FROM targets WHERE id>=1000;
+                    INSERT INTO inventory_heads SELECT id,zeroblob(32),id,1,1800000000 FROM targets WHERE id>=1000;
+                """)
+        start = time.monotonic()
         expected = run(src, "migrate-database", "--to-config", dst)
+        if args.scale:
+            print(f"Transferred 8,192 additional targets and 128 MiB in {time.monotonic()-start:.2f}s", flush=True)
         assert len(expected) == 12 and all(v["rows"] for v in expected.values())
         prev = dst
         for target in [*args.profiles, profile("final")]:
@@ -149,8 +165,9 @@ def main():
             tables = {row[0] for row in src_db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             assert tables - {"_sqlx_migrations"} == set(expected)
             for table in expected:
-                assert src_db.execute(f"SELECT * FROM {table} ORDER BY 1,2").fetchall() == final.execute(
-                    f"SELECT * FROM {table} ORDER BY 1,2").fetchall(), table
+                query = f"SELECT * FROM {table} ORDER BY 1,2"
+                for before, after in zip(src_db.execute(query), final.execute(query), strict=True):
+                    assert before == after, table
             assert not final.execute("PRAGMA foreign_key_check").fetchall()
         for target in [*args.profiles, prev]:
             assert run(target, "add", "demo:after-transfer")["id"] > 401

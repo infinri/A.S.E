@@ -118,6 +118,15 @@ impl PostgresInventory {
         Ok(target)
     }
 
+    pub async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
+        let result = sqlx::query("UPDATE targets SET owner = $1 WHERE id = $2")
+            .bind(owner)
+            .bind(target)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn list_targets(&self) -> Result<Vec<Target>> {
         sqlx::query_as("SELECT id, name, source, owner, created_at FROM targets ORDER BY id")
             .fetch_all(&self.pool)

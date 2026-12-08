@@ -7,6 +7,7 @@ use reqwest::{
     header::{AUTHORIZATION, HeaderValue},
 };
 
+mod git;
 mod registry;
 mod repository;
 use serde::Deserialize;
@@ -176,7 +177,8 @@ pub(crate) fn is_remote_source(source: &str) -> bool {
 
 pub(crate) fn validate_remote_inventory(source: &str) -> Result<()> {
     if source.starts_with("git+") {
-        return repository::validate(source);
+        registered_remote(source)?.context("invalid Git remote")?;
+        return Ok(());
     }
     ensure!(
         source.starts_with("github:") || source.starts_with("container:"),
@@ -191,7 +193,11 @@ pub(crate) fn validate_remote_inventory(source: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn repository_inventory(source: &str) -> Result<Vec<u8>> {
+pub(crate) async fn repository_inventory(
+    source: &str,
+    providers: Option<&crate::provider_setup::LocalProviders>,
+) -> Result<(Vec<u8>, crate::store::InventoryOrigin)> {
+    use crate::store::InventoryOrigin;
     #[derive(Deserialize)]
     struct Export {
         sbom: Box<RawValue>,
@@ -204,16 +210,49 @@ pub(crate) async fn repository_inventory(source: &str) -> Result<Vec<u8>> {
             scope_matches(&registered),
             "set ASE_SOURCE_SCOPE to the exact registered image before contacting its registry"
         );
-        return registry::inventory(&client, image).await;
+        return registry::inventory(&client, image, providers).await;
     }
-    if registered.starts_with("git+") {
-        return repository::inventory(&client, &registered).await;
+    let (git_url, published) = if let Some(url) = registered.strip_prefix("git+") {
+        let published = if repository::validate(&registered).is_ok() {
+            Some(repository::inventory(&client, &registered).await)
+        } else {
+            None
+        };
+        (url.to_owned(), published)
+    } else {
+        let (owner, repo) = github_repository(&registered)?;
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/dependency-graph/sbom");
+        let published = read_json::<Export>(client.get(url), crate::MAX_SBOM_BYTES).await
+            .context("could not fetch the GitHub dependency graph SBOM; check repository visibility and dependency graph availability")
+            .map(|value| value.sbom.get().as_bytes().to_vec());
+        (
+            format!("https://github.com/{owner}/{repo}.git"),
+            Some(published),
+        )
+    };
+    match published {
+        Some(Ok(raw)) => return Ok((raw, InventoryOrigin::Import)),
+        Some(Err(error))
+            if providers.is_none()
+                || !error
+                    .downcast_ref::<crate::input::RemoteStatus>()
+                    .is_some_and(|s| matches!(s.0.as_u16(), 404 | 409 | 410)) =>
+        {
+            return Err(error);
+        }
+        _ => {}
     }
-    let (owner, repo) = github_repository(&registered)?;
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/dependency-graph/sbom");
-    let export: Export = read_json(client.get(url), crate::MAX_SBOM_BYTES).await
-        .context("could not fetch the GitHub dependency graph SBOM; check repository visibility and dependency graph availability")?;
-    Ok(export.sbom.get().as_bytes().to_vec())
+    let providers = providers.context(
+        "approved local Syft execution is required for a Git repository without a published SBOM",
+    )?;
+    ensure!(
+        scope_matches(&registered),
+        "set ASE_SOURCE_SCOPE to the exact repository before Git acquisition"
+    );
+    Ok((
+        git::inventory(&client, &git_url, providers).await?,
+        InventoryOrigin::Syft,
+    ))
 }
 
 async fn bitbucket_catalog(

@@ -1,6 +1,6 @@
 "use strict";
 const el = id => document.getElementById(id);
-let token = "", generation = 0;
+let token = "", generation = 0, profileSettings = null;
 async function api(path, options = {}) {
   const response = await fetch("/api/" + path, {...options, headers: {...options.headers, Authorization: "Bearer " + token}});
   if (options.allowMissing && response.status === 404) return null;
@@ -143,13 +143,29 @@ async function detail() {
       assessed.map(row => [row.display_id,row.assessment?.priority,row.assessment?.reason]));
     evidence(container, "Latest evaluation and risk evidence", life.evaluation);
     evidence(container, "Schedule", schedule);
-    if (!schedule && inventory) {
-      button(container, "Schedule hourly offline Grype scan of saved inventory", async () => {
-        await api("targets/" + target + "/schedule/offline", {method:"POST",
-          headers:{"Content-Type":"application/json"}, body:JSON.stringify({every_seconds:3600})});
-        if (current === generation) await detail();
+    const controls = el("targetControls").content.cloneNode(true);
+    const assignment = controls.querySelector(".assignment"), settings = controls.querySelector(".schedule");
+    assignment.elements.owner.value = el("target").selectedOptions[0].dataset.owner;
+    settings.elements.every_seconds.value = schedule?.interval_seconds ?? 3600;
+    for (const key of ["refresh_inventory", "scan_grype"]) settings.elements[key].checked = Boolean(schedule?.[key]);
+    for (const form of [assignment, settings]) {
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        const ownerChange = form === assignment;
+        const input = ownerChange ? {owner:form.elements.owner.value} : {every_seconds:Number(form.elements.every_seconds.value)};
+        if (!ownerChange) {
+          for (const box of form.querySelectorAll("input[type=checkbox]")) input[box.name] = box.checked;
+        }
+        const submit = form.querySelector("button"); submit.disabled = true;
+        try {
+          await api("targets/" + target + (ownerChange ? "/owner" : "/schedule"), {method:"POST",
+            headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+          if (current === generation) await refresh(target);
+        } catch (error) { if (current === generation) el("status").textContent = error.message; }
+        finally { submit.disabled = false; }
       });
     }
+    container.append(controls);
     if (schedule?.enabled) {
       const pause = document.createElement("button");
       pause.textContent = "Pause schedule";
@@ -181,16 +197,66 @@ async function detail() {
     el("status").textContent = "Target loaded.";
   } catch (error) { if (current === generation) el("status").textContent = error.message; }
 }
+function showRoute() {
+  const form = el("routeForm"), owner = form.elements.owner.value;
+  const route = profileSettings && Object.hasOwn(profileSettings.routes, owner) ? profileSettings.routes[owner] : null;
+  for (const name of ["p0","p1"]) {
+    for (const option of form.elements[name].options) option.selected = Boolean(route?.[name].includes(option.value));
+  }
+}
+function showProfile(settings) {
+  profileSettings = settings;
+  el("profileControls").hidden = !settings;
+  if (!settings) return;
+  const providers = Object.entries(settings.providers).filter(([, configured]) => configured).map(([name]) => name);
+  el("providerStatus").textContent = "Configured providers: " + (providers.join(", ") || "none");
+  el("workerForm").elements.trusted.checked = settings.trusted;
+  el("routeOwners").replaceChildren(...Object.keys(settings.routes).map(owner => new Option(owner, owner)));
+  for (const name of ["p0","p1"]) {
+    el("routeForm").elements[name].replaceChildren(...settings.destinations.map(dest => new Option(dest, dest)));
+  }
+  showRoute();
+}
+async function saveProfile(change) {
+  const session = token;
+  try {
+    const saved = await api("profile", {method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({revision:profileSettings.revision,change})});
+    if (session === token) { showProfile(saved); el("status").textContent = "Profile saved."; }
+  } catch (error) {
+    if (session === token) el("status").textContent = error.message + " Refresh to reload the current profile.";
+  }
+}
+el("workerForm").addEventListener("submit", event => {
+  event.preventDefault(); saveProfile({action:"worker", trusted:event.currentTarget.elements.trusted.checked});
+});
+el("routeForm").elements.owner.addEventListener("input", showRoute);
+el("routeForm").addEventListener("submit", event => {
+  event.preventDefault(); const form = event.currentTarget;
+  const selected = name => Array.from(form.elements[name].selectedOptions, option => option.value);
+  const p0 = selected("p0"), p1 = selected("p1");
+  if (!p0.length && !p1.length) { el("status").textContent = "Select a destination to save a route."; return; }
+  saveProfile({action:"route", owner:form.elements.owner.value, p0, p1});
+});
+el("routeForm").elements.remove.addEventListener("click", () => {
+  if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[]});
+});
+
 async function refresh(selected) {
   const current = ++generation;
   el("status").textContent = "Loading monitoring data…";
   el("detail").replaceChildren(); el("health").replaceChildren(); el("target").replaceChildren();
   try {
-    const [health, targets] = await Promise.all([api("health"), api("targets")]);
+    const [health, targets, settings] = await Promise.all([api("health"), api("targets"), api("profile")]);
     if (current !== generation) return;
     el("workspace").hidden = false; el("login").hidden = true;
+    showProfile(settings);
     evidence(el("health"), health.checks_passed ? "Checks passed" : "Checks need attention", health);
-    for (const target of targets) el("target").add(new Option(target.name, target.id));
+    for (const target of targets) {
+      const option = new Option(target.name, target.id);
+      option.dataset.owner = target.owner ?? "";
+      el("target").add(option);
+    }
     if (selected != null) el("target").value = String(selected);
     el("importForm").hidden = !targets.length; el("importNote").hidden = !targets.length;
     if (targets.length) await detail(); else el("status").textContent = "No targets registered.";
@@ -199,7 +265,7 @@ async function refresh(selected) {
 el("login").addEventListener("submit", event => {event.preventDefault(); token = el("token").value; el("token").value = ""; refresh();});
 el("refresh").addEventListener("click", () => refresh(el("target").value || undefined));
 el("target").addEventListener("change", detail);
-el("disconnect").addEventListener("click", () => {token = ""; generation++; el("registerForm").reset(); el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
+el("disconnect").addEventListener("click", () => {token = ""; generation++; showProfile(null); el("routeForm").reset(); el("registerForm").reset(); el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
 
 el("importForm").addEventListener("submit", async event => {
   event.preventDefault();
