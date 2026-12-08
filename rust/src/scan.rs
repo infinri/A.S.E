@@ -82,6 +82,22 @@ pub async fn require_snapshot<'a>(
         })
 }
 
+pub async fn grype_report(
+    store: AdvisoryStore<'_>,
+    snapshot: &Snapshot,
+    executable: &std::path::Path,
+    digest: &str,
+    cache: &std::path::Path,
+) -> Result<Value> {
+    let inventory = store.inventory_for_snapshot(snapshot.id).await?;
+    let output = crate::grype::scan_cyclonedx(&inventory, executable, digest, cache).await?;
+    Ok(json!({
+        "target": snapshot.target_id, "snapshot_id": snapshot.id,
+        "inventory_provenance": snapshot.provenance, "status": "provider_report",
+        "provider_report": output, "provider_sha256": digest,
+    }))
+}
+
 pub struct MatchOutcome {
     pub scan_id: Option<i64>,
     pub report: Value,
@@ -120,6 +136,25 @@ pub async fn match_osv<'a>(
 
     let previous = store.latest_osv_scan_id(snapshot.provenance.id).await?;
     let inputs = inputs.into_iter().collect::<Vec<_>>();
+    if let Some(lease) = lease {
+        let now = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?;
+        let schedule = store.evaluation_schedule(target).await?;
+        ensure!(
+            schedule.is_some_and(|schedule| schedule.enabled
+                && schedule.generation == lease.generation
+                && schedule.lease_expires_at == Some(lease.expires_at)
+                && lease.expires_at > now
+                && schedule.rematch_observation_id == Some(snapshot.provenance.id)),
+            "the OSV upload authorization was paused, replaced or expired"
+        );
+        ensure!(
+            store
+                .current_snapshot(target)
+                .await?
+                .is_some_and(|selected| selected.provenance.id == snapshot.provenance.id),
+            "the selected observation changed before OSV upload"
+        );
+    }
     let output = provider.scan(&inputs).await?;
     ensure!(
         output.provider == provider.name()

@@ -56,15 +56,29 @@ impl PostgresInventory {
         snapshot: &Snapshot,
         provider: &str,
         report: &[u8],
-        expected_osv: Option<Option<i64>>,
+        expected_previous: Option<Option<i64>>,
         lease: Option<&EvaluationLease>,
+    ) -> Result<i64> {
+        self.record_current_scan(snapshot, provider, report, expected_previous, lease, None)
+            .await
+    }
+
+    pub(crate) async fn record_current_scan(
+        &self,
+        snapshot: &Snapshot,
+        provider: &str,
+        report: &[u8],
+        expected_previous: Option<Option<i64>>,
+        lease: Option<&EvaluationLease>,
+        selection: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, snapshot.target_id).await?;
         if let Some(lease) = lease {
             ensure!(
-                lease.rematch_observation_id == Some(snapshot.provenance.id),
-                "OSV rematch is outside the lease's authorized inventory observation"
+                (provider == "OSV" && lease.rematch_observation_id == Some(snapshot.provenance.id))
+                    || (provider == "grype" && lease.actions.scan_grype),
+                "provider scan is outside the schedule authorization"
             );
             super::schedule::require_active_lease(&mut transaction, snapshot.target_id, lease)
                 .await?;
@@ -78,6 +92,7 @@ impl PostgresInventory {
              JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
              LEFT JOIN inventory_heads AS head ON head.target_id = snapshot.target_id
              WHERE snapshot.target_id = $1 AND snapshot.id = $2 AND observation.id = $3
+               AND ($8::bigint IS NULL OR head.selection_generation = $8)
                AND (NOT $6 OR (
                    head.snapshot_id = snapshot.id AND head.observation_id = observation.id
                    AND $7 IS NOT DISTINCT FROM (
@@ -92,8 +107,9 @@ impl PostgresInventory {
         .bind(snapshot.provenance.id)
         .bind(provider)
         .bind(report)
-        .bind(expected_osv.is_some())
-        .bind(expected_osv.flatten())
+        .bind(expected_previous.is_some())
+        .bind(expected_previous.flatten())
+        .bind(selection)
         .fetch_optional(&mut *transaction)
         .await?
         .context("inventory selection or provider scan changed during matching")?;
@@ -127,6 +143,18 @@ impl PostgresInventory {
         lock_target(&mut transaction, target).await?;
         if let Some(lease) = lease {
             super::schedule::require_active_lease(&mut transaction, target, lease).await?;
+            if let Some(expected) = lease.grype_selection_generation {
+                let selected: i64 = sqlx::query_scalar(
+                    "SELECT selection_generation FROM inventory_heads WHERE target_id = $1",
+                )
+                .bind(target)
+                .fetch_one(&mut *transaction)
+                .await?;
+                ensure!(
+                    selected == expected,
+                    "inventory selection changed during Grype evaluation"
+                );
+            }
         }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO advisory_evaluations (scan_id, report)

@@ -1,0 +1,270 @@
+use std::{
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use clap::{Args, ValueEnum};
+use serde_json::{Value, json};
+use tempfile::NamedTempFile;
+
+use crate::{
+    Config, discovery, doctor, grype, provider_install, provider_setup::LocalProvider,
+    runtime::Database,
+};
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub enum Driver {
+    #[default]
+    Sqlite,
+    Postgresql,
+    Mysql,
+    Mariadb,
+}
+
+#[derive(Args)]
+pub struct Setup {
+    /// Write a new monitoring profile and initialize its database.
+    #[arg(long, value_name = "FILE")]
+    pub setup: Option<PathBuf>,
+    /// Prompt for the database and official provider downloads.
+    #[arg(long, requires="setup", conflicts_with_all=["driver","allow_download","syft_archive"])]
+    guided: bool,
+    #[arg(long, requires = "setup", value_enum)]
+    driver: Option<Driver>,
+    /// Authorize the foreground worker to run locally opted-in Syft and Grype schedules.
+    #[arg(long, requires = "setup")]
+    enable_local_worker: bool,
+    /// CA certificate for the verified TLS database connection.
+    #[arg(long, requires = "setup")]
+    tls_ca: Option<PathBuf>,
+    /// Install pinned Syft and Grype releases and initialize the official Grype catalog.
+    #[arg(long, requires = "setup", conflicts_with = "syft_archive")]
+    allow_download: bool,
+    /// Offline Syft release archive for the current platform.
+    #[arg(long, requires_all=["setup","grype_archive","grype_cache"])]
+    syft_archive: Option<PathBuf>,
+    #[arg(long, requires = "syft_archive")]
+    grype_archive: Option<PathBuf>,
+    /// Existing schema 6 Grype cache. Supplying it skips catalog download.
+    #[arg(long, requires = "setup")]
+    grype_cache: Option<PathBuf>,
+    /// Configure a generic HTTPS webhook from ASE_NOTIFICATION_URL.
+    #[arg(long, requires_all=["setup","notification_owner"])]
+    notification_host: Option<String>,
+    #[arg(long, requires = "notification_host")]
+    notification_owner: Option<String>,
+}
+
+fn prompt(text: &str) -> Result<String> {
+    eprint!("{text} ");
+    io::stderr().flush()?;
+    let mut input = String::new();
+    ensure!(io::stdin().read_line(&mut input)? > 0, "setup input ended");
+    Ok(input.trim().to_owned())
+}
+
+pub async fn initialize(options: &Setup) -> Result<Value> {
+    let path = std::path::absolute(options.setup.as_ref().context("missing setup path")?)?;
+    ensure!(!path.try_exists()?, "the setup profile already exists");
+    let base = path
+        .parent()
+        .context("profile requires a parent directory")?;
+    let (driver, download) = if options.guided {
+        ensure!(io::stdin().is_terminal(), "--guided requires a terminal");
+        let choice = prompt("Database [sqlite/postgresql/mysql/mariadb] (sqlite):")?;
+        let driver = if choice.is_empty() {
+            Driver::Sqlite
+        } else {
+            Driver::from_str(&choice, true).map_err(anyhow::Error::msg)?
+        };
+        let choice = prompt("Download verified providers and the Grype catalog? [y/N]")?;
+        (
+            driver,
+            matches!(choice.to_ascii_lowercase().as_str(), "y" | "yes"),
+        )
+    } else {
+        (options.driver.unwrap_or_default(), options.allow_download)
+    };
+    let name = driver.to_possible_value().unwrap().get_name().to_owned();
+    let mut profile = toml::Table::new();
+    let mut database = toml::Table::new();
+    database.insert("driver".into(), name.clone().into());
+    if matches!(driver, Driver::Sqlite) {
+        ensure!(options.tls_ca.is_none(), "SQLite uses a local file");
+        database.insert("path".into(), "ase.db".into());
+    } else {
+        let mut settings = toml::Table::new();
+        settings.insert("url_env".into(), "ASE_DATABASE_URL".into());
+        if let Some(ca) = &options.tls_ca {
+            settings.insert(
+                "tls_ca".into(),
+                ca.canonicalize()?
+                    .to_str()
+                    .context("CA path must be UTF-8")?
+                    .into(),
+            );
+        }
+        let section = if matches!(driver, Driver::Postgresql) {
+            "postgresql"
+        } else {
+            "mysql"
+        };
+        database.insert(section.into(), settings.into());
+    }
+    profile.insert("database".into(), database.into());
+    if options.enable_local_worker {
+        profile.insert(
+            "worker".into(),
+            toml::Value::try_from(json!({"trusted_local_providers": true}))?,
+        );
+    }
+    if let (Some(host), Some(owner)) = (&options.notification_host, &options.notification_owner) {
+        ensure!(
+            host.contains('.')
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')),
+            "enter a webhook hostname"
+        );
+        profile.insert("notifications".into(),toml::Value::try_from(json!({"security":{"provider":"webhook","endpoint_env":"ASE_NOTIFICATION_URL","allowed_host":host}}))?);
+        profile.insert(
+            "notification_routes".into(),
+            toml::Value::try_from(json!({owner:{"p1":["security"]}}))?,
+        );
+    }
+    let install = download || options.syft_archive.is_some();
+    ensure!(
+        options.grype_cache.is_none() || install,
+        "--grype-cache requires provider installation"
+    );
+    if install {
+        let dir = base.join("ase-providers");
+        let cache = if let Some(existing) = &options.grype_cache {
+            Some(grype::resolve_cache(existing)?)
+        } else {
+            None
+        };
+        let mut providers = toml::Table::new();
+        for (provider, archive) in [
+            (LocalProvider::Syft, &options.syft_archive),
+            (LocalProvider::Grype, &options.grype_archive),
+        ] {
+            let receipt =
+                provider_install::install(provider, dir.clone(), archive.clone(), download).await?;
+            let mut settings = receipt["provider_config"].clone();
+            if matches!(provider, LocalProvider::Grype) {
+                let cache = match &cache {
+                    Some(path) => path.clone(),
+                    None => {
+                        let cache = base.join("ase-grype-cache");
+                        initialize_cache(&settings, &cache).await?;
+                        grype::resolve_cache(&cache)?
+                    }
+                };
+                settings["db_cache"] = json!(cache);
+            }
+            providers.insert(provider.name().into(), toml::Value::try_from(settings)?);
+        }
+        profile.insert("providers".into(), providers.into());
+    }
+    let mut file = NamedTempFile::new_in(base)?;
+    file.write_all(toml::to_string_pretty(&profile)?.as_bytes())?;
+    file.as_file().sync_all()?;
+    let config = Config::load(Some(file.path()))?;
+    let _db = Database::open(&config, None).await?;
+    let health = doctor::inspect(&config, None).await;
+    file.persist_noclobber(&path)
+        .context("publishing new setup profile")?;
+    Ok(json!({"profile":path, "driver":name, "health":health}))
+}
+
+async fn initialize_cache(settings: &Value, cache: &Path) -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let executable = Path::new(
+        settings["executable"]
+            .as_str()
+            .context("missing Grype executable")?,
+    );
+    let staged = discovery::stage_verified_provider(
+        executable,
+        settings["sha256"].as_str().context("missing Grype pin")?,
+        work.path(),
+        "grype",
+    )?;
+    let mut cmd = discovery::isolated_command(&staged, work.path());
+    cmd.args(["db", "update"])
+        .env("GRYPE_DB_CACHE_DIR", cache)
+        .env("GRYPE_CHECK_FOR_APP_UPDATE", "false");
+    discovery::run_bounded(&mut cmd, Duration::from_secs(600), "grype").await?;
+    Ok(())
+}
+
+#[derive(Args)]
+pub struct Start {
+    /// Process one bounded batch and exit.
+    #[arg(long)]
+    once: bool,
+    #[arg(long, default_value_t=30, value_parser=clap::value_parser!(u64).range(5..=3600))]
+    poll_seconds: u64,
+    /// Allow the worker to run verified local providers on opted-in schedules.
+    #[arg(long)]
+    trusted_local_providers: bool,
+    #[arg(long)]
+    allow_advisory_lookup: bool,
+    #[arg(long, requires = "allow_advisory_lookup")]
+    allow_provider_upload: bool,
+    /// Deliver queued notifications only to these explicitly selected destinations.
+    #[arg(long, value_name = "NAME")]
+    deliver_to: Vec<String>,
+}
+
+pub async fn work(config: &Config, path: Option<&Path>, start: Start) -> Result<()> {
+    let permissions = crate::store::schedule::WorkerPermissions {
+        trusted_local_providers: start.trusted_local_providers
+            || config.worker.trusted_local_providers,
+        allow_advisory_lookup: start.allow_advisory_lookup,
+        allow_provider_upload: start.allow_provider_upload,
+    };
+    ensure!(
+        permissions.trusted_local_providers
+            || permissions.allow_advisory_lookup
+            || !start.deliver_to.is_empty(),
+        "enable local providers, advisory lookups, or an explicit notification destination for this worker"
+    );
+    ensure!(
+        start
+            .deliver_to
+            .iter()
+            .all(|name| config.notifications.contains_key(name)),
+        "unknown notification destination"
+    );
+    let db = Database::open(config, path).await?;
+    loop {
+        let mut clean = true;
+        if permissions.trusted_local_providers || permissions.allow_advisory_lookup {
+            let jobs =
+                crate::schedule::run_due(db.advisory(), 4, &permissions, &crate::Osv, config)
+                    .await?;
+            clean = jobs.clean();
+            crate::print_json(&jobs)?;
+        }
+        if !start.deliver_to.is_empty() {
+            let delivery = crate::notify::deliver(
+                db.advisory(),
+                &config.notifications,
+                start.deliver_to.clone(),
+                4,
+            )
+            .await?;
+            clean &= delivery.clean();
+            crate::print_json(&delivery)?;
+        }
+        if start.once {
+            ensure!(clean, "one or more worker jobs need attention");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(start.poll_seconds)).await;
+    }
+}

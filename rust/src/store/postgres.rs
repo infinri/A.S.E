@@ -60,22 +60,62 @@ impl PostgresInventory {
         .await?)
     }
 
+    #[cfg(test)]
     pub async fn add_target(
         &self,
         name: &str,
         source: &str,
         owner: Option<&str>,
     ) -> Result<Target> {
-        sqlx::query_as(
+        self.register_target(name, source, owner, crate::store::Registration::Target)
+            .await
+    }
+
+    pub async fn register_target(
+        &self,
+        name: &str,
+        source: &str,
+        owner: Option<&str>,
+        registration: crate::store::Registration<'_>,
+    ) -> Result<Target> {
+        let mut transaction = self.pool.begin().await?;
+        let target = sqlx::query_as::<_, Target>(
             "INSERT INTO targets (name, source, owner) VALUES ($1, $2, $3)
              RETURNING id, name, source, owner, created_at",
         )
         .bind(name)
         .bind(source)
         .bind(owner)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *transaction)
         .await
-        .context("could not register target")
+        .context("could not register target")?;
+        match registration {
+            crate::store::Registration::Target => {}
+            crate::store::Registration::Declaration(raw) => {
+                Self::import_inventory_in(
+                    &mut transaction,
+                    target.id,
+                    raw,
+                    1,
+                    InventoryOrigin::Import,
+                    InventoryContext::Declared,
+                )
+                .await?;
+            }
+            crate::store::Registration::LocalMonitor(now) => {
+                Self::set_schedule_in(
+                    &mut transaction,
+                    target.id,
+                    crate::store::schedule::LOCAL_MONITOR_INTERVAL,
+                    now,
+                    None,
+                    crate::store::schedule::ScheduledActions::LOCAL_MONITOR,
+                )
+                .await?;
+            }
+        }
+        transaction.commit().await?;
+        Ok(target)
     }
 
     pub async fn list_targets(&self) -> Result<Vec<Target>> {
@@ -101,14 +141,35 @@ impl PostgresInventory {
         origin: InventoryOrigin,
         context: InventoryContext,
     ) -> Result<Snapshot> {
+        let mut transaction = self.pool.begin().await?;
+        let snapshot = Self::import_inventory_in(
+            &mut transaction,
+            target_id,
+            raw,
+            component_count,
+            origin,
+            context,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(snapshot)
+    }
+
+    async fn import_inventory_in(
+        connection: &mut PgConnection,
+        target_id: i64,
+        raw: &[u8],
+        component_count: usize,
+        origin: InventoryOrigin,
+        context: InventoryContext,
+    ) -> Result<Snapshot> {
         let digest = Sha256::digest(raw);
         let component_count =
             i64::try_from(component_count).context("component count exceeds database range")?;
-        let mut transaction = self.pool.begin().await?;
 
         // The target row lock orders same-target writes, including retries with
         // different observations of identical bytes. Other targets can proceed.
-        lock_target(&mut transaction, target_id).await?;
+        lock_target(connection, target_id).await?;
 
         sqlx::query(
             "INSERT INTO inventory_snapshots (target_id, digest, raw, component_count)
@@ -118,14 +179,14 @@ impl PostgresInventory {
         .bind(&digest[..])
         .bind(raw)
         .bind(component_count)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
         let snapshot_id: i64 = sqlx::query_scalar(
             "SELECT id FROM inventory_snapshots WHERE target_id = $1 AND digest = $2",
         )
         .bind(target_id)
         .bind(&digest[..])
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *connection)
         .await?;
 
         sqlx::query(
@@ -135,7 +196,7 @@ impl PostgresInventory {
         .bind(snapshot_id)
         .bind(origin.as_str())
         .bind(context.as_str())
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
         let snapshot: Snapshot = sqlx::query_as(
             "SELECT snapshot.id, snapshot.target_id, encode(snapshot.digest, 'hex') AS digest,
@@ -148,20 +209,21 @@ impl PostgresInventory {
         .bind(snapshot_id)
         .bind(origin.as_str())
         .bind(context.as_str())
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *connection)
         .await?;
 
         sqlx::query(
-            "INSERT INTO inventory_heads (target_id, snapshot_id, observation_id) VALUES ($1, $2, $3)
+            "INSERT INTO inventory_heads (target_id, snapshot_id, observation_id, refreshed_at) VALUES ($1, $2, $3, FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::BIGINT)
              ON CONFLICT (target_id) DO UPDATE
-             SET snapshot_id = excluded.snapshot_id, observation_id = excluded.observation_id",
+             SET snapshot_id = excluded.snapshot_id, selection_generation = inventory_heads.selection_generation +
+                    CASE WHEN inventory_heads.observation_id = excluded.observation_id THEN 0 ELSE 1 END,
+                 observation_id = excluded.observation_id, refreshed_at = excluded.refreshed_at",
         )
         .bind(target_id)
         .bind(snapshot.id)
         .bind(snapshot.provenance.id)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
-        transaction.commit().await?;
         Ok(snapshot)
     }
 

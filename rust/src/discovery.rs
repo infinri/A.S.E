@@ -174,6 +174,9 @@ async fn discover_local(
     .await
     .context("preparing Syft discovery")??;
     let mut command = syft_command(&executable, &working, kind, &source);
+    if matches!(kind, SourceKind::OciArchive) {
+        command.args(["--source-name", "local-oci-archive"]);
+    }
     run_bounded(&mut command, DISCOVERY_TIMEOUT, "syft").await
 }
 

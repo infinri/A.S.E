@@ -3,49 +3,114 @@ use sqlx::MySqlConnection;
 
 use super::{MysqlInventory, lock_target};
 use crate::store::schedule::{
-    EvaluationLease, EvaluationSchedule, LEASE_SECONDS, REMATCH_LEASE_SECONDS, validate_schedule,
-    validate_timestamp,
+    EvaluationLease, EvaluationSchedule, LEASE_SECONDS, REMATCH_LEASE_SECONDS, ScheduledActions,
+    WorkerPermissions, validate_schedule, validate_timestamp,
 };
 
 impl MysqlInventory {
-    pub async fn schedule_evaluation(
+    pub async fn set_schedule(
         &self,
         target: i64,
         interval_seconds: u32,
         now: i64,
         rematch_observation_id: Option<i64>,
+        actions: ScheduledActions,
+    ) -> Result<EvaluationSchedule> {
+        let mut tx = self.pool.begin().await?;
+        let schedule = Self::set_schedule_in(
+            &mut tx,
+            target,
+            interval_seconds,
+            now,
+            rematch_observation_id,
+            actions,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(schedule)
+    }
+
+    pub(super) async fn set_schedule_in(
+        connection: &mut MySqlConnection,
+        target: i64,
+        interval_seconds: u32,
+        now: i64,
+        rematch_observation_id: Option<i64>,
+        actions: ScheduledActions,
     ) -> Result<EvaluationSchedule> {
         validate_schedule(now, interval_seconds)?;
-        let mut transaction = self.pool.begin().await?;
-        lock_target(&mut transaction, target).await?;
+        lock_target(connection, target).await?;
         if let Some(observation) = rematch_observation_id {
             sqlx::query_scalar::<_, i64>(
                 "SELECT observation_id FROM inventory_heads WHERE target_id = ? AND observation_id = ?",
-            ).bind(target).bind(observation).fetch_optional(&mut *transaction).await?
+            ).bind(target).bind(observation).fetch_optional(&mut *connection).await?
              .with_context(|| format!("target {target} has no matching current inventory observation"))?;
         }
         sqlx::query(
             "INSERT INTO evaluation_schedules
-                (target_id, interval_seconds, next_due_at, rematch_observation_id)
-             VALUES (?, ?, ?, ?)
+                (target_id, interval_seconds, next_due_at, rematch_observation_id, evaluate_osv, scan_grype, refresh_inventory)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE interval_seconds = ?, enabled = true, next_due_at = ?,
-                 rematch_observation_id = ?, lease_expires_at = NULL, generation = generation + 1",
+                 rematch_observation_id = ?, evaluate_osv = ?, scan_grype = ?, refresh_inventory = ?, lease_expires_at = NULL, generation = generation + 1",
         )
         .bind(target)
         .bind(i64::from(interval_seconds))
         .bind(now)
         .bind(rematch_observation_id)
+        .bind(actions.evaluate_osv).bind(actions.scan_grype).bind(actions.refresh_inventory)
         .bind(i64::from(interval_seconds))
         .bind(now)
         .bind(rematch_observation_id)
-        .execute(&mut *transaction)
+        .bind(actions.evaluate_osv).bind(actions.scan_grype).bind(actions.refresh_inventory)
+        .execute(&mut *connection)
         .await?;
         let schedule = sqlx::query_as("SELECT * FROM evaluation_schedules WHERE target_id = ?")
             .bind(target)
-            .fetch_one(&mut *transaction)
+            .fetch_one(&mut *connection)
             .await?;
-        transaction.commit().await?;
         Ok(schedule)
+    }
+
+    pub(crate) async fn selection_generation(&self, target: i64) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT selection_generation FROM inventory_heads WHERE target_id = ?",
+        )
+        .bind(target)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub(crate) async fn publish_refresh(
+        &self,
+        lease: &EvaluationLease,
+        expected: Option<i64>,
+        raw: &[u8],
+        count: usize,
+    ) -> Result<crate::store::Snapshot> {
+        let mut tx = self.pool.begin().await?;
+        super::lock_target(&mut tx, lease.target_id).await?;
+        let current: Option<i64> = sqlx::query_scalar(
+            "SELECT selection_generation FROM inventory_heads WHERE target_id = ?",
+        )
+        .bind(lease.target_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        ensure!(
+            lease.actions.refresh_inventory && current == expected,
+            "inventory selection changed during scheduled refresh"
+        );
+        let snapshot = Self::import_inventory_in(
+            &mut tx,
+            lease.target_id,
+            raw,
+            count,
+            crate::store::InventoryOrigin::Syft,
+            crate::store::InventoryContext::Unknown,
+        )
+        .await?;
+        require_active_lease(&mut tx, lease.target_id, lease).await?;
+        tx.commit().await?;
+        Ok(snapshot)
     }
 
     pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
@@ -68,10 +133,10 @@ impl MysqlInventory {
         )
     }
 
-    pub async fn claim_due_evaluation(
+    pub async fn claim_schedule(
         &self,
         now: i64,
-        allow_rematch: bool,
+        permissions: WorkerPermissions,
     ) -> Result<Option<EvaluationLease>> {
         validate_timestamp(now)?;
         let mut transaction = self.pool.begin().await?;
@@ -80,11 +145,15 @@ impl MysqlInventory {
              WHERE enabled = true AND next_due_at <= ?
                AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
                AND (? OR rematch_observation_id IS NULL)
+                   AND (? OR NOT evaluate_osv)
+                   AND (? OR (NOT scan_grype AND NOT refresh_inventory))
              ORDER BY next_due_at, target_id LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
         .bind(now)
         .bind(now)
-        .bind(allow_rematch)
+        .bind(permissions.allow_provider_upload)
+        .bind(permissions.allow_advisory_lookup)
+        .bind(permissions.trusted_local_providers)
         .fetch_optional(&mut *transaction)
         .await?;
         let Some(target) = selected else {
@@ -93,7 +162,7 @@ impl MysqlInventory {
         };
         sqlx::query(
             "UPDATE evaluation_schedules
-             SET lease_expires_at = ? + CASE WHEN rematch_observation_id IS NULL THEN ? ELSE ? END,
+             SET lease_expires_at = ? + CASE WHEN rematch_observation_id IS NULL AND NOT scan_grype AND NOT refresh_inventory THEN ? ELSE ? END,
                  last_started_at = ?, generation = generation + 1 WHERE target_id = ?",
         )
         .bind(now)
@@ -104,7 +173,7 @@ impl MysqlInventory {
         .execute(&mut *transaction)
         .await?;
         let lease = sqlx::query_as(
-            "SELECT target_id, generation, lease_expires_at AS expires_at, rematch_observation_id
+            "SELECT target_id, generation, lease_expires_at AS expires_at, rematch_observation_id, evaluate_osv, scan_grype, refresh_inventory
              FROM evaluation_schedules WHERE target_id = ?",
         )
         .bind(target)

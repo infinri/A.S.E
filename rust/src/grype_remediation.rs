@@ -99,12 +99,22 @@ fn direct_match(finding: &Finding, release: &str) -> Option<PackageUrl<'static>>
 }
 
 pub(crate) async fn evaluate(store: AdvisoryStore<'_>, target: i64) -> Result<Value> {
+    evaluate_scan(store, target, None).await
+}
+
+pub(crate) async fn evaluate_scan(
+    store: AdvisoryStore<'_>,
+    target: i64,
+    scheduled: Option<(&crate::store::schedule::EvaluationLease, i64)>,
+) -> Result<Value> {
     let scan = store
         .latest_scan(target, Some(grype::NAME))
         .await?
         .context("target has no Grype report; run scan first")?;
     ensure!(
-        scan.current_inventory && scan.current_provenance,
+        scan.current_inventory
+            && scan.current_provenance
+            && scheduled.is_none_or(|(_, expected)| scan.id == expected),
         "the Grype report describes a different inventory selection; run scan again"
     );
     let previous = store.evaluation_generation(scan.id).await?;
@@ -191,7 +201,7 @@ pub(crate) async fn evaluate(store: AdvisoryStore<'_>, target: i64) -> Result<Va
                 queried_purls: None,
                 routing: None,
             },
-            None,
+            scheduled.map(|(lease, _)| lease),
         )
         .await?;
     Ok(json!({ "evaluation_id": id, "report": evidence }))

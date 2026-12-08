@@ -35,8 +35,15 @@ const MAX_CONFIG_BYTES: usize = 64 * 1024;
 pub struct Config {
     database: Database,
     pub providers: LocalProviders,
+    pub worker: WorkerConfig,
     pub notifications: BTreeMap<String, Destination>,
     pub notification_routes: NotificationRoutes,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkerConfig {
+    pub trusted_local_providers: bool,
 }
 
 #[derive(Debug, Deserialize)]

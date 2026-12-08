@@ -418,3 +418,21 @@ dpkg --compare-versions '1a0~1' lt '1a'
 dpkg --compare-versions '1a0' eq '1a'
 cargo test --locked grype_proof_
 ```
+
+### Combined master after PRs #28 through #30
+
+Master `4fb983b5b2b222724155a93f54d6109393f65982` passed formatting,
+strict Clippy, default tests and release builds on Ubuntu 24.04, macOS
+and Windows. [Combined Rust matrix](https://github.com/infinri/A.S.E/actions/runs/48118442954).
+
+At the earlier master `4e882119`, Ubuntu and Windows passed all steps.
+The macOS check had no runner name and zero steps. GitHub annotated the
+job with hosted runner acquisition failure and macOS ARM64 capacity
+constraints. No compiler or test ran on that macOS attempt.
+[Cancelled macOS job](https://github.com/infinri/A.S.E/actions/runs/48110343717/job/147633328036).
+
+The next branch exercises application upgrades from the published schema
+and checks Linux, server databases, providers, the API and a constrained
+worker. See [operational upgrades](operational-health.md),
+[scheduler contracts](scheduling.md), [public discovery](discovery-sources.md)
+and [onboarding and resource evidence](monitoring.md).

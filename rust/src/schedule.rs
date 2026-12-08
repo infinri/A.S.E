@@ -4,11 +4,12 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::config::NotificationRoutes;
+use crate::config::Config;
 use crate::evaluation;
 use crate::providers::AdvisoryProvider;
 use crate::scan;
 use crate::store::advisory::AdvisoryStore;
+use crate::store::schedule::{EvaluationLease, ScheduledActions, WorkerPermissions};
 
 #[derive(Subcommand)]
 pub enum ScheduleCommand {
@@ -18,6 +19,12 @@ pub enum ScheduleCommand {
         target: i64,
         #[arg(long, value_parser = clap::value_parser!(u32).range(300..=604_800))]
         every_seconds: u32,
+        /// Scan the selected inventory with the configured offline Grype provider.
+        #[arg(long)]
+        scan_grype: bool,
+        /// Recapture the registered local source with verified Syft before scanning.
+        #[arg(long, conflicts_with = "rematch")]
+        refresh_inventory: bool,
         /// Match the selected inventory again before each evaluation.
         #[arg(long, requires = "allow_provider_upload")]
         rematch: bool,
@@ -50,22 +57,51 @@ pub async fn configure<'a>(
             target,
             every_seconds,
             rematch,
-            ..
+            refresh_inventory,
+            scan_grype,
+            allow_advisory_lookup,
+            allow_provider_upload,
         } => {
-            let snapshot = scan::require_snapshot(store, target).await?;
-            let rematch_observation_id = rematch.then_some(snapshot.provenance.id);
-            if !rematch {
-                ensure!(
-                    store
-                        .latest_osv_scan_id(snapshot.provenance.id)
-                        .await?
-                        .is_some(),
-                    "run an OSV scan for the current selection before scheduling evaluation"
-                );
+            ensure!(
+                !rematch || (allow_advisory_lookup && allow_provider_upload && !refresh_inventory),
+                "rematch requires upload and advisory consent for an existing observation"
+            );
+            ensure!(
+                scan_grype || refresh_inventory || allow_advisory_lookup,
+                "select an authorized schedule action"
+            );
+            if refresh_inventory {
+                crate::discovery::resolve_registered_source(&source(store, target).await?)?;
             }
+            let mut rematch_observation_id = None;
+            if !refresh_inventory || allow_advisory_lookup {
+                let snapshot = scan::require_snapshot(store, target).await?;
+                if rematch {
+                    rematch_observation_id = Some(snapshot.provenance.id);
+                } else if allow_advisory_lookup {
+                    ensure!(
+                        store
+                            .latest_osv_scan_id(snapshot.provenance.id)
+                            .await?
+                            .is_some(),
+                        "run an OSV scan for the current selection before scheduling evaluation"
+                    );
+                }
+            }
+            let actions = ScheduledActions {
+                evaluate_osv: allow_advisory_lookup,
+                scan_grype,
+                refresh_inventory,
+            };
             Ok(serde_json::to_value(
                 store
-                    .schedule_evaluation(target, every_seconds, now()?, rematch_observation_id)
+                    .set_schedule(
+                        target,
+                        every_seconds,
+                        now()?,
+                        rematch_observation_id,
+                        actions,
+                    )
                     .await?,
             )?)
         }
@@ -99,6 +135,9 @@ pub struct Attempt {
     target: i64,
     status: &'static str,
     scan_id: Option<i64>,
+    refreshed_snapshot_id: Option<i64>,
+    grype_scan_id: Option<i64>,
+    grype_evaluation_id: Option<i64>,
     evaluation_id: Option<i64>,
     error: Option<String>,
 }
@@ -106,18 +145,32 @@ pub struct Attempt {
 pub async fn run_due<'a>(
     store: impl Into<AdvisoryStore<'a>>,
     limit: u8,
-    allow_rematch: bool,
+    permissions: &WorkerPermissions,
     provider: &impl AdvisoryProvider,
-    routes: &NotificationRoutes,
+    config: &Config,
 ) -> Result<RunSummary> {
     let store = store.into();
     let mut attempts = Vec::new();
     for _ in 0..limit {
-        let Some(lease) = store.claim_due_evaluation(now()?, allow_rematch).await? else {
+        let Some(lease) = store.claim_schedule(now()?, *permissions).await? else {
             break;
         };
         let mut scan_id = None;
+        let mut grype_scan_id = None;
+        let mut grype_evaluation_id = None;
+        let mut refreshed_snapshot_id = None;
         let result = async {
+            if lease.actions.refresh_inventory {
+                refreshed_snapshot_id = Some(refresh(store, &lease, config).await?.id);
+            }
+            if lease.actions.scan_grype {
+                let (scan, evaluation) = scan_grype(store, &lease, config).await?;
+                grype_scan_id = Some(scan);
+                grype_evaluation_id = Some(evaluation);
+            }
+            if !lease.actions.evaluate_osv {
+                return Ok(None);
+            }
             if lease.rematch_observation_id.is_some() {
                 let matched =
                     scan::match_osv(store, lease.target_id, provider, Some(&lease)).await?;
@@ -131,26 +184,26 @@ pub async fn run_due<'a>(
                 store,
                 lease.target_id,
                 provider,
-                Some((&lease, routes)),
+                Some((&lease, &config.notification_routes)),
                 scan_id,
             )
             .await
+            .map(|receipt| Some(receipt.evaluation_id))
         }
         .await;
         let retained = store
             .finish_evaluation(&lease, now()?, result.is_ok())
             .await?;
         let (status, evaluation_id, error) = match (retained, result) {
-            (true, Ok(receipt)) => ("succeeded", Some(receipt.evaluation_id), None),
+            (true, Ok(receipt)) => ("succeeded", receipt, None),
             (true, Err(error)) => ("retry_scheduled", None, Some(format!("{error:#}"))),
-            (false, result) => (
-                "lease_lost",
-                result.ok().map(|receipt| receipt.evaluation_id),
-                None,
-            ),
+            (false, result) => ("lease_lost", result.ok().flatten(), None),
         };
         attempts.push(Attempt {
             target: lease.target_id,
+            refreshed_snapshot_id,
+            grype_evaluation_id,
+            grype_scan_id,
             status,
             scan_id,
             evaluation_id,
@@ -159,11 +212,139 @@ pub async fn run_due<'a>(
     }
     Ok(RunSummary {
         attempts,
-        rematch_upload_enabled: allow_rematch,
+        rematch_upload_enabled: permissions.allow_provider_upload,
     })
 }
 
-fn now() -> Result<i64> {
+async fn source(store: AdvisoryStore<'_>, target: i64) -> Result<String> {
+    match store {
+        AdvisoryStore::Sqlite(s) => s.target_source(target).await,
+        AdvisoryStore::Postgres(s) => s.target_source(target).await,
+        AdvisoryStore::Mysql(s) => s.target_source(target).await,
+    }
+}
+
+async fn refresh(
+    store: AdvisoryStore<'_>,
+    lease: &EvaluationLease,
+    config: &Config,
+) -> Result<crate::store::Snapshot> {
+    use crate::{discovery, provider_setup::LocalProvider};
+    let expected = store.selection_generation(lease.target_id).await?;
+    let (kind, path) =
+        discovery::resolve_registered_source(&source(store, lease.target_id).await?)?;
+    let (exe, digest) = config
+        .providers
+        .executable(LocalProvider::Syft, None, None)?;
+    let raw = match kind {
+        discovery::SourceKind::Directory => {
+            discovery::discover_directory(&path, exe, digest).await?
+        }
+        discovery::SourceKind::OciArchive => {
+            discovery::discover_oci_archive(&path, exe, digest).await?
+        }
+    };
+    let count = crate::inventory::parse_cyclonedx(&raw)?.components.len();
+    if let Some(snapshot) = store.current_snapshot(lease.target_id).await?
+        && snapshot.provenance.origin == "syft"
+        && snapshot.provenance.context == "unknown"
+    {
+        let prior = store.inventory_for_snapshot(snapshot.id).await?;
+        if raw != prior && equivalent_syft_capture(&prior, &raw)? {
+            return store.publish_refresh(lease, expected, &prior, count).await;
+        }
+    }
+    store.publish_refresh(lease, expected, &raw, count).await
+}
+
+fn equivalent_syft_capture(first: &[u8], second: &[u8]) -> Result<bool> {
+    fn contents(raw: &[u8]) -> Result<serde_json::Value> {
+        let mut value: serde_json::Value = serde_json::from_slice(raw)?;
+        if let Some(bom) = value.as_object_mut() {
+            bom.remove("serialNumber");
+            if let Some(metadata) = bom.get_mut("metadata").and_then(|v| v.as_object_mut()) {
+                metadata.remove("timestamp");
+            }
+        }
+        Ok(value)
+    }
+    Ok(contents(first)? == contents(second)?)
+}
+
+async fn scan_grype(
+    store: AdvisoryStore<'_>,
+    lease: &EvaluationLease,
+    config: &Config,
+) -> Result<(i64, i64)> {
+    use crate::{grype, grype_remediation, provider_setup::LocalProvider};
+    let target = lease.target_id;
+    let (exe, digest) = config
+        .providers
+        .executable(LocalProvider::Grype, None, None)?;
+    let cache = config.providers.grype_cache(None)?;
+    let generation = store
+        .selection_generation(target)
+        .await?
+        .context("Grype requires a selected inventory")?;
+    let snapshot = scan::require_snapshot(store, target).await?;
+    let previous = store
+        .latest_scan(target, Some(grype::NAME))
+        .await?
+        .filter(|scan| {
+            scan.snapshot_id == snapshot.id && scan.provenance.id == snapshot.provenance.id
+        });
+    let mut reusable = None;
+    if let Some(previous) = &previous {
+        let report: serde_json::Value = serde_json::from_slice(&previous.report)?;
+        if report["selection_generation"].as_i64() == Some(generation)
+            && report["provider_sha256"].as_str() == Some(digest)
+        {
+            let saved = grype_remediation::read_report(&previous.report)?;
+            if grype_remediation::require_current_catalog(
+                &saved,
+                std::time::SystemTime::now().into(),
+            )
+            .is_ok()
+                && grype::catalog_matches(exe, digest, cache, &saved.database).await?
+            {
+                reusable = Some(previous.id);
+            }
+        }
+    }
+    let scan_id = if let Some(id) = reusable {
+        ensure!(
+            store.selection_generation(target).await? == Some(generation),
+            "inventory changed during catalog verification"
+        );
+        if let Some((evaluation, _)) = store.latest_evaluation_report(id).await? {
+            return Ok((id, evaluation));
+        }
+        id
+    } else {
+        let mut report = scan::grype_report(store, &snapshot, exe, digest, cache).await?;
+        report["selection_generation"] = generation.into();
+        store
+            .publish_grype(
+                &snapshot,
+                previous.map(|scan| scan.id),
+                &serde_json::to_vec(&report)?,
+                lease,
+                generation,
+            )
+            .await?
+    };
+    let mut lease = lease.clone();
+    lease.grype_selection_generation = Some(generation);
+    let receipt = grype_remediation::evaluate_scan(store, target, Some((&lease, scan_id))).await?;
+    Ok((
+        scan_id,
+        receipt["evaluation_id"]
+            .as_i64()
+            .context("missing Grype evaluation receipt")?,
+    ))
+}
+
+pub(crate) fn now() -> Result<i64> {
     Ok(i64::try_from(UNIX_EPOCH.elapsed()?.as_secs())?)
 }
 
@@ -223,6 +404,153 @@ mod tests {
     }
 
     const INVENTORY: &[u8] = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"type":"library","name":"demo","version":"1.0.0","purl":"pkg:npm/demo@1.0.0"}]}"#;
+    #[test]
+    fn repeated_syft_capture_only_ignores_document_serial_and_timestamp() -> Result<()> {
+        let first: serde_json::Value = serde_json::from_slice(INVENTORY)?;
+        let mut second = first.clone();
+        let mut first = first;
+        first["serialNumber"] = "first".into();
+        second["serialNumber"] = "second".into();
+        first["metadata"] = serde_json::json!({"timestamp": "then", "tools": []});
+        second["metadata"] = serde_json::json!({"timestamp": "now", "tools": []});
+        let original = serde_json::to_vec(&first)?;
+        assert!(equivalent_syft_capture(
+            &original,
+            &serde_json::to_vec(&second)?
+        )?);
+        second["components"][0]["version"] = "2".into();
+        assert!(!equivalent_syft_capture(
+            &original,
+            &serde_json::to_vec(&second)?
+        )?);
+        second = first.clone();
+        second["metadata"]["tools"] = serde_json::json!(["updated-syft"]);
+        assert!(!equivalent_syft_capture(
+            &original,
+            &serde_json::to_vec(&second)?
+        )?);
+        Ok(())
+    }
+
+    async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Result<()> {
+        let actions = ScheduledActions {
+            evaluate_osv: false,
+            scan_grype: true,
+            refresh_inventory: true,
+        };
+        let permissions = WorkerPermissions {
+            allow_advisory_lookup: false,
+            allow_provider_upload: false,
+            trusted_local_providers: true,
+        };
+        let start = now()?;
+        store
+            .set_schedule(target, 300, start, None, actions)
+            .await?;
+        assert!(
+            store
+                .claim_schedule(
+                    start,
+                    WorkerPermissions {
+                        trusted_local_providers: false,
+                        ..permissions
+                    }
+                )
+                .await?
+                .is_none()
+        );
+        let lease = store.claim_schedule(start, permissions).await?.unwrap();
+        assert_eq!(lease.target_id, target);
+        let snapshot = store.publish_refresh(&lease, None, INVENTORY, 1).await?;
+        let generation = store.selection_generation(target).await?.unwrap();
+        let first = store
+            .publish_grype(&snapshot, None, b"{}", &lease, generation)
+            .await?;
+        assert!(
+            store
+                .publish_grype(&snapshot, None, b"{}", &lease, generation)
+                .await
+                .is_err()
+        );
+        let same = store
+            .publish_refresh(&lease, Some(generation), INVENTORY, 1)
+            .await?;
+        assert_eq!(snapshot.provenance.id, same.provenance.id);
+        assert_eq!(store.selection_generation(target).await?, Some(generation));
+        store
+            .publish_refresh(&lease, Some(generation), b"changed", 1)
+            .await?;
+        assert!(
+            store
+                .publish_refresh(&lease, Some(generation), INVENTORY, 1)
+                .await
+                .is_err()
+        );
+        let later = store.selection_generation(target).await?;
+        let reselected = store.publish_refresh(&lease, later, INVENTORY, 1).await?;
+        assert_eq!(reselected.provenance.id, snapshot.provenance.id);
+        assert!(
+            store
+                .publish_grype(&reselected, Some(first), b"{}", &lease, generation)
+                .await
+                .is_err()
+        );
+        let current = store.selection_generation(target).await?;
+        assert!(store.pause_evaluation_schedule(target).await?);
+        assert!(
+            store
+                .publish_refresh(&lease, current, b"paused", 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .publish_grype(&reselected, Some(first), b"{}", &lease, current.unwrap())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store.current_snapshot(target).await?.unwrap().id,
+            snapshot.id
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_scheduled_local_publication_contract() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("ase.db")).await?;
+        let target = store.add_target("local", "source", None).await?.id;
+        exercise_local_publication((&store).into(), target).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS PostgreSQL database"]
+    async fn postgres_scheduled_local_publication_contract() -> Result<()> {
+        let ca = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE").map(std::path::PathBuf::from);
+        let store = PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref()).await?;
+        let target = store.add_target("local", "source", None).await?.id;
+        exercise_local_publication((&store).into(), target).await
+    }
+
+    async fn mysql_local_contract(url_env: &str, ca_env: &str) -> Result<()> {
+        let ca = std::env::var_os(ca_env).map(std::path::PathBuf::from);
+        let store = MysqlInventory::open(url_env, ca.as_deref()).await?;
+        let target = store.add_target("local", "source", None).await?.id;
+        exercise_local_publication((&store).into(), target).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS MySQL database"]
+    async fn mysql_scheduled_local_publication_contract() -> Result<()> {
+        mysql_local_contract("ASE_TEST_MYSQL_URL", "ASE_TEST_MYSQL_CA_FILE").await
+    }
+    #[tokio::test]
+    #[ignore = "requires a dedicated TLS MariaDB database"]
+    async fn mariadb_scheduled_local_publication_contract() -> Result<()> {
+        mysql_local_contract("ASE_TEST_MARIADB_URL", "ASE_TEST_MARIADB_CA_FILE").await
+    }
+
     #[tokio::test]
     async fn rematching_discovers_new_advisories_and_fences_unapproved_context() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -318,6 +646,13 @@ mod tests {
                 .await
                 .is_err()
         );
+        let paused_provider = ScriptedMatcher(Cell::new(0));
+        assert!(
+            scan::match_osv(store, target, &paused_provider, Some(&reclaimed))
+                .await
+                .is_err()
+        );
+        assert_eq!(paused_provider.0.get(), 0);
         let authorize = || async {
             store
                 .schedule_evaluation(target, 300, now()?, Some(snapshot.provenance.id))
@@ -325,23 +660,28 @@ mod tests {
         };
         authorize().await?;
         let provider = ScriptedMatcher(Cell::new(0));
-        let routes = NotificationRoutes::new();
+        let config = Config::default();
+        let permissions = |allow_provider_upload| WorkerPermissions {
+            allow_provider_upload,
+            allow_advisory_lookup: true,
+            trusted_local_providers: false,
+        };
 
         assert!(
-            run_due(store, 1, false, &provider, &routes)
+            run_due(store, 1, &permissions(false), &provider, &config)
                 .await?
                 .attempts
                 .is_empty()
         );
         assert_eq!(provider.0.get(), 0);
-        let first = run_due(store, 1, true, &provider, &routes).await?;
+        let first = run_due(store, 1, &permissions(true), &provider, &config).await?;
         assert!(first.clean(), "{first:?}");
         let first = first.attempts[0].scan_id.unwrap();
         let before = evaluation::lifecycle(store, target, 0, 10, true).await?;
         assert_eq!(before["occurrences"], serde_json::json!([]));
 
         authorize().await?;
-        let updated = run_due(store, 1, true, &provider, &routes).await?;
+        let updated = run_due(store, 1, &permissions(true), &provider, &config).await?;
         assert!(updated.clean(), "{updated:?}");
         let next = updated.attempts[0].scan_id.unwrap();
         assert!(next > first);
@@ -386,7 +726,7 @@ mod tests {
                     .await?
             }
         };
-        let blocked = run_due(store, 1, true, &provider, &routes).await?;
+        let blocked = run_due(store, 1, &permissions(true), &provider, &config).await?;
         assert_eq!(blocked.attempts[0].status, "retry_scheduled");
         assert_eq!(provider.0.get(), 2);
         assert!(blocked.attempts[0].scan_id.is_none());

@@ -1,5 +1,9 @@
 # Rust development preview
 
+For guided or unattended installation, the foreground worker and the authenticated
+local dashboard, see [local monitoring and onboarding](monitoring.md).
+
+
 See [notification outbox](notifications.md) for routing saved evaluations and
 [local provider setup](local-providers.md) for installing and configuring Syft and Grype.
 
@@ -35,13 +39,24 @@ driver = "sqlite"
 path = "ase.db"
 ```
 
-Run `ase --config ase.toml doctor` to check the initialized database's migration
-ledger against this binary and verify configured Syft and Grype executable pins.
-The Grype check also inspects the local cache layout. The command prints JSON
-and exits unsuccessfully if a database or configured provider check fails.
-An optional provider without configuration is reported as `unconfigured`.
-These checks read existing state. Inventory freshness, catalog age, scheduler
-progress, and notification delivery require separate evidence.
+Run `ase --config ase.toml doctor` to check the migration ledger and configured
+Syft and Grype executable pins. The Grype configuration check also inspects the
+local cache layout. The command reads persisted operational evidence and prints
+JSON. It exits unsuccessfully when a check fails.
+
+| Evidence | How to interpret it |
+| --- | --- |
+| Inventory | Each target reports the last successful import or discovery, including byte-identical refreshes. The freshness window is seven days. Existing heads have unknown refresh time until their next successful refresh. |
+| Advisory matching | Doctor checks the selected observation's latest OSV or Grype scan against a 24-hour window. It reports OSV skipped components and exact-selector coverage, Grype ignored matches, and known untracked Grype findings. Grype catalog age uses the existing five-day verification rule. |
+| Advisory enrichment | OSV evaluation and KEV/EPSS lookup timestamps use a 24-hour window. Each source retains its own lookup state and publication dates. A scan with no saved evaluation has unknown enrichment. |
+| Scheduler | Each target reports a paused, unconfigured, running, due, failing or overdue schedule, including expired leases and changed upload consent. Work becomes overdue after a full additional schedule interval. |
+| Notification delivery | The outbox reports counts by state, due work, expired leases, and the latest 20 terminal failures with evaluation and destination. Retrying or failed deliveries, expired leases and work waiting over an hour degrade health. Inspect a failure with `notify status --evaluation ID`. |
+
+An unused optional provider appears as unconfigured. An empty installation
+reports `no_targets`. A healthy target with no enabled schedule reports manual
+monitoring at the installation level. Review each target's coverage before
+drawing conclusions from its findings. All doctor checks are local reads and
+use saved provider evidence.
 
 Relative configured database paths resolve beside the configuration file.
 The parent directory must exist. Inventory input is limited to 16 MiB. A
