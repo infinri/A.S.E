@@ -35,6 +35,14 @@ driver = "sqlite"
 path = "ase.db"
 ```
 
+Run `ase --config ase.toml doctor` to check the initialized database's migration
+ledger against this binary and verify configured Syft and Grype executable pins.
+The Grype check also inspects the local cache layout. The command prints JSON
+and exits unsuccessfully if a database or configured provider check fails.
+An optional provider without configuration is reported as `unconfigured`.
+These checks read existing state. Inventory freshness, catalog age, scheduler
+progress, and notification delivery require separate evidence.
+
 Relative configured database paths resolve beside the configuration file.
 The parent directory must exist. Inventory input is limited to 16 MiB. A
 repeat import of byte-identical input for the same target reuses its immutable

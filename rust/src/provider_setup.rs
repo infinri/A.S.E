@@ -70,7 +70,7 @@ struct GrypeSetup {
 }
 
 impl LocalProviders {
-    fn configured_executable(&self, provider: LocalProvider) -> Option<(&Path, &str)> {
+    pub(crate) fn configured_executable(&self, provider: LocalProvider) -> Option<(&Path, &str)> {
         match provider {
             LocalProvider::Syft => self
                 .syft

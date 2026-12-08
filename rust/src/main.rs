@@ -3,6 +3,7 @@
 mod config;
 mod correlation;
 mod discovery;
+mod doctor;
 mod evaluation;
 mod grype;
 mod grype_remediation;
@@ -77,6 +78,8 @@ impl ScanProvider {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check the database migration ledger and configured local provider pins.
+    Doctor,
     /// Inspect configuration and executable pins for local providers.
     Provider {
         #[command(subcommand)]
@@ -397,6 +400,12 @@ async fn run(cli: Cli) -> Result<()> {
     };
 
     let config = Config::load(cli.config.as_deref())?;
+    if matches!(command, Command::Doctor) {
+        let report = doctor::inspect(&config, cli.database.as_deref()).await;
+        print_json(&report)?;
+        ensure!(report.checks_passed, "doctor found a failed check");
+        return Ok(());
+    }
     if let Command::Discover {
         path,
         source_kind,

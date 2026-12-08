@@ -15,12 +15,16 @@ mod schedule;
 
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
 
+pub(crate) fn migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate!("./rust/migrations/mysql")
+}
+
 pub struct MysqlInventory {
     pool: MySqlPool,
 }
 
 impl MysqlInventory {
-    pub async fn open(url_env: &str, tls_ca: Option<&Path>) -> Result<Self> {
+    pub(crate) async fn connect(url_env: &str, tls_ca: Option<&Path>) -> Result<MySqlPool> {
         let dsn =
             std::env::var(url_env).context("MySQL URL environment variable is unavailable")?;
         const INVALID: &str = "MySQL URL must include a TCP host, database, username and password without query or fragment";
@@ -33,7 +37,7 @@ impl MysqlInventory {
         if let Some(tls_ca) = tls_ca {
             options = options.ssl_ca(tls_ca);
         }
-        let pool = MySqlPoolOptions::new()
+        MySqlPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(Duration::from_secs(8))
             .after_connect(|connection, _| {
@@ -49,7 +53,11 @@ impl MysqlInventory {
             })
             .connect_with(options)
             .await
-            .map_err(|_| anyhow!("could not connect to MySQL or MariaDB over verified TLS"))?;
+            .map_err(|_| anyhow!("could not connect to MySQL or MariaDB over verified TLS"))
+    }
+
+    pub async fn open(url_env: &str, tls_ca: Option<&Path>) -> Result<Self> {
+        let pool = Self::connect(url_env, tls_ca).await?;
         let mut migration = pool
             .acquire()
             .await
@@ -71,7 +79,7 @@ impl MysqlInventory {
                 "could not acquire MySQL inventory migration lock"
             );
 
-            let mut migrator = sqlx::migrate!("./rust/migrations/mysql");
+            let mut migrator = migrator();
             migrator.set_locking(false);
             migrator
                 .run_direct(&mut *migration)
