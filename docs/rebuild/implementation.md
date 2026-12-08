@@ -548,3 +548,58 @@ repeat verification, declared rollback and deployed rollback. Run
 `grype_matches_affected` with the later fixture and version override in
 the remediation guide. The Linux default suite passed 91 tests, strict
 Clippy and the locked release build with Rust 1.100.1.
+
+### Operational monitoring, discovery and operator interface
+
+The development base is the merged `4fb983b` master. All three hosted Rust
+jobs passed. The preceding master failure was a macOS runner acquisition
+failure. [CI evidence](validation.md#combined-master-after-prs-28-through-30).
+
+- **Monitoring.** Doctor now inspects capture and advisory freshness,
+  provider and schedule readiness, coverage degradation and delivery
+  failures. Existing inventory receives unknown historical refresh time
+  until the next successful capture.
+- **Scheduling.** Leased local refresh and Grype evaluation work on all
+  four database engines. Unchanged Syft captures, provider pins and current
+  catalog evidence can reuse an existing scan. Changed deployments and
+  rollback get new scans. OSV rematch consent remains observation-bound.
+- **Discovery.** Public GitHub, GitLab, Bitbucket, Azure DevOps and
+  Docker Hub catalogs support source registration. Public GitHub SPDX
+  exports preserve declared provenance. Manual technology/version
+  registration stores an explicit declared inventory atomically.
+- **Onboarding.** Guided and unattended setup generate profiles and install
+  pinned providers. Both local archive installation and online download
+  with fresh Grype catalog provisioning were exercised. Monitored local
+  registration creates its schedule in the target transaction. The
+  foreground worker runs scheduled jobs and explicitly selected deliveries.
+- **Operator interface.** A loopback API and embedded dashboard use the
+  existing storage, evaluation, health, scheduling and notification services.
+  Imports retain unknown deployment context. A browser smoke test verified
+  login, real inventory rendering, a 390-pixel mobile layout and disconnect.
+  Authentication was checked on each database profile. The interface uses
+  Axum and embedded assets without a production Node.js dependency.
+
+The Linux default suite passed 97 tests with Rust 1.100.1, strict Clippy
+and a locked release build. Live DB contracts and published-schema upgrades
+passed on SQLite, PostgreSQL 17.12 and 18.1, MySQL 8.0.44 and 8.4.10, and
+MariaDB 11.4.14 and 11.8.9. A regression test initially tried to seed a
+version-7 database with current inventory SQL. Seeding the historical
+fixture with version-7 SQL preserved the retry and idempotency assertions.
+Previously published migrations are intact.
+
+#### Remaining acceptance work
+
+| Classification | Remaining work |
+| --- | --- |
+| Release-blocking functionality | Remote and private Git/registry inventory capture and refresh, wider authoritative remediation and reopening, cross-database data portability, full operational management API and dashboard, production installation and service management |
+| Required validation | Cross-platform installer and ARM64 qualification, signed upgrade and rollback, interrupted migrations and failure recovery, ecosystem and security regressions, cold and larger constrained deployments, server database resource profiles, equivalent competitor comparisons |
+| External dependency blockers | Hosted Slack, Teams and SMTP delivery with authorized destinations and credentials, private enterprise repository/registry and identity-provider acceptance, release signing credentials |
+| Non-blocking improvements | Dashboard presentation and additional public catalog conveniences beyond the required workflows |
+| V3 entry gate | Mandatory V2 acceptance remains open. Enterprise governance, wider risk intelligence, policy, reachability and remediation orchestration remain in the original V3 scope. |
+
+Reproduction commands and limits are in [local monitoring](monitoring.md),
+[operational health](operational-health.md), [scheduling](scheduling.md)
+and [source discovery](discovery-sources.md). The constrained Ubuntu
+SQLite workflow reached its 2 GiB ceiling during recovery with zero
+OOM kills. Larger deployments and other database profiles require their
+own measurements.

@@ -453,12 +453,22 @@ mod tests {
         }
         .run(&pool)
         .await?;
-        let original = Store { pool };
-        let (_, evaluation) = evaluation(&original).await?;
+        sqlx::raw_sql(
+            "INSERT INTO targets(id, name, source) VALUES (1, 'Example app', 'test');
+             INSERT INTO inventory_snapshots(id, target_id, digest, raw, component_count)
+               VALUES (1, 1, zeroblob(32), X'7B7D', 0);
+             INSERT INTO inventory_observations(id, snapshot_id, origin, context)
+               VALUES (1, 1, 'import', 'declared');
+             INSERT INTO inventory_heads(target_id, digest, observation_id) VALUES (1, zeroblob(32), 1);
+             INSERT INTO provider_scans(id, snapshot_id, observation_id, provider, report)
+               VALUES (1, 1, 1, 'OSV', X'7B7D');
+             INSERT INTO advisory_evaluations(id, scan_id, report) VALUES (1, 1, X'7B7D');
+             INSERT INTO notification_deliveries(evaluation_id, destination, queued_at, next_attempt_at)
+               VALUES (1, 'operations', 100, 100);",
+        )
+        .execute(&pool)
+        .await?;
         let destinations = names(&["operations"]);
-        original
-            .enqueue_notification(evaluation, &destinations, 100)
-            .await?;
         // Read the v0007 lease fields without the new priority column.
         let lease = sqlx::query_as::<_, (i64, String)>(
             "UPDATE notification_deliveries
@@ -466,9 +476,9 @@ mod tests {
                  next_attempt_at = 130, last_outcome = 'retry_requested'
              RETURNING id, idempotency_key",
         )
-        .fetch_one(&original.pool)
+        .fetch_one(&pool)
         .await?;
-        original.pool.close().await;
+        pool.close().await;
 
         let upgraded = Store::open(&path).await?;
         assert!(

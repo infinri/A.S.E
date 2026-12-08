@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod api;
 mod config;
 mod correlation;
 mod discovery;
+mod discovery_sources;
 mod doctor;
 mod evaluation;
 mod grype;
@@ -11,12 +13,14 @@ mod input;
 mod intelligence;
 mod inventory;
 mod notify;
+mod onboarding;
 mod osv;
 mod priority;
 mod provider_install;
 mod provider_setup;
 mod providers;
 mod remediation;
+mod runtime;
 mod scan;
 mod schedule;
 mod spdx;
@@ -78,6 +82,13 @@ impl ScanProvider {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the foreground monitoring worker for the configured schedules.
+    Start(onboarding::Start),
+    /// Serve the operator dashboard and API on IPv4 loopback.
+    Serve {
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+    },
     /// Check the database migration ledger and configured local provider pins.
     Doctor,
     /// Inspect configuration and executable pins for local providers.
@@ -96,11 +107,20 @@ enum Command {
         command: store::exceptions::ExceptionCommand,
     },
     /// Initialize and validate the configured database.
-    Init,
+    Init {
+        #[command(flatten)]
+        setup: onboarding::Setup,
+    },
     /// Register a local path, repository, artifact or declared technology.
     Add {
         /// Existing local directory or a source identifier.
         source: String,
+        /// Approve hourly local inventory refresh and offline Grype scans of this trusted path.
+        #[arg(long, conflicts_with = "version")]
+        monitor_local: bool,
+        /// Register this product and version as declared infrastructure inventory.
+        #[arg(long, conflicts_with = "source_kind")]
+        version: Option<String>,
         /// Require and register this kind of local source.
         #[arg(long, value_enum)]
         source_kind: Option<SourceKind>,
@@ -109,6 +129,15 @@ enum Command {
         name: Option<String>,
         #[arg(long)]
         owner: Option<String>,
+    },
+    /// List a page of public organization repositories or container image tags.
+    Sources {
+        source: String,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
+        page: u32,
+        /// Send the organization or repository name to its public metadata service.
+        #[arg(long)]
+        allow_source_lookup: bool,
     },
     /// List registered targets as JSON.
     Targets,
@@ -136,6 +165,9 @@ enum Command {
         /// Expected SHA-256 of the extracted Syft executable.
         #[arg(long, requires = "syft")]
         syft_sha256: Option<String>,
+        /// Fetch the registered public GitHub repository's declared SPDX inventory.
+        #[arg(long, conflicts_with_all = ["path", "syft", "trusted_source"])]
+        allow_source_lookup: bool,
         /// Approve running the verified provider with local user permissions and this trusted source.
         #[arg(long, visible_alias = "trusted-directory")]
         trusted_source: bool,
@@ -225,6 +257,9 @@ enum Command {
         /// Authorize network lookups of public advisory and CVE identifiers.
         #[arg(long)]
         allow_advisory_lookup: bool,
+        /// Authorize verified Syft and Grype on registered sources and trusted provider caches.
+        #[arg(long)]
+        trusted_local_providers: bool,
     },
     /// Explain the urgent-priority policy using explicitly supplied evidence.
     Prioritize {
@@ -300,6 +335,17 @@ fn print_json(value: &impl Serialize) -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     let command = match cli.command {
+        Command::Sources {
+            source,
+            page,
+            allow_source_lookup,
+        } => {
+            ensure!(
+                allow_source_lookup,
+                "authorize public metadata requests with --allow-source-lookup"
+            );
+            return print_json(&discovery_sources::catalog(&source, page).await?);
+        }
         Command::Prioritize {
             cvss,
             vector,
@@ -351,6 +397,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Discover {
             trusted_source: false,
+            allow_source_lookup: false,
             ..
         } => {
             bail!(
@@ -378,14 +425,19 @@ async fn run(cli: Cli) -> Result<()> {
             command:
                 ScheduleCommand::Set {
                     allow_advisory_lookup: false,
+                    scan_grype: false,
+                    refresh_inventory: false,
                     ..
                 },
         }
         | Command::RunDue {
             allow_advisory_lookup: false,
+            trusted_local_providers: false,
             ..
         } => {
-            bail!("authorize public advisory lookups with --allow-advisory-lookup");
+            bail!(
+                "authorize public advisory lookups with --allow-advisory-lookup or explicitly select local provider work"
+            );
         }
         Command::Notify {
             command:
@@ -399,12 +451,47 @@ async fn run(cli: Cli) -> Result<()> {
         command => command,
     };
 
-    let config = Config::load(cli.config.as_deref())?;
+    if let Command::Init { setup } = &command
+        && setup.setup.is_some()
+    {
+        ensure!(
+            cli.config.is_none() && cli.database.is_none(),
+            "use --setup for the new profile without --config or --database"
+        );
+        return print_json(&onboarding::initialize(setup).await?);
+    }
+    let profile = cli.config.or_else(|| {
+        cli.database
+            .is_none()
+            .then(|| std::env::var_os("ASE_CONFIG").map(PathBuf::from))
+            .flatten()
+    });
+    let config = Config::load(profile.as_deref())?;
+    if let Command::Start(start) = command {
+        return onboarding::work(&config, cli.database.as_deref(), start).await;
+    }
+    if let Command::Serve { port } = command {
+        return api::serve(config, cli.database, port).await;
+    }
     if matches!(command, Command::Doctor) {
         let report = doctor::inspect(&config, cli.database.as_deref()).await;
         print_json(&report)?;
         ensure!(report.checks_passed, "doctor found a failed check");
         return Ok(());
+    }
+    if matches!(
+        command,
+        Command::Add {
+            monitor_local: true,
+            ..
+        }
+    ) {
+        for provider in [LocalProvider::Syft, LocalProvider::Grype] {
+            config
+                .providers
+                .execute(provider_setup::ProviderCommand::Verify { provider })
+                .await?;
+        }
     }
     if let Command::Discover {
         path,
@@ -412,6 +499,7 @@ async fn run(cli: Cli) -> Result<()> {
         target,
         syft,
         syft_sha256,
+        allow_source_lookup,
         ..
     } = command
     {
@@ -429,12 +517,23 @@ async fn run(cli: Cli) -> Result<()> {
             sqlite = Store::open(path).await?;
             InventoryDatabase::Sqlite(&sqlite)
         };
+        let registered_source = store.target_source(target).await?;
+        if allow_source_lookup {
+            let raw = discovery_sources::repository_inventory(&registered_source).await?;
+            return save_inventory(
+                store,
+                target,
+                &raw,
+                InventoryOrigin::Import,
+                InventoryContext::Declared,
+            )
+            .await;
+        }
         let (syft, syft_sha256) = config.providers.executable(
             LocalProvider::Syft,
             syft.as_deref(),
             syft_sha256.as_deref(),
         )?;
-        let registered_source = store.target_source(target).await?;
         let (source_kind, path) = match path {
             Some(path) => (source_kind.unwrap_or_default(), path),
             None => discovery::resolve_registered_source(&registered_source)?,
@@ -504,7 +603,9 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Prioritize { .. } | Command::Provider { .. } => {
             unreachable!("handled before opening storage")
         }
-        Command::Init => print_json(&serde_json::json!({ "database": path, "driver": "sqlite" })),
+        Command::Init { .. } => {
+            print_json(&serde_json::json!({ "database": path, "driver": "sqlite" }))
+        }
         Command::Add { .. }
         | Command::Targets
         | Command::Import { .. }
@@ -568,16 +669,15 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
         Command::RunDue {
             max_jobs,
             allow_provider_upload,
-            ..
+            allow_advisory_lookup,
+            trusted_local_providers,
         } => {
-            let result = schedule::run_due(
-                store,
-                max_jobs,
+            let permissions = store::schedule::WorkerPermissions {
                 allow_provider_upload,
-                &Osv,
-                &config.notification_routes,
-            )
-            .await?;
+                allow_advisory_lookup,
+                trusted_local_providers,
+            };
+            let result = schedule::run_due(store, max_jobs, &permissions, &Osv, config).await?;
             print_json(&result)?;
             ensure!(
                 result.clean(),
@@ -642,15 +742,7 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             )?;
             let cache = config.providers.grype_cache(grype_db_cache.as_deref())?;
             let snapshot = require_snapshot(store, target).await?;
-            let inventory = store.inventory_for_snapshot(snapshot.id).await?;
-            let output = grype::scan_cyclonedx(&inventory, grype, grype_sha256, cache).await?;
-            let report = serde_json::json!({
-                "target": target,
-                "snapshot_id": snapshot.id,
-                "inventory_provenance": snapshot.provenance,
-                "status": "provider_report",
-                "provider_report": output,
-            });
+            let report = scan::grype_report(store, &snapshot, grype, grype_sha256, cache).await?;
             persist_scan(store, &snapshot, grype::NAME, report).await
         }
         Command::Scan {
@@ -702,7 +794,7 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
     ensure!(
         matches!(
             command,
-            Command::Init
+            Command::Init { .. }
                 | Command::Add { .. }
                 | Command::Targets
                 | Command::Import { .. }
@@ -723,7 +815,7 @@ async fn run_mysql_inventory(
     ensure!(
         matches!(
             command,
-            Command::Init
+            Command::Init { .. }
                 | Command::Add { .. }
                 | Command::Targets
                 | Command::Import { .. }
@@ -743,16 +835,29 @@ enum InventoryDatabase<'a> {
 }
 
 impl InventoryDatabase<'_> {
-    async fn add_target(
+    async fn register_target(
         &self,
         name: &str,
         source: &str,
         owner: Option<&str>,
+        registration: store::Registration<'_>,
     ) -> Result<store::Target> {
         match self {
-            Self::Sqlite(store) => store.add_target(name, source, owner).await,
-            Self::Postgres(store) => store.add_target(name, source, owner).await,
-            Self::Mysql(store) => store.add_target(name, source, owner).await,
+            Self::Sqlite(store) => {
+                store
+                    .register_target(name, source, owner, registration)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .register_target(name, source, owner, registration)
+                    .await
+            }
+            Self::Mysql(store) => {
+                store
+                    .register_target(name, source, owner, registration)
+                    .await
+            }
         }
     }
 
@@ -818,20 +923,45 @@ impl InventoryDatabase<'_> {
 
 async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<'_>) -> Result<()> {
     match command {
-        Command::Init => {
+        Command::Init { .. } => {
             print_json(&serde_json::json!({ "driver": driver, "profile": "inventory" }))
         }
         Command::Add {
             source,
+            version,
             source_kind,
+            monitor_local,
             name,
             owner,
         } => {
             let name = target_name(&source, name.as_deref(), owner.as_deref())?;
-            let recorded_source = discovery::registration_source(&source, source_kind)?;
+            let declaration;
+            let (recorded, registration) = if let Some(version) = version {
+                declaration = discovery_sources::declaration(&source, &version)?;
+                (
+                    format!("technology:{source}"),
+                    store::Registration::Declaration(&declaration),
+                )
+            } else if monitor_local {
+                let recorded =
+                    discovery::registration_source(&source, Some(source_kind.unwrap_or_default()))?;
+                (
+                    recorded,
+                    store::Registration::LocalMonitor(schedule::now()?),
+                )
+            } else {
+                let recorded = if source_kind.is_none()
+                    && let Some(remote) = discovery_sources::registered_remote(&source)?
+                {
+                    remote
+                } else {
+                    discovery::registration_source(&source, source_kind)?
+                };
+                (recorded, store::Registration::Target)
+            };
             print_json(
                 &store
-                    .add_target(name, &recorded_source, owner.as_deref())
+                    .register_target(name, &recorded, owner.as_deref(), registration)
                     .await?,
             )
         }

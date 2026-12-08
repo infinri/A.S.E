@@ -30,6 +30,13 @@ pub struct Target {
     pub created_at: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Registration<'a> {
+    Target,
+    Declaration(&'a [u8]),
+    LocalMonitor(i64),
+}
+
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
 pub enum InventoryContext {
     #[default]
@@ -138,25 +145,65 @@ impl Store {
         Ok(Self { pool })
     }
 
+    #[cfg(test)]
     pub async fn add_target(
         &self,
         name: &str,
         source: &str,
         owner: Option<&str>,
     ) -> Result<Target> {
+        self.register_target(name, source, owner, crate::store::Registration::Target)
+            .await
+    }
+
+    pub async fn register_target(
+        &self,
+        name: &str,
+        source: &str,
+        owner: Option<&str>,
+        registration: crate::store::Registration<'_>,
+    ) -> Result<Target> {
         ensure!(!name.trim().is_empty(), "target name must not be empty");
         ensure!(!source.trim().is_empty(), "target source must not be empty");
 
-        sqlx::query_as::<_, Target>(
+        let mut transaction = self.pool.begin().await?;
+        let target = sqlx::query_as::<_, Target>(
             "INSERT INTO targets (name, source, owner) VALUES (?, ?, ?)
              RETURNING id, name, source, owner, created_at",
         )
         .bind(name)
         .bind(source)
         .bind(owner)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *transaction)
         .await
-        .context("could not register target")
+        .context("could not register target")?;
+        match registration {
+            crate::store::Registration::Target => {}
+            crate::store::Registration::Declaration(raw) => {
+                Self::import_inventory_in(
+                    &mut transaction,
+                    target.id,
+                    raw,
+                    1,
+                    InventoryOrigin::Import,
+                    InventoryContext::Declared,
+                )
+                .await?;
+            }
+            crate::store::Registration::LocalMonitor(now) => {
+                Self::set_schedule_in(
+                    &mut transaction,
+                    target.id,
+                    crate::store::schedule::LOCAL_MONITOR_INTERVAL,
+                    now,
+                    None,
+                    crate::store::schedule::ScheduledActions::LOCAL_MONITOR,
+                )
+                .await?;
+            }
+        }
+        transaction.commit().await?;
+        Ok(target)
     }
 
     pub async fn list_targets(&self) -> Result<Vec<Target>> {
@@ -184,11 +231,32 @@ impl Store {
         origin: InventoryOrigin,
         context: InventoryContext,
     ) -> Result<Snapshot> {
+        let mut transaction = self.pool.begin().await?;
+        let snapshot = Self::import_inventory_in(
+            &mut transaction,
+            target_id,
+            raw,
+            component_count,
+            origin,
+            context,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(snapshot)
+    }
+
+    async fn import_inventory_in(
+        connection: &mut sqlx::SqliteConnection,
+        target_id: i64,
+        raw: &[u8],
+        component_count: usize,
+        origin: InventoryOrigin,
+        context: InventoryContext,
+    ) -> Result<Snapshot> {
         let digest = Sha256::digest(raw);
         let digest_bytes = &digest[..];
         let component_count =
             i64::try_from(component_count).context("component count exceeds database range")?;
-        let mut transaction = self.pool.begin().await?;
 
         sqlx::query(
             "INSERT INTO inventory_snapshots (target_id, digest, raw, component_count)
@@ -199,7 +267,7 @@ impl Store {
         .bind(raw)
         .bind(component_count)
         .bind(target_id)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await
         .context("could not store inventory snapshot")?;
 
@@ -208,7 +276,7 @@ impl Store {
         )
         .bind(target_id)
         .bind(digest_bytes)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(&mut *connection)
         .await?
         .with_context(|| format!("target {target_id} does not exist"))?;
 
@@ -219,7 +287,7 @@ impl Store {
         .bind(snapshot_id)
         .bind(origin.as_str())
         .bind(context.as_str())
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await
         .context("could not record inventory provenance")?;
 
@@ -234,22 +302,23 @@ impl Store {
         .bind(snapshot_id)
         .bind(origin.as_str())
         .bind(context.as_str())
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *connection)
         .await?;
 
         sqlx::query(
-            "INSERT INTO inventory_heads (target_id, digest, observation_id) VALUES (?, ?, ?)
+            "INSERT INTO inventory_heads (target_id, digest, observation_id, refreshed_at) VALUES (?, ?, ?, unixepoch())
              ON CONFLICT(target_id) DO UPDATE
-             SET digest = excluded.digest, observation_id = excluded.observation_id",
+             SET digest = excluded.digest, selection_generation = inventory_heads.selection_generation +
+                    CASE WHEN inventory_heads.observation_id = excluded.observation_id THEN 0 ELSE 1 END,
+                 observation_id = excluded.observation_id, refreshed_at = excluded.refreshed_at",
         )
         .bind(target_id)
         .bind(digest_bytes)
         .bind(snapshot.provenance.id)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await
         .context("could not mark inventory snapshot as current")?;
 
-        transaction.commit().await?;
         Ok(snapshot)
     }
 
@@ -439,6 +508,25 @@ mod tests {
         assert_eq!(targets[1].id, second.id);
         assert_eq!(targets[1].owner, None);
         assert!(store.add_target("\n", "/srv/app", None).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_monitor_schedule_rolls_back_target_registration() -> Result<()> {
+        let store = memory_store().await?;
+        sqlx::query(
+            "CREATE TRIGGER fail_monitor BEFORE INSERT ON evaluation_schedules
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        )
+        .execute(&store.pool)
+        .await?;
+        assert!(
+            store
+                .register_target("local", "fixture", None, Registration::LocalMonitor(1))
+                .await
+                .is_err()
+        );
+        assert!(store.list_targets().await?.is_empty());
         Ok(())
     }
 

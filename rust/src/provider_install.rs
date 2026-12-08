@@ -289,10 +289,18 @@ fn publish(release: &Release<'_>, directory: &Path, mut archive: File) -> Result
             .set_permissions(fs::Permissions::from_mode(0o700))?;
     }
     staged.as_file().sync_all()?;
-    staged
-        .persist_noclobber(&destination)
-        .map_err(|error| error.error)
-        .context("publishing provider executable without replacing an existing file")?;
+    if let Err(error) = staged.persist_noclobber(&destination) {
+        ensure!(
+            error.error.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&destination)?.is_file(),
+            "could not publish verified provider executable"
+        );
+        crate::discovery::verify_provider(
+            &destination,
+            &executable_sha256,
+            release.provider.name(),
+        )?;
+    }
 
     Ok(json!({
         "provider": release.provider.name(),

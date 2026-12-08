@@ -26,3 +26,40 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
     ensure!(input.len() <= limit, "input exceeds {limit} bytes");
     Ok(input)
 }
+
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Result<T> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("remote request failed")?;
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "remote source returned HTTP {}",
+        response.status().as_u16()
+    );
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|length| length <= limit as u64),
+        "remote response exceeds its size limit"
+    );
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("could not read remote response")?
+    {
+        ensure!(
+            chunk.len() <= limit - body.len(),
+            "remote response exceeds its size limit"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).context("invalid remote response JSON")
+}

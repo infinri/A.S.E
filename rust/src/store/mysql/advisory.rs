@@ -57,15 +57,29 @@ impl MysqlInventory {
         snapshot: &Snapshot,
         provider: &str,
         report: &[u8],
-        expected_osv: Option<Option<i64>>,
+        expected_previous: Option<Option<i64>>,
         lease: Option<&EvaluationLease>,
+    ) -> Result<i64> {
+        self.record_current_scan(snapshot, provider, report, expected_previous, lease, None)
+            .await
+    }
+
+    pub(crate) async fn record_current_scan(
+        &self,
+        snapshot: &Snapshot,
+        provider: &str,
+        report: &[u8],
+        expected_previous: Option<Option<i64>>,
+        lease: Option<&EvaluationLease>,
+        selection: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, snapshot.target_id).await?;
         if let Some(lease) = lease {
             ensure!(
-                lease.rematch_observation_id == Some(snapshot.provenance.id),
-                "OSV rematch is outside the lease's authorized inventory observation"
+                (provider == "OSV" && lease.rematch_observation_id == Some(snapshot.provenance.id))
+                    || (provider == "grype" && lease.actions.scan_grype),
+                "provider scan is outside the schedule authorization"
             );
             super::schedule::require_active_lease(&mut transaction, snapshot.target_id, lease)
                 .await?;
@@ -77,6 +91,7 @@ impl MysqlInventory {
              JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
              LEFT JOIN inventory_heads AS head ON head.target_id = snapshot.target_id
              WHERE snapshot.target_id = ? AND snapshot.id = ? AND observation.id = ?
+               AND (? IS NULL OR head.selection_generation = ?)
                AND (NOT ? OR (
                    head.snapshot_id = snapshot.id AND head.observation_id = observation.id
                    AND ? <=> (
@@ -90,8 +105,10 @@ impl MysqlInventory {
         .bind(snapshot.target_id)
         .bind(snapshot.id)
         .bind(snapshot.provenance.id)
-        .bind(expected_osv.is_some())
-        .bind(expected_osv.flatten())
+        .bind(selection)
+        .bind(selection)
+        .bind(expected_previous.is_some())
+        .bind(expected_previous.flatten())
         .bind(provider.as_bytes())
         .execute(&mut *transaction)
         .await?;
@@ -131,6 +148,18 @@ impl MysqlInventory {
         lock_target(&mut transaction, target).await?;
         if let Some(lease) = lease {
             super::schedule::require_active_lease(&mut transaction, target, lease).await?;
+            if let Some(expected) = lease.grype_selection_generation {
+                let selected: i64 = sqlx::query_scalar(
+                    "SELECT selection_generation FROM inventory_heads WHERE target_id = ?",
+                )
+                .bind(target)
+                .fetch_one(&mut *transaction)
+                .await?;
+                ensure!(
+                    selected == expected,
+                    "inventory selection changed during Grype evaluation"
+                );
+            }
         }
         let result = sqlx::query(
             "INSERT INTO advisory_evaluations (scan_id, report)

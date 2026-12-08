@@ -105,11 +105,23 @@ impl MysqlInventory {
         .await?)
     }
 
+    #[cfg(test)]
     pub async fn add_target(
         &self,
         name: &str,
         source: &str,
         owner: Option<&str>,
+    ) -> Result<Target> {
+        self.register_target(name, source, owner, crate::store::Registration::Target)
+            .await
+    }
+
+    pub async fn register_target(
+        &self,
+        name: &str,
+        source: &str,
+        owner: Option<&str>,
+        registration: crate::store::Registration<'_>,
     ) -> Result<Target> {
         let mut transaction = self.pool.begin().await?;
         let result = sqlx::query("INSERT INTO targets (name, source, owner) VALUES (?, ?, ?)")
@@ -121,7 +133,7 @@ impl MysqlInventory {
             .context("could not register target")?;
         let id =
             i64::try_from(result.last_insert_id()).context("target ID exceeds database range")?;
-        let target = sqlx::query_as(
+        let target = sqlx::query_as::<_, Target>(
             "SELECT id, name, source, owner,
                     CONCAT(LEFT(DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at
              FROM targets WHERE id = ?",
@@ -129,6 +141,31 @@ impl MysqlInventory {
         .bind(id)
         .fetch_one(&mut *transaction)
         .await?;
+        match registration {
+            crate::store::Registration::Target => {}
+            crate::store::Registration::Declaration(raw) => {
+                Self::import_inventory_in(
+                    &mut transaction,
+                    target.id,
+                    raw,
+                    1,
+                    InventoryOrigin::Import,
+                    InventoryContext::Declared,
+                )
+                .await?;
+            }
+            crate::store::Registration::LocalMonitor(now) => {
+                Self::set_schedule_in(
+                    &mut transaction,
+                    target.id,
+                    crate::store::schedule::LOCAL_MONITOR_INTERVAL,
+                    now,
+                    None,
+                    crate::store::schedule::ScheduledActions::LOCAL_MONITOR,
+                )
+                .await?;
+            }
+        }
         transaction.commit().await?;
         Ok(target)
     }
@@ -160,11 +197,32 @@ impl MysqlInventory {
         origin: InventoryOrigin,
         context: InventoryContext,
     ) -> Result<Snapshot> {
+        let mut transaction = self.pool.begin().await?;
+        let snapshot = Self::import_inventory_in(
+            &mut transaction,
+            target,
+            raw,
+            component_count,
+            origin,
+            context,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(snapshot)
+    }
+
+    async fn import_inventory_in(
+        connection: &mut MySqlConnection,
+        target: i64,
+        raw: &[u8],
+        component_count: usize,
+        origin: InventoryOrigin,
+        context: InventoryContext,
+    ) -> Result<Snapshot> {
         let digest = Sha256::digest(raw);
         let component_count =
             i64::try_from(component_count).context("component count exceeds database range")?;
-        let mut transaction = self.pool.begin().await?;
-        lock_target(&mut transaction, target).await?;
+        lock_target(connection, target).await?;
 
         sqlx::query(
             "INSERT INTO inventory_snapshots (target_id, digest, raw, component_count)
@@ -174,14 +232,14 @@ impl MysqlInventory {
         .bind(&digest[..])
         .bind(raw)
         .bind(component_count)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
         let snapshot_id: i64 = sqlx::query_scalar(
             "SELECT id FROM inventory_snapshots WHERE target_id = ? AND digest = ?",
         )
         .bind(target)
         .bind(&digest[..])
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *connection)
         .await?;
 
         sqlx::query(
@@ -191,7 +249,7 @@ impl MysqlInventory {
         .bind(snapshot_id)
         .bind(origin.as_str())
         .bind(context.as_str())
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
         let snapshot: Snapshot = sqlx::query_as(
             "SELECT snapshot.id, snapshot.target_id,
@@ -209,21 +267,22 @@ impl MysqlInventory {
         .bind(snapshot_id)
         .bind(origin.as_str())
         .bind(context.as_str())
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *connection)
         .await?;
 
         sqlx::query(
-            "INSERT INTO inventory_heads (target_id, snapshot_id, observation_id) VALUES (?, ?, ?)
-             ON DUPLICATE KEY UPDATE snapshot_id = ?, observation_id = ?",
+            "INSERT INTO inventory_heads (target_id, snapshot_id, observation_id, refreshed_at) VALUES (?, ?, ?, UNIX_TIMESTAMP())
+             ON DUPLICATE KEY UPDATE selection_generation = selection_generation +
+                 CASE WHEN observation_id = ? THEN 0 ELSE 1 END, snapshot_id = ?, observation_id = ?, refreshed_at = UNIX_TIMESTAMP()",
         )
         .bind(target)
         .bind(snapshot.id)
         .bind(snapshot.provenance.id)
+        .bind(snapshot.provenance.id)
         .bind(snapshot.id)
         .bind(snapshot.provenance.id)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
-        transaction.commit().await?;
         Ok(snapshot)
     }
 

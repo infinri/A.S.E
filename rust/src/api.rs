@@ -1,0 +1,239 @@
+use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    http::{HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::{net::TcpListener, sync::Semaphore};
+
+use crate::{
+    Config, InventoryContext, InventoryOrigin, MAX_SBOM_BYTES, doctor, evaluation, parse_inventory,
+    runtime::Database,
+};
+
+struct App {
+    db: Database,
+    config: Config,
+    database_path: Option<PathBuf>,
+    token_hash: [u8; 32],
+    requests: Semaphore,
+}
+
+type Shared = Arc<App>;
+type ApiResult = Result<Json<Value>, StatusCode>;
+
+fn stored(_: anyhow::Error) -> StatusCode {
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+async fn authorize(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    let token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    if !token.is_some_and(|s| bool::from(app.token_hash.ct_eq(&Sha256::digest(s.as_bytes())))) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(_permit) = app.requests.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    next.run(request).await
+}
+
+async fn health(State(app): State<Shared>) -> Json<doctor::Report> {
+    Json(doctor::inspect(&app.config, app.database_path.as_deref()).await)
+}
+
+async fn targets(State(app): State<Shared>) -> ApiResult {
+    Ok(Json(json!(
+        app.db.inventory().list_targets().await.map_err(stored)?
+    )))
+}
+
+async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
+    let db = app.db.advisory();
+    let snapshot = db
+        .current_snapshot(target)
+        .await
+        .map_err(stored)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let raw = db
+        .inventory_for_snapshot(snapshot.id)
+        .await
+        .map_err(stored)?;
+    Ok(Json(
+        json!({"snapshot":snapshot, "inventory":parse_inventory(&raw).map_err(stored)?}),
+    ))
+}
+
+async fn import(State(app): State<Shared>, Path(target): Path<i64>, raw: Bytes) -> ApiResult {
+    let inventory = parse_inventory(&raw).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let db = app.db.inventory();
+    db.target_source(target)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let snapshot = db
+        .import_inventory(
+            target,
+            &raw,
+            inventory.components.len(),
+            InventoryOrigin::Import,
+            InventoryContext::Unknown,
+        )
+        .await
+        .map_err(stored)?;
+    Ok(Json(json!(snapshot)))
+}
+
+#[derive(Default, Deserialize)]
+struct Page {
+    #[serde(default)]
+    after: i64,
+}
+
+async fn lifecycle(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(page): Query<Page>,
+) -> ApiResult {
+    if page.after < 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Json(
+        evaluation::lifecycle(app.db.advisory(), target, page.after, 100, true)
+            .await
+            .map_err(stored)?,
+    ))
+}
+
+async fn schedule(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
+    Ok(Json(json!(
+        app.db
+            .advisory()
+            .evaluation_schedule(target)
+            .await
+            .map_err(stored)?
+    )))
+}
+
+async fn pause(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
+    Ok(Json(
+        crate::schedule::configure(app.db.advisory(), crate::ScheduleCommand::Pause { target })
+            .await
+            .map_err(stored)?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Queue {
+    destinations: Vec<String>,
+}
+
+async fn enqueue(
+    State(app): State<Shared>,
+    Path(evaluation): Path<i64>,
+    Json(queue): Json<Queue>,
+) -> ApiResult {
+    Ok(Json(
+        crate::notify::enqueue(
+            app.db.advisory(),
+            &app.config.notifications,
+            evaluation,
+            queue.destinations,
+        )
+        .await
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
+    ))
+}
+
+async fn deliveries(State(app): State<Shared>, Path(evaluation): Path<i64>) -> ApiResult {
+    Ok(Json(json!(
+        app.db
+            .advisory()
+            .notification_deliveries(evaluation)
+            .await
+            .map_err(stored)?
+    )))
+}
+
+async fn history(
+    State(app): State<Shared>,
+    Path((target, occurrence)): Path<(i64, i64)>,
+    Query(page): Query<Page>,
+) -> ApiResult {
+    if page.after < 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Json(
+        app.db
+            .advisory()
+            .remediation_history(target, occurrence, page.after)
+            .await
+            .map_err(stored)?,
+    ))
+}
+
+pub async fn serve(config: Config, database_path: Option<PathBuf>, port: u16) -> Result<()> {
+    let token = std::env::var("ASE_API_TOKEN")
+        .context("set ASE_API_TOKEN to a random bearer token of at least 32 ASCII characters")?;
+    ensure!(
+        (32..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
+        "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
+    );
+    let db = Database::open(&config, database_path.as_deref()).await?;
+    let app = Arc::new(App {
+        db,
+        config,
+        database_path,
+        token_hash: Sha256::digest(token.as_bytes()).into(),
+        requests: Semaphore::new(8),
+    });
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/targets", get(targets))
+        .route("/targets/{target}/inventory", get(inventory).post(import))
+        .route("/targets/{target}/lifecycle", get(lifecycle))
+        .route("/targets/{target}/schedule", get(schedule))
+        .route("/targets/{target}/schedule/pause", post(pause))
+        .route("/targets/{target}/remediations/{occurrence}", get(history))
+        .route(
+            "/evaluations/{evaluation}/deliveries",
+            get(deliveries).post(enqueue),
+        )
+        .layer(DefaultBodyLimit::max(MAX_SBOM_BYTES))
+        .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let address = listener.local_addr()?;
+    let router = Router::new()
+        .route("/", get(|| async { Html(include_str!("../dashboard/index.html")) }))
+        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE,"text/javascript")],include_str!("../dashboard/app.js")) }))
+        .route("/app.css", get(|| async { ([(header::CONTENT_TYPE,"text/css")],include_str!("../dashboard/app.css")) }))
+        .nest("/api", api).with_state(app)
+        .layer(middleware::from_fn(move |request: Request, next: Next| async move {
+            let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok());
+            if host != Some(address.to_string().as_str()) && host != Some(format!("localhost:{}", address.port()).as_str()) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            let mut response = next.run(request).await;
+            let h = response.headers_mut();
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
+            response
+        }));
+    eprintln!("A.S.E. dashboard listening at http://{address}");
+    axum::serve(listener, router).await?;
+    Ok(())
+}

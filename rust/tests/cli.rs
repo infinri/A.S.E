@@ -1298,8 +1298,76 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
     );
     assert!(!call(&["inventory", "--target", &id]).status.success());
 
+    let declared = json_output(call(&[
+        "add",
+        "nginx",
+        "--version",
+        "1.28.0",
+        "--owner",
+        "operations",
+    ]));
+    let declared_id = declared["id"].as_i64().unwrap().to_string();
+    let declared_view = json_output(call(&["inventory", "--target", &declared_id]));
+    assert_eq!(
+        declared_view["snapshot"]["provenance"]["context"],
+        "declared"
+    );
+    assert_eq!(declared_view["components"][0]["name"], "nginx");
+    assert_eq!(declared_view["components"][0]["version"], "1.28.0");
+    assert!(declared_view["components"][0]["purl"].is_null());
+    assert!(declared_view["components"][0]["coverage_warning"].is_string());
+    let repository = json_output(call(&["add", "https://github.com/octocat/Hello-World.git"]));
+    assert_eq!(repository["source"], "github:octocat/Hello-World");
+    let image = json_output(call(&["add", "container:alpine:3.21"]));
+    assert_eq!(image["source"], "container:docker.io/library/alpine:3.21");
+    assert!(!call(&["sources", "github:octokit"]).status.success());
+    assert!(
+        !call(&["add", "git+https://token@example.test/private"])
+            .status
+            .success()
+    );
     let project = directory.join("registered project");
     fs::create_dir(&project).unwrap();
+    let before = json_output(call(&["targets"]));
+    assert!(
+        !call(&["add", "registered project", "--monitor-local"])
+            .status
+            .success()
+    );
+    assert_eq!(json_output(call(&["targets"])), before);
+    let pin_file = directory.join("monitor-provider");
+    let pin_bytes = b"inert pinned provider";
+    fs::write(&pin_file, pin_bytes).unwrap();
+    let pin = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(pin_bytes));
+    let cache = directory.join("monitor-cache");
+    fs::create_dir_all(cache.join("6")).unwrap();
+    fs::write(cache.join("6/vulnerability.db"), b"inert cache").unwrap();
+    let mut monitor_config = fs::read_to_string(directory.join("ase.toml")).unwrap_or_default();
+    monitor_config.push_str(
+        &toml::to_string(&json!({"providers":{
+            "syft":{"executable":pin_file,"sha256":pin},
+            "grype":{"executable":pin_file,"sha256":pin,"db_cache":cache}
+        }}))
+        .unwrap(),
+    );
+    fs::write(directory.join("monitor.toml"), monitor_config).unwrap();
+    let monitor = |args: &[&str]| run(directory, &[&["--config", "monitor.toml"], args].concat());
+    assert!(
+        !monitor(&["add", "github:octokit/rest.js", "--monitor-local"])
+            .status
+            .success()
+    );
+    assert_eq!(json_output(call(&["targets"])), before);
+    let local = json_output(monitor(&["add", "registered project", "--monitor-local"]));
+    let local_id = local["id"].to_string();
+    let schedule = json_output(call(&["schedule", "show", "--target", &local_id]));
+    assert_eq!(schedule["schedule"]["interval_seconds"], 3600);
+    assert_eq!(schedule["schedule"]["enabled"], true);
+    assert_eq!(schedule["schedule"]["scan_grype"], true);
+    assert_eq!(schedule["schedule"]["refresh_inventory"], true);
+    assert_eq!(schedule["schedule"]["evaluate_osv"], false);
+    assert!(schedule["schedule"]["rematch_observation_id"].is_null());
+    json_output(call(&["schedule", "pause", "--target", &local_id]));
     let registered = json_output(call(&["add", "registered project"]));
     let registered_id = registered["id"].as_i64().unwrap().to_string();
     assert_eq!(registered["name"], "registered project");
@@ -1344,6 +1412,19 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
     let (retry_one, retry_two) = pair(&deployed, &deployed);
     assert_eq!(two, json_output(retry_one));
     assert_eq!(two, json_output(retry_two));
+    let doctor = call(&["doctor"]);
+    assert!(!doctor.status.success());
+    let health: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(health["database"]["migration_ledger"], "current");
+    let monitored = health["operations"]["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == owner["id"])
+        .unwrap();
+    assert_eq!(monitored["observation_id"], two["provenance"]["id"]);
+    assert_eq!(monitored["inventory"]["status"], "current");
+    assert_eq!(monitored["providers"]["OSV"]["status"], "missing");
 
     fs::write(directory.join("invalid.json"), "invalid SBOM").unwrap();
     assert!(
@@ -1575,4 +1656,252 @@ async fn doctor_inspects_without_initializing_or_repairing() {
         failure(&["doctor"])["database"]["migration_ledger"],
         "interrupted_migration"
     );
+}
+
+#[tokio::test]
+async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let dir = dir.path();
+    json_output(run(dir, &["add", "example"]));
+    fs::write(dir.join("app.cdx.json"), sbom("npm", "example", "1.0.0"))?;
+    let import = ["import", "app.cdx.json", "--target", "1"];
+    let inventory = json_output(run(dir, &import));
+    let observation = inventory["provenance"]["id"].as_i64().unwrap();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("ase.db")),
+    )
+    .await?;
+    let current = json!({"status":"queried","coverage":{"package_queries":1, "skipped":[]},"queried_purls":["pkg:npm/example@1.0.0"]});
+    let scan: i64 = sqlx::query_scalar("INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(1,?,'OSV',?) RETURNING id")
+        .bind(observation).bind(serde_json::to_vec(&current)?).fetch_one(&pool).await?;
+    let now = std::time::UNIX_EPOCH.elapsed()?.as_secs();
+    let eval = json!({"provider":"OSV","scan_id":scan,"observed_at_unix_seconds":now,"sources":{
+        "first_epss":{"state":"not_requested"},"cisa_kev":{"state":"available","checked_at_unix_seconds":now}
+    }});
+    let evaluation: i64 = sqlx::query_scalar(
+        "INSERT INTO advisory_evaluations(scan_id,report) VALUES(?,?) RETURNING id",
+    )
+    .bind(scan)
+    .bind(serde_json::to_vec(&eval)?)
+    .fetch_one(&pool)
+    .await?;
+    let good = json_output(run(dir, &["doctor"]));
+    assert_eq!(good["operations"]["monitoring_status"], "manual_only");
+    assert_eq!(
+        good["operations"]["targets"][0]["providers"]["OSV"]["status"],
+        "current"
+    );
+    sqlx::query("UPDATE inventory_heads SET refreshed_at=1")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE provider_scans SET completed_at='2001-01-01T00:00:00.000Z'")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE advisory_evaluations SET report=?").bind(serde_json::to_vec(&json!({"provider":"OSV","scan_id":scan,"observed_at_unix_seconds":1,"sources":{"first_epss":{"state":"unavailable"},"cisa_kev":{"state":"partial"}}}))?).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO evaluation_schedules(target_id,interval_seconds,next_due_at) VALUES(1,300,1)",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO notification_deliveries(evaluation_id,destination,state,queued_at,finished_at,last_outcome) VALUES(?,'mail','failed',1,2,'permanent_failure')").bind(evaluation).execute(&pool).await?;
+    let output = run(dir, &["doctor"]);
+    assert!(!output.status.success());
+    let health: Value = serde_json::from_slice(&output.stdout)?;
+    let target = &health["operations"]["targets"][0];
+    assert_eq!(target["inventory"]["status"], "stale");
+    assert_eq!(target["providers"]["OSV"]["scan_freshness"], "stale");
+    assert_eq!(target["providers"]["OSV"]["evaluation_freshness"], "stale");
+    assert_eq!(
+        target["providers"]["OSV"]["first_epss"]["state"],
+        "unavailable"
+    );
+    assert_eq!(target["scheduler"]["status"], "overdue");
+    assert_eq!(health["operations"]["notifications"]["failed"], 1);
+    assert_eq!(
+        health["operations"]["notifications"]["recent_failures"][0]["evaluation_id"],
+        evaluation
+    );
+    assert_eq!(inventory, json_output(run(dir, &import)));
+    let health: Value = serde_json::from_slice(&run(dir, &["doctor"]).stdout)?;
+    assert_eq!(
+        health["operations"]["targets"][0]["inventory"]["status"],
+        "current"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn serves_authenticated_inventory_and_health_on_loopback() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Stdio};
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    json_output(run(dir, &["init", "--setup", "profile.toml"]));
+    let original = fs::read(dir.join("profile.toml")).unwrap();
+    assert!(
+        !run(dir, &["init", "--setup", "profile.toml"])
+            .status
+            .success()
+    );
+    assert_eq!(original, fs::read(dir.join("profile.toml")).unwrap());
+    let target = json_output(run(
+        dir,
+        &["--config", "profile.toml", "add", "fixture:api"],
+    ))["id"]
+        .as_i64()
+        .unwrap();
+    let token = "operator-test-token-for-local-integration";
+    let mut server = Server(
+        std::process::Command::new(env!("CARGO_BIN_EXE_ase"))
+            .current_dir(dir)
+            .env("ASE_CONFIG", "profile.toml")
+            .env("ASE_API_TOKEN", token)
+            .args(["serve", "--port", "0"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(server.0.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let url = line
+        .trim()
+        .strip_prefix("A.S.E. dashboard listening at ")
+        .unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let home = client.get(url).send().await.unwrap();
+    assert_eq!(home.status(), 200);
+    assert!(home.headers().contains_key("content-security-policy"));
+    assert!(home.text().await.unwrap().contains("Monitoring dashboard"));
+    let inv = format!("{url}/api/targets/{target}/inventory");
+    assert_eq!(client.get(&inv).send().await.unwrap().status(), 401);
+    assert_eq!(
+        client.post(&inv).body("{}").send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(&inv)
+            .bearer_auth(token)
+            .header("Host", "foreign.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        client
+            .get(&inv)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let pause = format!("{url}/api/targets/{target}/schedule/pause");
+    assert_eq!(client.post(&pause).send().await.unwrap().status(), 401);
+    let paused: Value = client
+        .post(&pause)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(paused["paused"], false);
+    let queue = client
+        .post(format!("{url}/api/evaluations/1/deliveries"))
+        .bearer_auth(token)
+        .json(&json!({"destinations":["unconfigured"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(queue.status(), 422);
+    let data = sbom("npm", "demo", "1.0");
+    assert_eq!(
+        client
+            .post(&inv)
+            .bearer_auth(token)
+            .body(data)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let saved: Value = client
+        .get(&inv)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["inventory"]["components"][0]["name"], "demo");
+    assert_eq!(saved["snapshot"]["provenance"]["context"], "unknown");
+    let health: Value = client
+        .get(format!("{url}/api/health"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["database"]["migration_ledger"], "current");
+}
+
+#[test]
+#[ignore = "contacts public GitHub, GitLab, Azure DevOps, Bitbucket and Docker Hub metadata services"]
+fn public_source_catalogs_and_github_declared_inventory() {
+    let temporary = tempdir().unwrap();
+    let dir = temporary.path();
+    for (catalog, prefix) in [
+        ("github:octokit", "github:octokit/"),
+        ("gitlab:gitlab-org", "gitlab:gitlab-org/"),
+        ("bitbucket:atlassian", "bitbucket:atlassian/"),
+        (
+            "azure:dnceng/public",
+            "git+https://dev.azure.com/dnceng/public/_git/",
+        ),
+        (
+            "container:docker.io/library/alpine",
+            "container:docker.io/library/alpine:",
+        ),
+    ] {
+        let results = json_output(run(dir, &["sources", catalog, "--allow-source-lookup"]));
+        let sources = results["sources"].as_array().unwrap();
+        assert!(!sources.is_empty());
+        assert!(
+            sources
+                .iter()
+                .all(|source| source.as_str().unwrap().starts_with(prefix))
+        );
+    }
+    assert!(!dir.join("ase.db").exists());
+    let repo = json_output(run(dir, &["add", "github:octokit/rest.js"]));
+    let target = repo["id"].to_string();
+    let snapshot = json_output(run(
+        dir,
+        &["discover", "--target", &target, "--allow-source-lookup"],
+    ));
+    assert!(snapshot["component_count"].as_i64().unwrap() > 0);
+    assert_eq!(snapshot["provenance"]["context"], "declared");
+    let raw = json_output(run(dir, &["inventory", "--target", &target, "--raw"]));
+    assert_eq!(raw["spdxVersion"], "SPDX-2.3");
+    let report = json_output(run(dir, &["findings", "--target", &target]));
+    assert_eq!(report["status"], "no_stored_scan");
 }

@@ -120,6 +120,7 @@ impl Store {
                      AND schedule.lease_expires_at > unixepoch()
                      AND schedule.last_started_at <= unixepoch()
                ))
+               AND (? IS NULL OR heads.selection_generation = ?)
              RETURNING id",
         )
         .bind(report)
@@ -129,6 +130,8 @@ impl Store {
         .bind(lease_generation)
         .bind(lease_generation)
         .bind(lease_expires_at)
+        .bind(lease.and_then(|value| value.grype_selection_generation))
+        .bind(lease.and_then(|value| value.grype_selection_generation))
         .fetch_optional(&mut *transaction)
         .await?
         .context("inventory, scan, evaluation or schedule changed during lookup; run evaluate again")?;

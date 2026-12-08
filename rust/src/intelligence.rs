@@ -5,9 +5,10 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use crate::input::read_json;
 use anyhow::{Context, Result, ensure};
-use reqwest::{Client, RequestBuilder, StatusCode};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
 
 const KEV_URL: &str =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
@@ -153,40 +154,6 @@ pub(crate) fn is_cve(cve: &str) -> bool {
 
 fn unix_seconds() -> Option<u64> {
     UNIX_EPOCH.elapsed().ok().map(|elapsed| elapsed.as_secs())
-}
-
-async fn read_json<T: DeserializeOwned>(request: RequestBuilder, limit: usize) -> Result<T> {
-    let mut response = request
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("intelligence request failed")?;
-    ensure!(
-        response.status() == StatusCode::OK,
-        "intelligence source returned HTTP {}",
-        response.status().as_u16()
-    );
-    ensure!(
-        response
-            .content_length()
-            .is_none_or(|length| length <= limit as u64),
-        "intelligence response exceeds its size limit"
-    );
-
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("could not read intelligence response")?
-    {
-        ensure!(
-            chunk.len() <= limit - body.len(),
-            "intelligence response exceeds its size limit"
-        );
-        body.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&body).context("invalid intelligence response JSON")
 }
 
 struct CheckedKev {

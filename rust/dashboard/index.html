@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>A.S.E. Operations</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body><header><strong>A.S.E.</strong> Operations</header><main>
+<h1>Monitoring dashboard</h1>
+<form id="login"><label>Operator token <input type="password" id="token" required autocomplete="off"></label><button>Connect</button></form>
+<p role="status" id="status"></p>
+<section id="workspace" hidden><nav aria-label="Session"><button id="refresh">Refresh</button><button id="disconnect">Disconnect</button></nav>
+<h2>Operational health</h2><div id="health"></div>
+<h2>Monitoring targets</h2><label>Target <select id="target"></select></label>
+<div id="detail"></div>
+<form id="importForm" hidden><label>Import a local CycloneDX or SPDX JSON file<input type="file" id="sbom" accept=".json,application/json" required></label><button>Import inventory</button></form>
+<p id="importNote" hidden>Import selects a new inventory with unknown deployment context for this target.</p></section>
+</main></body></html>

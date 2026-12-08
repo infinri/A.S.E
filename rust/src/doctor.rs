@@ -1,3 +1,5 @@
+mod operations;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -16,6 +18,7 @@ use crate::store::{self, mysql, postgres};
 pub(crate) struct Report {
     pub checks_passed: bool,
     database: Value,
+    operations: Option<operations::Operations>,
     local_providers: BTreeMap<&'static str, Value>,
 }
 
@@ -37,14 +40,26 @@ async fn check_schema(connection: &mut impl Migrate, migrator: &Migrator) -> Res
     })
 }
 
-async fn database(config: &Config, path: Option<&Path>) -> (&'static str, Result<&'static str>) {
+async fn database(
+    config: &Config,
+    path: Option<&Path>,
+) -> (
+    &'static str,
+    Result<(&'static str, Option<operations::Operations>)>,
+) {
     if let Some((driver, settings)) = config.mysql() {
         let result = async {
             let pool =
                 mysql::MysqlInventory::connect(&settings.url_env, settings.tls_ca.as_deref())
                     .await?;
             let mut connection = pool.acquire().await?;
-            check_schema(&mut *connection, &mysql::migrator()).await
+            let status = check_schema(&mut *connection, &mysql::migrator()).await?;
+            let operations = if status == "current" {
+                operations::collect(&mut *connection, config).await.ok()
+            } else {
+                None
+            };
+            Ok((status, operations))
         }
         .await;
         return (driver, result);
@@ -55,7 +70,13 @@ async fn database(config: &Config, path: Option<&Path>) -> (&'static str, Result
                 postgres::PostgresInventory::connect(&settings.url_env, settings.tls_ca.as_deref())
                     .await?;
             let mut connection = pool.acquire().await?;
-            check_schema(&mut *connection, &postgres::MIGRATOR).await
+            let status = check_schema(&mut *connection, &postgres::MIGRATOR).await?;
+            let operations = if status == "current" {
+                operations::collect(&mut *connection, config).await.ok()
+            } else {
+                None
+            };
+            Ok((status, operations))
         }
         .await;
         return ("postgresql", result);
@@ -65,7 +86,13 @@ async fn database(config: &Config, path: Option<&Path>) -> (&'static str, Result
         .read_only(true);
     let result = async {
         let mut connection = SqliteConnection::connect_with(&options).await?;
-        check_schema(&mut connection, &store::MIGRATOR).await
+        let status = check_schema(&mut connection, &store::MIGRATOR).await?;
+        let operations = if status == "current" {
+            operations::collect(&mut connection, config).await.ok()
+        } else {
+            None
+        };
+        Ok((status, operations))
     }
     .await;
     ("sqlite", result)
@@ -73,7 +100,7 @@ async fn database(config: &Config, path: Option<&Path>) -> (&'static str, Result
 
 pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
     let (driver, status) = database(config, path).await;
-    let status = status.unwrap_or("unavailable");
+    let (status, operations) = status.unwrap_or(("unavailable", None));
     let mut checks_passed = status == "current";
     let mut db = json!({"driver": driver, "migration_ledger": status});
     if !checks_passed {
@@ -83,6 +110,13 @@ pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
         }
         .into();
     }
+    if status == "current" && operations.is_none() {
+        db["action"] =
+            json!("Check read permissions and database availability for monitoring tables.");
+    }
+    checks_passed &= operations
+        .as_ref()
+        .is_some_and(|operations| operations.checks_passed);
     let mut local_providers = BTreeMap::new();
     for provider in [LocalProvider::Syft, LocalProvider::Grype] {
         let check = if config.providers.configured_executable(provider).is_none() {
@@ -105,6 +139,7 @@ pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
     Report {
         checks_passed,
         database: db,
+        operations,
         local_providers,
     }
 }

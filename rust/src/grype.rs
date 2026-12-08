@@ -221,6 +221,38 @@ pub async fn scan_cyclonedx(
     parse_report(&output, &cache, inventory_components)
 }
 
+pub(crate) async fn catalog_matches(
+    provider: &Path,
+    digest: &str,
+    cache: &Path,
+    expected: &Database,
+) -> Result<bool> {
+    let provider = provider.to_owned();
+    let digest = digest.to_owned();
+    let cache = resolve_cache(cache)?;
+    let (temp, executable) = tokio::task::spawn_blocking(move || {
+        let temp = tempfile::Builder::new()
+            .prefix("ase-grype-status-")
+            .tempdir()?;
+        let executable = stage_verified_provider(&provider, &digest, temp.path(), "grype")?;
+        fs::write(temp.path().join("grype.yaml"), CONFIG)?;
+        Ok::<_, anyhow::Error>((temp, executable))
+    })
+    .await??;
+    let mut command = isolated_command(&executable, temp.path());
+    command
+        .args(["db", "status", "-o", "json", "--config"])
+        .arg(temp.path().join("grype.yaml"))
+        .env("GRYPE_DB_CACHE_DIR", &cache);
+    let raw = run_bounded(&mut command, SCAN_TIMEOUT, "grype db status").await?;
+    let status: DatabaseStatus =
+        serde_json::from_slice(&raw).context("invalid Grype catalog status")?;
+    Ok(status.valid
+        && status.built == expected.built
+        && status.schema_version == expected.schema_version
+        && status.path.canonicalize()? == cache.join("6/vulnerability.db").canonicalize()?)
+}
+
 pub(crate) fn resolve_cache(path: &Path) -> Result<PathBuf> {
     ensure!(
         path.is_absolute(),

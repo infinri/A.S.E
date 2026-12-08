@@ -8,6 +8,48 @@ const MAX_INTERVAL_SECONDS: u32 = 604_800;
 pub(super) const LEASE_SECONDS: i64 = 300;
 pub(super) const REMATCH_LEASE_SECONDS: i64 = 600;
 
+#[derive(Debug, Clone, Copy, Serialize, sqlx::FromRow)]
+pub struct ScheduledActions {
+    pub evaluate_osv: bool,
+    pub scan_grype: bool,
+    pub refresh_inventory: bool,
+}
+
+pub(crate) const LOCAL_MONITOR_INTERVAL: u32 = 3600;
+
+impl ScheduledActions {
+    pub(crate) const LOCAL_MONITOR: Self = Self {
+        evaluate_osv: false,
+        scan_grype: true,
+        refresh_inventory: true,
+    };
+
+    #[cfg(test)]
+    const OSV: Self = Self {
+        evaluate_osv: true,
+        scan_grype: false,
+        refresh_inventory: false,
+    };
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WorkerPermissions {
+    pub allow_advisory_lookup: bool,
+    pub allow_provider_upload: bool,
+    pub trusted_local_providers: bool,
+}
+
+impl WorkerPermissions {
+    #[cfg(test)]
+    fn osv(upload: bool) -> Self {
+        Self {
+            allow_advisory_lookup: true,
+            allow_provider_upload: upload,
+            trusted_local_providers: false,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct EvaluationSchedule {
     pub target_id: i64,
@@ -22,17 +64,27 @@ pub struct EvaluationSchedule {
     pub consecutive_failures: i64,
     pub generation: i64,
     pub rematch_observation_id: Option<i64>,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub actions: ScheduledActions,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct EvaluationLease {
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub grype_selection_generation: Option<i64>,
     pub target_id: i64,
     pub generation: i64,
     pub expires_at: i64,
     pub rematch_observation_id: Option<i64>,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub actions: ScheduledActions,
 }
 
 impl Store {
+    #[cfg(test)]
     pub async fn schedule_evaluation(
         &self,
         target: i64,
@@ -40,11 +92,49 @@ impl Store {
         now: i64,
         rematch_observation_id: Option<i64>,
     ) -> Result<EvaluationSchedule> {
+        self.set_schedule(
+            target,
+            interval_seconds,
+            now,
+            rematch_observation_id,
+            ScheduledActions::OSV,
+        )
+        .await
+    }
+
+    pub async fn set_schedule(
+        &self,
+        target: i64,
+        interval_seconds: u32,
+        now: i64,
+        rematch_observation_id: Option<i64>,
+        actions: ScheduledActions,
+    ) -> Result<EvaluationSchedule> {
+        let mut connection = self.pool.acquire().await?;
+        Self::set_schedule_in(
+            &mut connection,
+            target,
+            interval_seconds,
+            now,
+            rematch_observation_id,
+            actions,
+        )
+        .await
+    }
+
+    pub(super) async fn set_schedule_in(
+        connection: &mut sqlx::SqliteConnection,
+        target: i64,
+        interval_seconds: u32,
+        now: i64,
+        rematch_observation_id: Option<i64>,
+        actions: ScheduledActions,
+    ) -> Result<EvaluationSchedule> {
         validate_schedule(now, interval_seconds)?;
         sqlx::query_as::<_, EvaluationSchedule>(
             "INSERT INTO evaluation_schedules
-                (target_id, interval_seconds, next_due_at, rematch_observation_id)
-             SELECT id, ?1, ?2, ?3 FROM targets
+                (target_id, interval_seconds, next_due_at, rematch_observation_id, evaluate_osv, scan_grype, refresh_inventory)
+             SELECT id, ?1, ?2, ?3, ?5, ?6, ?7 FROM targets
              WHERE id = ?4 AND (?3 IS NULL OR EXISTS (
                  SELECT 1 FROM inventory_heads AS heads
                  JOIN inventory_snapshots AS snapshots
@@ -58,6 +148,8 @@ impl Store {
                 enabled = 1,
                 next_due_at = excluded.next_due_at,
                 rematch_observation_id = excluded.rematch_observation_id,
+                evaluate_osv = excluded.evaluate_osv, scan_grype = excluded.scan_grype,
+                refresh_inventory = excluded.refresh_inventory,
                 lease_expires_at = NULL,
                 generation = evaluation_schedules.generation + 1
              RETURNING *",
@@ -66,12 +158,64 @@ impl Store {
         .bind(now)
         .bind(rematch_observation_id)
         .bind(target)
-        .fetch_optional(&self.pool)
+        .bind(actions.evaluate_osv).bind(actions.scan_grype).bind(actions.refresh_inventory)
+        .fetch_optional(connection)
         .await?
         .with_context(|| match rematch_observation_id {
             Some(_) => format!("target {target} has no matching current inventory observation"),
             None => format!("target {target} does not exist"),
         })
+    }
+
+    pub(crate) async fn selection_generation(&self, target: i64) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT selection_generation FROM inventory_heads WHERE target_id = ?",
+        )
+        .bind(target)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub(crate) async fn publish_refresh(
+        &self,
+        lease: &EvaluationLease,
+        expected: Option<i64>,
+        raw: &[u8],
+        count: usize,
+    ) -> Result<crate::store::Snapshot> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let current: Option<i64> = sqlx::query_scalar(
+            "SELECT selection_generation FROM inventory_heads WHERE target_id = ?",
+        )
+        .bind(lease.target_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        ensure!(
+            lease.actions.refresh_inventory && current == expected,
+            "inventory selection changed during scheduled refresh"
+        );
+        let snapshot = Self::import_inventory_in(
+            &mut tx,
+            lease.target_id,
+            raw,
+            count,
+            crate::store::InventoryOrigin::Syft,
+            crate::store::InventoryContext::Unknown,
+        )
+        .await?;
+        sqlx::query_scalar::<_, i64>(
+            "SELECT target_id FROM evaluation_schedules
+            WHERE target_id = ? AND enabled AND generation = ? AND lease_expires_at = ?
+            AND last_started_at <= unixepoch() AND lease_expires_at > unixepoch()",
+        )
+        .bind(lease.target_id)
+        .bind(lease.generation)
+        .bind(lease.expires_at)
+        .fetch_optional(&mut *tx)
+        .await?
+        .context("refresh lease changed or expired")?;
+        tx.commit().await?;
+        Ok(snapshot)
     }
 
     pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
@@ -95,17 +239,27 @@ impl Store {
         .await?)
     }
 
+    #[cfg(test)]
     pub async fn claim_due_evaluation(
         &self,
         now: i64,
         allow_rematch: bool,
+    ) -> Result<Option<EvaluationLease>> {
+        self.claim_schedule(now, WorkerPermissions::osv(allow_rematch))
+            .await
+    }
+
+    pub async fn claim_schedule(
+        &self,
+        now: i64,
+        permissions: WorkerPermissions,
     ) -> Result<Option<EvaluationLease>> {
         validate_timestamp(now)?;
         // Select and claim under the same SQLite write lock. A second process
         // observes the lease or claims a different due target.
         Ok(sqlx::query_as::<_, EvaluationLease>(
             "UPDATE evaluation_schedules
-             SET lease_expires_at = ?1 + CASE WHEN rematch_observation_id IS NULL
+             SET lease_expires_at = ?1 + CASE WHEN rematch_observation_id IS NULL AND NOT scan_grype AND NOT refresh_inventory
                     THEN ?2 ELSE ?3 END,
                  last_started_at = ?1, generation = generation + 1
              WHERE target_id = (
@@ -113,14 +267,17 @@ impl Store {
                  WHERE enabled = 1 AND next_due_at <= ?1
                    AND (lease_expires_at IS NULL OR lease_expires_at <= ?1)
                    AND (?4 OR rematch_observation_id IS NULL)
+                   AND (?5 OR NOT evaluate_osv)
+                   AND (?6 OR (NOT scan_grype AND NOT refresh_inventory))
                  ORDER BY next_due_at, target_id LIMIT 1
              )
-             RETURNING target_id, generation, lease_expires_at AS expires_at, rematch_observation_id",
+             RETURNING target_id, generation, lease_expires_at AS expires_at, rematch_observation_id, evaluate_osv, scan_grype, refresh_inventory",
         )
         .bind(now)
         .bind(LEASE_SECONDS)
         .bind(REMATCH_LEASE_SECONDS)
-        .bind(allow_rematch)
+        .bind(permissions.allow_provider_upload)
+        .bind(permissions.allow_advisory_lookup).bind(permissions.trusted_local_providers)
         .fetch_optional(&self.pool)
         .await?)
     }
@@ -150,23 +307,37 @@ impl Store {
             }),
             "OSV rematch is outside the lease's authorized inventory observation"
         );
+        self.record_current_scan(snapshot, "OSV", previous_scan_id, report, lease, None)
+            .await
+    }
+
+    pub(crate) async fn record_current_scan(
+        &self,
+        snapshot: &Snapshot,
+        provider: &str,
+        previous_scan_id: Option<i64>,
+        report: &[u8],
+        lease: Option<&EvaluationLease>,
+        selection: Option<i64>,
+    ) -> Result<i64> {
         sqlx::query_scalar::<_, i64>(
             "INSERT INTO provider_scans (snapshot_id, provider, report, observation_id)
-             SELECT snapshots.id, 'OSV', ?1, observations.id
+             SELECT snapshots.id, ?8, ?1, observations.id
              FROM inventory_snapshots AS snapshots
              JOIN inventory_heads AS heads
                ON heads.target_id = snapshots.target_id AND heads.digest = snapshots.digest
              JOIN inventory_observations AS observations
                ON observations.id = heads.observation_id AND observations.snapshot_id = snapshots.id
              WHERE snapshots.id = ?2 AND snapshots.target_id = ?3 AND observations.id = ?4
+               AND (?9 IS NULL OR heads.selection_generation = ?9)
                AND ?5 IS (
                    SELECT max(scans.id) FROM provider_scans AS scans
-                   WHERE scans.observation_id = observations.id AND scans.provider = 'OSV'
+                   WHERE scans.observation_id = observations.id AND scans.provider = ?8
                )
                AND (?6 IS NULL OR EXISTS (
                    SELECT 1 FROM evaluation_schedules AS schedule
                    WHERE schedule.target_id = snapshots.target_id AND schedule.enabled = 1
-                     AND schedule.rematch_observation_id = observations.id
+                     AND ((?8 = 'OSV' AND schedule.rematch_observation_id = observations.id) OR (?8 = 'grype' AND schedule.scan_grype))
                      AND schedule.generation = ?6 AND schedule.lease_expires_at = ?7
                      AND schedule.lease_expires_at > unixepoch()
                      AND schedule.last_started_at <= unixepoch()
@@ -180,9 +351,10 @@ impl Store {
         .bind(previous_scan_id)
         .bind(lease.map(|lease| lease.generation))
         .bind(lease.map(|lease| lease.expires_at))
+        .bind(provider).bind(selection)
         .fetch_optional(&self.pool)
         .await?
-        .context("inventory selection, OSV scan or rematch schedule changed during matching")
+        .context("inventory selection, provider scan or schedule changed during matching")
     }
 
     pub async fn finish_evaluation(
@@ -236,6 +408,80 @@ pub(super) fn validate_timestamp(now: i64) -> Result<()> {
 }
 
 impl super::advisory::AdvisoryStore<'_> {
+    pub async fn selection_generation(self, target: i64) -> Result<Option<i64>> {
+        match self {
+            Self::Sqlite(store) => store.selection_generation(target).await,
+            Self::Postgres(store) => store.selection_generation(target).await,
+            Self::Mysql(store) => store.selection_generation(target).await,
+        }
+    }
+    pub async fn publish_refresh(
+        self,
+        lease: &EvaluationLease,
+        expected: Option<i64>,
+        raw: &[u8],
+        count: usize,
+    ) -> Result<Snapshot> {
+        match self {
+            Self::Sqlite(store) => store.publish_refresh(lease, expected, raw, count).await,
+            Self::Postgres(store) => store.publish_refresh(lease, expected, raw, count).await,
+            Self::Mysql(store) => store.publish_refresh(lease, expected, raw, count).await,
+        }
+    }
+    pub async fn publish_grype(
+        self,
+        snapshot: &Snapshot,
+        previous: Option<i64>,
+        raw: &[u8],
+        lease: &EvaluationLease,
+        generation: i64,
+    ) -> Result<i64> {
+        let provider = crate::grype::NAME;
+        ensure!(
+            lease.actions.scan_grype && snapshot.target_id == lease.target_id,
+            "Grype lease belongs to another job"
+        );
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .record_current_scan(
+                        snapshot,
+                        provider,
+                        previous,
+                        raw,
+                        Some(lease),
+                        Some(generation),
+                    )
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .record_current_scan(
+                        snapshot,
+                        provider,
+                        raw,
+                        Some(previous),
+                        Some(lease),
+                        Some(generation),
+                    )
+                    .await
+            }
+            Self::Mysql(store) => {
+                store
+                    .record_current_scan(
+                        snapshot,
+                        provider,
+                        raw,
+                        Some(previous),
+                        Some(lease),
+                        Some(generation),
+                    )
+                    .await
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub async fn schedule_evaluation(
         self,
         target: i64,
@@ -243,20 +489,32 @@ impl super::advisory::AdvisoryStore<'_> {
         now: i64,
         rematch: Option<i64>,
     ) -> Result<EvaluationSchedule> {
+        self.set_schedule(target, interval, now, rematch, ScheduledActions::OSV)
+            .await
+    }
+
+    pub async fn set_schedule(
+        self,
+        target: i64,
+        interval: u32,
+        now: i64,
+        rematch: Option<i64>,
+        actions: ScheduledActions,
+    ) -> Result<EvaluationSchedule> {
         match self {
             Self::Sqlite(store) => {
                 store
-                    .schedule_evaluation(target, interval, now, rematch)
+                    .set_schedule(target, interval, now, rematch, actions)
                     .await
             }
             Self::Postgres(store) => {
                 store
-                    .schedule_evaluation(target, interval, now, rematch)
+                    .set_schedule(target, interval, now, rematch, actions)
                     .await
             }
             Self::Mysql(store) => {
                 store
-                    .schedule_evaluation(target, interval, now, rematch)
+                    .set_schedule(target, interval, now, rematch, actions)
                     .await
             }
         }
@@ -278,15 +536,25 @@ impl super::advisory::AdvisoryStore<'_> {
         }
     }
 
+    #[cfg(test)]
     pub async fn claim_due_evaluation(
         self,
         now: i64,
         allow_rematch: bool,
     ) -> Result<Option<EvaluationLease>> {
+        self.claim_schedule(now, WorkerPermissions::osv(allow_rematch))
+            .await
+    }
+
+    pub async fn claim_schedule(
+        self,
+        now: i64,
+        permissions: WorkerPermissions,
+    ) -> Result<Option<EvaluationLease>> {
         match self {
-            Self::Sqlite(store) => store.claim_due_evaluation(now, allow_rematch).await,
-            Self::Postgres(store) => store.claim_due_evaluation(now, allow_rematch).await,
-            Self::Mysql(store) => store.claim_due_evaluation(now, allow_rematch).await,
+            Self::Sqlite(store) => store.claim_schedule(now, permissions).await,
+            Self::Postgres(store) => store.claim_schedule(now, permissions).await,
+            Self::Mysql(store) => store.claim_schedule(now, permissions).await,
         }
     }
 
