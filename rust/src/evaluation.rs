@@ -184,12 +184,27 @@ pub async fn evaluate<'a>(
                 reviews.entry(purl).or_default().push(binding);
             }
         }
+        let exposure = if matched_packages.contains_key(entry.advisory.id.as_str())
+            && reviews
+                .values()
+                .flatten()
+                .any(|binding| binding.uses_portfolio())
+        {
+            Some(crate::store::exposure::confirmed(store, &entry.advisory.id, target, &scan).await)
+        } else {
+            None
+        };
         let duplicate = || serde_json::json!({"status":"unapplied","reason":"duplicate review for the same deployment scope"});
         if let Some(target_reviews) = reviews.remove(&None) {
             entry.business_policy = Some(match target_reviews.as_slice() {
-                [binding] => {
-                    binding.apply(&scan, observed_at_signed, entry.advisory, None, assessment)
-                }
+                [binding] => binding.apply(
+                    &scan,
+                    observed_at_signed,
+                    entry.advisory,
+                    None,
+                    exposure.as_ref(),
+                    assessment,
+                ),
                 _ => duplicate(),
             });
         }
@@ -207,6 +222,7 @@ pub async fn evaluate<'a>(
                         observed_at_signed,
                         entry.advisory,
                         deployment_inventory.as_deref(),
+                        exposure.as_ref(),
                         &mut effective,
                     )
                 }

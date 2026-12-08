@@ -1,0 +1,48 @@
+server:
+  bindAddress: 127.0.0.1:4181
+upstreamConfig:
+  upstreams:
+    - id: ase
+      path: /
+      uri: http://127.0.0.1:8787
+      proxyWebSockets: false
+      passHostHeader: false
+providers:
+  - id: ase-operator-sso
+    provider: oidc
+    clientID: ${ASE_OIDC_CLIENT_ID}
+    clientSecret: ${ASE_OIDC_CLIENT_SECRET}
+    scope: openid email profile groups
+    code_challenge_method: S256
+    allowedGroups:
+      - ${ASE_OIDC_OPERATOR_GROUP}
+    oidcConfig:
+      issuerURL: ${ASE_OIDC_ISSUER}
+      groupsClaim: groups
+      audienceClaims: [aud]
+      insecureSkipNonce: false
+      insecureSkipIssuerVerification: false
+      insecureAllowUnverifiedEmail: false
+    additionalClaims: [sub]
+    skipClaimsFromProfileURL: true
+injectRequestHeaders:
+  - name: Authorization
+    preserveRequestValue: false
+    values:
+      - secretSource:
+          fromEnv: ASE_OPERATOR_GATEWAY_AUTHORIZATION
+  - name: X-Ase-Oidc-Subject
+    preserveRequestValue: false
+    values:
+      - claimSource:
+          claim: sub
+  - name: X-Ase-Oidc-Issuer
+    preserveRequestValue: false
+    values:
+      - secretSource:
+          fromEnv: ASE_OIDC_ISSUER
+  - name: X-Ase-Oidc-Group
+    preserveRequestValue: false
+    values:
+      - secretSource:
+          fromEnv: ASE_OIDC_OPERATOR_GROUP

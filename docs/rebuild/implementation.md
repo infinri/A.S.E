@@ -700,3 +700,11 @@ The seeded cross-target and remediation fixture passed on SQLite, PostgreSQL 16.
 | Non-blocking improvements | Additional dashboard presentation and filter conveniences. |
 
 V3 acceptance remains open.
+
+#### Integrated risk, deadlines and operator identity
+
+Production policies now consume expiring package and deployment reviews for compensating controls and remediation availability. Portfolio rules count distinct targets with matching current evidence, and report unknown when the confirmed lower bound falls short. The fixture exercised a newly stale peer on SQLite, PostgreSQL 18.4, MySQL 8.0.44 and MariaDB 11.4.14. Organization and owner SLA profiles supply deadlines across the CLI, API and dashboard. Simulations label their deadline source.
+
+An optional separately credentialed OIDC operator gateway records the verified issuer and subject on authenticated writes. The oauth2-proxy fixture distinguished two users sharing an email, rejected foreign origins and forged identity headers, and preserved auditor read-only access.
+
+The five-job PR 34 native run tested Git tree `42b6e95a950dc9870e91323c37f430e7b39c357d`, identical to merged master. The master workflow separately passed Ubuntu x64 and ARM, Windows, and Intel macOS. Its first Apple silicon job was cancelled before any steps ran. [Master run](https://github.com/infinri/A.S.E/actions/runs/48170146704) · [PR 34 native run](https://github.com/infinri/A.S.E/actions/runs/48153782520)

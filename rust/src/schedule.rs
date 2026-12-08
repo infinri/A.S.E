@@ -859,9 +859,69 @@ evidence={{file={},sha256="{digest}"}}
             },
         )
         .await?;
-        let (_, status) = run_package(package_profile).await?;
+        let (_, status) = run_package(package_profile.clone()).await?;
         assert_eq!(status.len(), 1);
         assert_eq!(status[0].urgent_priority, Some(2));
+        let portfolio_profile = package_profile.replace(r#""reachable":true"#,
+            r#""min_affected_projects":2,"compensating_control_verified":false,"remediation_available":true"#)
+            .replace("context={}", "context={compensating_control_verified=false,remediation_available=true}");
+        let decision = |life: &serde_json::Value| {
+            life["evaluation"]["report"]["advisories"][0]["package_policies"][purl]["business_policy"]["decision"].clone()
+        };
+        let (single, _) = run_package(portfolio_profile.clone()).await?;
+        let result = decision(&single);
+        assert_eq!(result["evidence"]["portfolio"]["minimum"], 1);
+        assert_eq!(result["rules"][0]["status"], "unknown");
+        assert!(result["rules"][0]["conditions"]["affected_projects"].is_null());
+        let peer = inventory
+            .register_target(
+                "related",
+                "fixture:related",
+                None,
+                crate::store::Registration::Target,
+            )
+            .await?
+            .id;
+        inventory
+            .import_inventory(
+                peer,
+                INVENTORY,
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Deployed,
+            )
+            .await?;
+        scan::match_osv(store, peer, &provider, None).await?;
+        evaluation::evaluate(store, peer, &provider, None, &[], None).await?;
+        let (two, _) = run_package(portfolio_profile.clone()).await?;
+        let result = decision(&two);
+        assert_eq!(result["evidence"]["portfolio"]["minimum"], 2);
+        assert_eq!(result["rules"][0]["status"], "matched");
+        assert_eq!(
+            result["rules"][0]["conditions"]["compensating_control_verified"],
+            true
+        );
+        assert_eq!(
+            result["rules"][0]["conditions"]["remediation_available"],
+            true
+        );
+        assert!(
+            two["evaluation"]["report"]["advisories"][0]["package_policies"][sibling].is_null()
+        );
+        let (missing, _) =
+            run_package(portfolio_profile.replace(",remediation_available=true", "")).await?;
+        assert_eq!(decision(&missing)["rules"][0]["status"], "unknown");
+        let (unbound, _) =
+            run_package(portfolio_profile.replace(&format!("package_purl=\"{purl}\""), "")).await?;
+        assert_eq!(
+            unbound["evaluation"]["report"]["advisories"][0]["business_policy"]["status"],
+            "unapplied"
+        );
+        scan::match_osv(store, peer, &provider, None).await?;
+        let (outdated, _) = run_package(portfolio_profile).await?;
+        let result = decision(&outdated);
+        assert_eq!(result["evidence"]["portfolio"]["minimum"], 1);
+        assert_eq!(result["rules"][0]["status"], "unknown");
         Ok(())
     }
 

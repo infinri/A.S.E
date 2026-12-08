@@ -107,6 +107,22 @@ sha256sum build-42.json
 
 Authorize the digest of the reviewed bundle, deployment observation, target, advisory and package in the profile. Go module/version comes from the matched package URL. The enriched OSV record must confirm each requested CVE and Go identifier directly or via an explicit alias. The worker checks the review's expiry and digest on each evaluation. A mismatched file leaves the effective tier at the existing baseline. Unrelated versions and packages retain their own priority and notification watermark. Package decisions appear under `package_policies` in the evaluation and policy history.
 
+### Reviewed controls and portfolio exposure
+
+A package-specific live review can also attest `compensating_control_verified` and `remediation_available` in `[business_risk.context]`. The selected target, deployed observation, advisory, versioned package, reviewer, evidence reference and expiry bind these facts. Record false only when the reviewer verified a negative finding. Omit a fact when the review did not establish its value. A target-wide review containing either occurrence-level fact is marked unapplied. For example, to prioritize a reviewed, available fix when at least two projects are affected:
+
+```toml
+policy = '{"version":"fleet-2","rules":[{"name":"reviewed repair","priority":"p1","when":{"min_affected_projects":2,"compensating_control_verified":false,"remediation_available":true}}]}'
+
+[business_risk.context]
+compensating_control_verified = false
+remediation_available = true
+```
+
+In production, `min_affected_projects` uses the organization's selected database. The count is a **lower bound** on distinct targets with confirmed current matches for the exact advisory. The exposure report supplies the classification: the selected inventory must be deployed, the occurrence observed, and its scan current for that provider. Verified-resolved episodes and stale matches are excluded. A current deployed match in the evaluation being recorded can contribute its target once, subject to the normal commit fence. An outstanding verified resolution for that target and advisory prevents this additional count until reopening is established.
+
+The decision records the advisory, count source, observation time and evaluated scan ID under `evidence.portfolio`. Meeting the minimum satisfies the condition. A lower count or unavailable query leaves it unknown because the portfolio may have unscanned or incomplete coverage. Other targets' IDs, names and owners stay out of the policy receipt. The count describes the recorded read time and can change on a later evaluation.
+
 ### Replay policy history and reachability evidence
 
 Use `git log -- ops-policy.json` to list reviewed policy changes. Replay any commit with `ase prioritize --risk-policy ops-policy.json --policy-commit <full-sha> --policy-repository <repo> --context checkout.json` and the same baseline signals. A.S.E. reads the committed regular file through libgit2, including when the working copy has moved on. The report records the exact commit and blob-content SHA-256.

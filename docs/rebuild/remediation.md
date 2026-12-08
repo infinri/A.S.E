@@ -378,3 +378,18 @@ then resolved 1.5.5 inside a compatible `~1.5.4` constraint. The repository's
 actual constraints and CI remain part of each review.
 The generated rule uses Renovate's `in-range-only` strategy. An out-of-range
 fix requires a separate manifest change approved by the repository owner.
+
+### Apply team remediation deadlines
+
+A versioned profile policy supplies the organization's default and team-specific calendar-day deadlines. For example:
+
+```toml
+[remediation_sla]
+version = "engineering-2026-12"
+default_days = 30
+
+[remediation_sla.owner_days]
+payments = 7
+```
+
+`ase exposure --advisory <id>`, the API and the dashboard apply the active policy to the current target owner. A verified reopening starts a new deadline. Historical matches retain unknown current SLA status. A query with `--sla-days` reports a simulation and leaves the active profile intact. The report records the applied duration, policy version and calculation time.

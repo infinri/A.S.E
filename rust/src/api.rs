@@ -28,6 +28,7 @@ struct App {
     database_path: Option<PathBuf>,
     token_hash: [u8; 32],
     auditor_hash: Option<[u8; 32]>,
+    operator_gateway: Option<crate::operator_gateway::OperatorGateway>,
     projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
 }
@@ -88,6 +89,18 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
             "auditor".to_owned(),
             Session {
                 role: "auditor",
+                targets: vec![],
+            },
+        )
+    } else if let Some(gateway) = app.operator_gateway.as_ref().filter(|g| g.matches(&digest)) {
+        let Some(principal) = gateway.principal(request.headers()) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        allowed = !write || gateway.allows_write(request.headers());
+        (
+            principal,
+            Session {
+                role: "operator",
                 targets: vec![],
             },
         )
@@ -561,9 +574,10 @@ async fn deliveries(State(app): State<Shared>, Path(evaluation): Path<i64>) -> A
 
 async fn exposure(
     State(app): State<Shared>,
+    Extension(config): Extension<Arc<Config>>,
     Query(query): Query<crate::store::exposure::Query>,
 ) -> ApiResult {
-    crate::store::exposure::report(app.db.advisory(), &query)
+    crate::store::exposure::report(app.db.advisory(), &query, config.remediation_sla.as_ref())
         .await
         .map(Json)
         .map_err(stored)
@@ -710,6 +724,12 @@ pub async fn serve(
     let token_hash = Sha256::digest(token.as_bytes()).into();
     let mut reserved = vec![token_hash];
     reserved.extend(auditor_hash);
+    let operator_gateway = std::env::var_os("ASE_OPERATOR_GATEWAY_CONFIG")
+        .map(|path| {
+            crate::operator_gateway::OperatorGateway::load(std::path::Path::new(&path), &reserved)
+        })
+        .transpose()?;
+    reserved.extend(operator_gateway.as_ref().map(|gateway| gateway.digest));
     let projects = std::env::var_os("ASE_PROJECT_ACCOUNTS")
         .map(|path| crate::project_access::Credential::load(std::path::Path::new(&path), &reserved))
         .transpose()?
@@ -721,6 +741,7 @@ pub async fn serve(
         profile: profile_path,
         database_path,
         auditor_hash,
+        operator_gateway,
         token_hash,
         projects,
         requests: Semaphore::new(8),

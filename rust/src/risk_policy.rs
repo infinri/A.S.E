@@ -39,6 +39,14 @@ struct Policy {
     rules: Vec<Rule>,
 }
 
+impl Policy {
+    fn uses_portfolio(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule.when.min_affected_projects.is_some())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
@@ -104,6 +112,8 @@ struct Evidence {
     compensating_control_verified: Option<bool>,
     remediation_available: Option<bool>,
     affected_projects: Option<u64>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    portfolio: Option<crate::store::exposure::ConfirmedExposure>,
     #[serde(skip_serializing)]
     signed_vex: Option<SignedVex>,
     go_component: Option<GoComponent>,
@@ -306,7 +316,10 @@ fn evaluate(
         if let Some(minimum) = w.min_affected_projects {
             tests.push((
                 "affected_projects",
-                evidence.affected_projects.map(|n| n >= minimum),
+                match &evidence.portfolio {
+                    Some(count) => count.minimum.and_then(|n| (n >= minimum).then_some(true)),
+                    None => evidence.affected_projects.map(|n| n >= minimum),
+                },
             ));
         }
         ensure!(!tests.is_empty(), "rule {} requires a condition", rule.name);
@@ -353,6 +366,8 @@ pub(crate) struct Activation {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DeploymentFacts {
+    compensating_control_verified: Option<bool>,
+    remediation_available: Option<bool>,
     business_criticality: Option<Impact>,
     deployment: Option<Deployment>,
     internet_exposed: Option<bool>,
@@ -378,12 +393,17 @@ struct ProviderEvidence {
 }
 
 impl Activation {
+    pub(crate) fn uses_portfolio(&self) -> bool {
+        serde_json::from_str::<Policy>(&self.policy).is_ok_and(|p| p.uses_portfolio())
+    }
+
     pub fn apply(
         &self,
         scan: &StoredScan,
         now: i64,
         advisory: &crate::providers::Advisory,
         inventory: Option<&[u8]>,
+        portfolio: Option<&crate::store::exposure::ConfirmedExposure>,
         baseline: &mut Assessment,
     ) -> Value {
         let digest = format!("{:x}", Sha256::digest(self.policy.as_bytes()));
@@ -404,6 +424,12 @@ impl Activation {
                 self.observation == scan.provenance.id && scan.provenance.context == "deployed",
                 "deployed observation does not match review"
             );
+            ensure!(
+                self.package_purl.is_some()
+                    || (self.context.compensating_control_verified.is_none()
+                        && self.context.remediation_available.is_none()),
+                "reviewed control and remediation facts require an exact package URL"
+            );
             if let Some(purl) = &self.package_purl {
                 let selected =
                     crate::parse_inventory(inventory.context("missing deployed inventory")?)?;
@@ -418,8 +444,11 @@ impl Activation {
             }
             let mut context: Evidence =
                 serde_json::from_value(serde_json::to_value(&self.context)?)?;
+            let policy: Policy = serde_json::from_str(&self.policy)?;
+            if policy.uses_portfolio() {
+                context.portfolio = portfolio.cloned();
+            }
             let Some(pinned) = &self.evidence else {
-                let policy: Policy = serde_json::from_str(&self.policy)?;
                 return evaluate(&policy, &context, baseline, &Value::Null, &Value::Null);
             };
             let purl = self
@@ -483,7 +512,7 @@ impl Activation {
                 });
             }
             assess_evidence(
-                &serde_json::from_str(&self.policy)?,
+                &policy,
                 context,
                 bundle.ssvc_record.as_ref().map(|r| r.get().as_bytes()),
                 bundle.govulncheck.as_deref().map(str::as_bytes),
@@ -705,8 +734,14 @@ mod tests {
         };
         let run = |a: &Advisory, i: &Value| -> Result<_> {
             let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
-            let decision =
-                activation.apply(&scan, 1, a, Some(&serde_json::to_vec(i)?), &mut baseline);
+            let decision = activation.apply(
+                &scan,
+                1,
+                a,
+                Some(&serde_json::to_vec(i)?),
+                None,
+                &mut baseline,
+            );
             Ok((decision, baseline.urgent_rank()))
         };
         let (result, rank) = run(&advisory, &inventory)?;

@@ -19,6 +19,7 @@ mod inventory;
 mod inventory_policy;
 mod notify;
 mod onboarding;
+mod operator_gateway;
 mod osv;
 mod priority;
 mod profile;
@@ -979,7 +980,9 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
         Command::RiskHistory { target, after } => {
             print_json(&store.risk_history(target, after).await?)
         }
-        Command::Exposure(query) => print_json(&store::exposure::report(store, &query).await?),
+        Command::Exposure(query) => print_json(
+            &store::exposure::report(store, &query, config.remediation_sla.as_ref()).await?,
+        ),
         Command::RemediationPlan { target, selection } => {
             print_json(&remediation_plan::build(store, target, &selection).await?)
         }

@@ -25,11 +25,13 @@ def b64url(value):
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
 
 
-def qualify(ase, proxy):
+def qualify(ase, proxy, operator_mode=False):
     signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = signing_key.public_key().public_numbers()
-    group, operator, reader = "ase-auditors", secrets.token_hex(32), secrets.token_hex(32)
+    group = "ase-operators" if operator_mode else "ase-auditors"
+    operator, reader, gateway_token = (secrets.token_hex(32) for _ in range(3))
+    browser_origin = "https://operators.example.invalid"
     codes = {}
     mode = "allowed"
 
@@ -77,10 +79,10 @@ def qualify(ase, proxy):
             assert b64url(hashlib.sha256(params["code_verifier"][0].encode()).digest()) == authorization["code_challenge"][0]
             now = int(time.time())
             claims = {"iss": issuer if mode != "wrong-issuer" else "https://other.invalid",
-                      "sub": "fixture", "iat": now - 3600, "exp": now - 1800 if mode == "expired" else now + 120,
+                      "sub": "second-subject" if mode == "second-operator" else "fixture", "iat": now - 3600, "exp": now - 1800 if mode == "expired" else now + 120,
                       "aud": "wrong-api" if mode == "wrong-audience" else "ase-fixture",
                       "nonce": "other" if mode == "wrong-nonce" else authorization["nonce"][0], "email": "tester@example.invalid",
-                      "email_verified": True, "groups": [group] if mode != "wrong-group" else ["other"]}
+                      "email_verified": True, "groups": [group] if mode != "wrong-group" else ["ase-auditors" if operator_mode else "other"]}
             token = jwt.encode(claims, other_key if mode == "wrong-key" else signing_key, algorithm="RS256", headers={"kid": "test"})
             self.send_json({"id_token": token, "access_token": "opaque-test-token",
                             "token_type": "Bearer", "expires_in": 120})
@@ -90,6 +92,13 @@ def qualify(ase, proxy):
         Thread(target=idp.serve_forever, daemon=True).start()
         root = Path(directory)
         env = os.environ | {"ASE_API_TOKEN": operator, "ASE_AUDITOR_TOKEN": reader}
+        if operator_mode:
+            settings = root / "operator-policy.json"
+            settings.write_text(json.dumps({"issuer":issuer, "group":group, "origin":browser_origin}))
+            env.update(ASE_OPERATOR_GATEWAY_CONFIG=str(settings), ASE_OPERATOR_GATEWAY_TOKEN=gateway_token)
+            collision = subprocess.run([ase, "--database", root / "test.db", "serve", "--port", "0"],
+                env=env | {"ASE_OPERATOR_GATEWAY_TOKEN":reader}, capture_output=True, timeout=5)
+            assert collision.returncode != 0 and b"distinct tokens" in collision.stderr
         with (root / "ase.log").open("w+") as log:
             api = subprocess.Popen([ase, "--database", root / "test.db", "serve", "--port", "0"],
                                    env=env, stderr=log)
@@ -104,13 +113,16 @@ def qualify(ase, proxy):
                 with socket.socket() as s:
                     s.bind(("127.0.0.1", 0))
                     gateway = f"http://127.0.0.1:{s.getsockname()[1]}"
-                shipped = Path(__file__).resolve().parents[1] / "integrations" / "oauth2-proxy.yaml"
+                name = "oauth2-proxy-operator.yaml" if operator_mode else "oauth2-proxy.yaml"
+                shipped = Path(__file__).resolve().parents[1] / "integrations" / name
                 config = root / "proxy.yaml"
-                config.write_text(shipped.read_text().replace("127.0.0.1:4180", urlsplit(gateway).netloc)
+                config.write_text(shipped.read_text().replace("127.0.0.1:4181" if operator_mode else "127.0.0.1:4180", urlsplit(gateway).netloc)
                                   .replace("http://127.0.0.1:8787", upstream))
                 env = os.environ | {"ASE_OIDC_CLIENT_ID": "ase-fixture", "ASE_OIDC_CLIENT_SECRET": secrets.token_hex(32),
                                     "ASE_OIDC_ISSUER": issuer, "ASE_OIDC_GROUP": group,
                                     "ASE_GATEWAY_AUTHORIZATION": "Bearer " + reader,
+                                    "ASE_OIDC_OPERATOR_GROUP": group,
+                                    "ASE_OPERATOR_GATEWAY_AUTHORIZATION": "Bearer " + gateway_token,
                                     "OAUTH2_PROXY_COOKIE_SECRET": b64url(secrets.token_bytes(32))}
                 with (root / "proxy.log").open("w") as output:
                     service = subprocess.Popen([proxy, "--alpha-config", config,
@@ -140,8 +152,32 @@ def qualify(ase, proxy):
                             status, body = request(client, "/oauth2/start?rd=/api/targets")
                             if mode == "allowed":
                                 assert status == 200 and json.loads(body) == [], (status, (root / "proxy.log").read_text().splitlines()[-4:])
-                                assert request(client, "/api/targets", data=b"{}",
-                                    headers={"Authorization": "Bearer " + operator, "Content-Type": "application/json"})[0] == 403
+                                if operator_mode:
+                                    body = b'{"source":"gateway-fixture","name":"SSO registration"}'
+                                    headers = {"Authorization":"Bearer " + reader, "X-Ase-Oidc-Subject":"forged",
+                                               "X-Ase-Oidc-Group":"forged", "X-Ase-Oidc-Issuer":"forged",
+                                               "Content-Type":"application/json"}
+                                    for origin in [None, "null", "https://other.example.invalid", browser_origin + ".bad"]:
+                                        attempted = headers if origin is None else headers | {"Origin":origin}
+                                        assert request(client, "/api/targets", data=body, headers=attempted)[0] == 403
+                                    assert json.loads(request(client, "/api/targets")[1]) == []
+                                    assert request(client, "/api/targets", data=body,
+                                        headers=headers | {"Origin":browser_origin})[0] == 200
+                                    assert len(json.loads(request(client, "/api/targets")[1])) == 1
+                                    events = json.loads(request(client, "/api/audit")[1])["events"]
+                                    assert [e["http_status"] for e in events] == [403]*4+[200], events
+                                    assert all(e["principal"] == "oidc:" + issuer + "#fixture" for e in events), events
+                                    mode = "second-operator"
+                                    second = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+                                    assert request(second, "/oauth2/start?rd=/api/targets")[0] == 200
+                                    assert request(second, "/api/targets", data=b'{"source":"second-target"}',
+                                        headers=headers | {"Origin":browser_origin})[0] == 200
+                                    second_event = json.loads(request(second, "/api/audit")[1])["events"][-1]
+                                    assert second_event["principal"] == "oidc:" + issuer + "#second-subject"
+                                    assert second_event["http_status"] == 200
+                                else:
+                                    assert request(client, "/api/targets", data=b"{}",
+                                        headers={"Authorization": "Bearer " + operator, "Content-Type": "application/json"})[0] == 403
                                 assert request(client, "/api/targets")[0] == 200
                                 assert b"Monitoring dashboard" in request(client, "/?sso=1")[1]
                                 assert b"gatewaySession" in request(client, "/app.js")[1]
@@ -150,7 +186,7 @@ def qualify(ase, proxy):
                             else:
                                 assert status != 200 or body.strip() != b"[]"
                                 assert request(client, "/api/targets")[0] == 401
-                        print("OIDC authorization-code/PKCE login, nonce, group and audience restrictions, and enforced read-only role passed.")
+                        print("OIDC login and token restrictions passed:", "per-user operator audit and exact-origin writes" if operator_mode else "read-only auditor")
                     finally:
                         service.terminate()
                         service.wait(timeout=10)
@@ -165,4 +201,5 @@ if __name__ == "__main__":
     parser.add_argument("ase", type=Path)
     parser.add_argument("proxy", type=Path)
     args = parser.parse_args()
-    qualify(args.ase.resolve(), args.proxy.resolve())
+    for operator_mode in (False, True):
+        qualify(args.ase.resolve(), args.proxy.resolve(), operator_mode)

@@ -85,6 +85,20 @@ def qualify(binary, profiles):
                 ticket = run(profile, "sync-ticket", "--target", str(number), "--occurrence", str(number), "--issue", "17")
                 assert ticket["status"] == "preview" and ticket["desired_label_present"] is desired
                 assert ticket["repository"] == f"fixture/regex{number}" and ticket["binding"].startswith("<!-- ase-ticket-v1:")
+            if profile == source:
+                with source.open("a") as stream:
+                    stream.write("""
+[remediation_sla]
+version="reviewed-1"
+default_days=30
+[remediation_sla.owner_days]
+engineering=2
+""")
+                active = run(source, "exposure", "--advisory", ADVISORY)
+                assert active["deadline_source"] == "active_profile" and active["sla_policy_version"] == "reviewed-1"
+                assert active["findings"][0]["effective_days"] == 2 and active["findings"][0]["sla_status"] == "overdue"
+                override = run(source, "exposure", "--advisory", ADVISORY, "--sla-days", "30")
+                assert override["deadline_source"] == "simulation" and override["findings"][0]["sla_status"] == "within_deadline"
             plan_args = ["remediation-plan", "--target", "1", "--advisory", ADVISORY, "--purl"]
             plan = run(profile, *plan_args, PURL)
             assert plan["status"] == "candidate_for_review" and plan["repository_compatibility"] == "unknown"

@@ -39,6 +39,16 @@ pub struct Config {
     pub notifications: BTreeMap<String, Destination>,
     pub notification_routes: NotificationRoutes,
     pub business_risk: Vec<crate::risk_policy::Activation>,
+    pub remediation_sla: Option<RemediationSla>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemediationSla {
+    pub version: String,
+    pub default_days: u16,
+    #[serde(default)]
+    pub owner_days: BTreeMap<String, u16>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -112,6 +122,17 @@ impl Config {
                 anyhow::anyhow!("invalid configuration")
             }
         })?;
+        if let Some(sla) = &config.remediation_sla {
+            ensure!(
+                !sla.version.trim().is_empty()
+                    && (1..=3650).contains(&sla.default_days)
+                    && sla
+                        .owner_days
+                        .iter()
+                        .all(|(owner, days)| !owner.trim().is_empty() && (1..=3650).contains(days)),
+                "remediation SLA requires a version and deadlines of 1 to 3650 days"
+            );
+        }
         let base = path.parent().context("configuration path has no parent")?;
         ensure!(
             config.database.postgresql.is_none()
