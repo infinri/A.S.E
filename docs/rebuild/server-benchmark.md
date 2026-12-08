@@ -93,3 +93,36 @@ for trial in 1 2; do
     python3 rust/bench/compare.py affected "$out/report.json" "$NATIVE_AFFECTED/report.json"
 done
 ```
+
+## MySQL and MariaDB on the constrained host
+
+The native Linux package from merged master f4af2651 ran against MySQL 8.4.10 and MariaDB 11.8.9 with their default buffer sizes. Each fresh server, A.S.E., Syft and Grype shared one CPU and 2 GiB with swap and external networking disabled. Each connection used TLS with the fixture CA. The executable SHA-256 was `2a9a2d444115cf9f78033dd84c63dcb27a1cce727dbc520af4d352dc6470a5fa`.
+
+| Input and server | Setup | First scheduled inventory and scan | Recovery after pin failure | Peak cgroup bytes | OOM kills |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Debian OCI, MySQL | 1,357 ms | 4,741 ms | 2,430 ms | 2,147,483,648 | 0 |
+| Debian OCI, MariaDB | 1,066 ms | 3,934 ms | 2,506 ms | 2,138,226,688 | 0 |
+| 1,000 npm dependencies, MySQL | 1,324 ms | 6,348 ms | 4,561 ms | 2,147,483,648 | 0 |
+| 1,000 npm dependencies, MariaDB | 1,104 ms | 5,065 ms | 3,055 ms | 2,147,483,648 | 0 |
+
+Both Debian trials matched the 55 native Grype finding keys, including the expected OpenSSL regression. Both npm trials matched the same four advisories on lodash 4.17.20. MariaDB recorded 1,002 inventory components. Each server retained one scan and one evaluation after recovery. Each measurement is one run of that configuration. The larger trials began with zero of 918,486 pages resident in a private copy of vulnerability.db, verified with Linux mincore after fsync and POSIX_FADV_DONTNEED. Other files shared the host cache. These results measure a single scheduled job and cannot establish concurrent fleet capacity.
+
+To reproduce on Linux x86-64, use the pinned local provider archives, Grype cache, TLS fixture and native binary from the PostgreSQL procedure above. Set `OUTPUT` to a new directory name. The harness uses the host loader and libc for the Ubuntu-built binary in the database image. It mounts each input read-only.
+
+```sh
+python3 rust/bench/mysql_monitor.py mysql "$ASE" "$FIXTURE" "$CACHE" "$TLS" "$OUTPUT" --image "$ARCHIVE"
+```
+
+Select `mariadb` for the other engine. For the large input, pass `--project "$PROJECT"` in place of the image argument. Generate its npm v3 lockfile in an empty project directory:
+
+```python
+import json
+from pathlib import Path
+
+deps = {f"fixture-{i}": "1.0.0" for i in range(999)}
+deps["lodash"] = "4.17.20"
+app = {"name": "ase-cold-trial", "version": "1.0.0", "dependencies": deps}
+packages = {"": app, **{"node_modules/" + k: {"name": k, "version": v} for k, v in deps.items()}}
+Path("package.json").write_text(json.dumps(app))
+Path("package-lock.json").write_text(json.dumps({"name": app["name"], "lockfileVersion": 3, "packages": packages}))
+```

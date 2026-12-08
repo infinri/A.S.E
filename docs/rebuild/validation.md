@@ -523,3 +523,7 @@ now gives Grype the equivalent ordinary drive path after validating the
 canonical cache. The qualification checks both path forms against the
 same catalog and includes the worker receipt on failure.
 [Grype SQLite adapter](https://github.com/anchore/grype/blob/v0.122.0/grype/db/internal/gormadapter/open.go#L154)
+
+### Merged master after PR 32
+
+Both workflows completed successfully on `f4af2651f5f578f1ee07c80fc92c8e7294e07bad`. Rust formatting, strict Clippy, locked tests, release build, packaged installation and scheduled monitoring passed on Ubuntu amd64, Ubuntu ARM64, macOS ARM64, macOS Intel and Windows amd64. [Combined Rust matrix](https://github.com/infinri/A.S.E/actions/runs/48145421881) and [general CI](https://github.com/infinri/A.S.E/actions/runs/48145422125).

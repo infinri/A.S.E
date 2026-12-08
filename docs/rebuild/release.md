@@ -11,7 +11,12 @@ for installation, supervision and shutdown on each platform.
 
 Use a clean checkout of the reviewed commit, Python 3 and the Rust 1.100.1
 toolchain. Use a newly named output directory in a private parent directory
-outside the checkout. Run at the repository root.
+outside the checkout. Run at the repository root. The public repository's CI
+matrix prepares bundles in each hosted runner's temporary directory. To retain
+all five private builds for signing, run this same command on each qualified
+native host with an owner-controlled staging directory. Transfer the four
+generated files together and record which host and commit produced each set.
+Use a separate directory per platform.
 
 ```sh
 python3 rust/qualification/release.py build /private/staging/ase-candidate
@@ -116,3 +121,34 @@ the release revisions recorded in the crates' Cargo VCS metadata:
 - [CycloneDX macros 0.1.0 upstream notices](https://github.com/CycloneDX/cyclonedx-rust-cargo/tree/649dcba64d9e0e34e233450e0f1e7b96ea95d02d).
 - [deb-version 0.1.1 upstream license](https://github.com/FauxFaux/deb-version/blob/42c0e61f62b6776fa1bd77b0da3327fa31dcc1c4/LICENSE.MIT).
 - [purl 0.1.6 upstream license](https://github.com/phylum-dev/purl/blob/93152aae4005766d3ea7dcd0e5d8beaee3f0fad8/LICENSE).
+
+The macOS target dependency tree also includes objc2-core-foundation and
+objc2-system-configuration 0.3.2. Their crate archives omit their shared
+upstream license notice. Their packaged copies preserve the upstream
+explanation of how the declarations relate to Apple SDK-derived bindings.
+[objc2 upstream notice](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md).
+
+On Linux x86-64, the 9a3fc804 candidate produced archive SHA-256
+`d3c1c84bf2f55bf02541b93462d3b03de3718669eb9239026d4bbb7b34fed14e`.
+It passed the CycloneDX 1.5 schema and SPDX parsing for 286 components
+and included notice files for all 285 dependencies. A Cargo tree preflight
+found notice material for each normal and build dependency across all five
+platforms. The Linux trees each contained 286 total components, both macOS
+trees 293 and Windows 290. The 345-entry lockfile
+passed Cargo Audit at the same advisory revision, with the same chrono
+notice. Disposable signatures covered both the f4af2651 and 9a3fc804
+archives in a successful tamper, upgrade and SQLite rollback rehearsal.
+Fresh installation from the staged candidate passed offline provider
+provisioning, private Git and OCI acquisition, refresh, scheduled scanning
+and idle restart.
+
+The Linux x86-64 candidate was built on Ubuntu 24.04.3. ELF inspection
+found glibc symbols through GLIBC_2.39 and runtime links to the platform
+loader, libc, libm, libgcc_s and libz. Use a qualified native OS image
+with its matching runtime libraries.
+
+A disposable user unit using the packaged Linux service definition ran
+9a3fc804 with a private offline profile. The profile and SQLite file had
+mode 0600. The active unit reported UMask 0077 and NoNewPrivileges. Killing
+its worker process caused systemd to restart it with a new process ID. The
+unit was stopped and removed after the trial.

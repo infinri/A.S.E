@@ -37,7 +37,7 @@ pub(super) async fn inventory(
         .executable(LocalProvider::Syft, None, None)?;
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(300),
-        image_inventory(client, &base, digest, syft),
+        image_inventory(client, &base, image, digest, syft),
     )
     .await
     .context("OCI inventory generation timed out")??;
@@ -105,6 +105,7 @@ async fn acquire(client: &Client, base: &str, subject: &str) -> Result<Option<Ve
 async fn image_inventory(
     client: &Client,
     base: &str,
+    image: &str,
     subject: &str,
     syft: (&std::path::Path, &str),
 ) -> Result<Vec<u8>> {
@@ -188,7 +189,14 @@ async fn image_inventory(
         }
     }
     tar.into_inner()?;
-    crate::discovery::discover_oci_archive(&archive, syft.0, syft.1).await
+    crate::discovery::discover_local(
+        crate::discovery::SourceKind::OciArchive,
+        &archive,
+        syft.0,
+        syft.1,
+        Some((image, subject)),
+    )
+    .await
 }
 
 fn append_blob(archive: &mut tar::Builder<std::fs::File>, path: &str, bytes: &[u8]) -> Result<()> {

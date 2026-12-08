@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 from threading import Thread
+import tomllib
 
 
 def encode(value):
@@ -151,7 +152,22 @@ def qualify(binary, root, config, syft=None):
                         routes[f"{prefix}/{collection}/{digest}"] = archive.extractfile(member).read()
             env["ASE_SOURCE_SCOPE"] = f"{catalog}@{manifest_digest}"
             config = root / "local-image.toml"
-            config.write_text("[providers.syft]\nexecutable = " + json.dumps(str(syft)) +
+            database = ""
+            if previous_config:
+                settings = tomllib.loads(previous_config.read_text()).get("database", {})
+                driver = settings.get("driver", "sqlite")
+                database = f"[database]\ndriver = {json.dumps(driver)}\n"
+                if driver == "sqlite":
+                    path = previous_config.parent / settings.get("path", "ase.db")
+                    database += f"path = {json.dumps(str(path))}\n"
+                else:
+                    section = "postgresql" if driver == "postgresql" else "mysql"
+                    server_settings = settings[section]
+                    database += f"[database.{section}]\nurl_env = {json.dumps(server_settings['url_env'])}\n"
+                    if "tls_ca" in server_settings:
+                        ca_path = previous_config.parent / server_settings["tls_ca"]
+                        database += f"tls_ca = {json.dumps(str(ca_path))}\n"
+            config.write_text(database + "[providers.syft]\nexecutable = " + json.dumps(str(syft)) +
                               "\nsha256 = " + json.dumps(hashlib.sha256(syft.read_bytes()).hexdigest()))
             tid = str(run("add", env["ASE_SOURCE_SCOPE"])["id"])
             command = ["discover", "--target", tid, "--allow-source-lookup"]
@@ -160,7 +176,10 @@ def qualify(binary, root, config, syft=None):
             assert requests[before:] == [f"{prefix}/referrers/{manifest_digest}"]
             snapshot = run(*command, "--trusted-source")
             assert snapshot["provenance"]["origin"] == "syft" and snapshot["provenance"]["context"] == "unknown"
-            assert "openssl" in [component["name"] for component in run("inventory", "--target", tid)["components"]]
+            inventory = run("inventory", "--target", tid)
+            assert inventory["subject"]["version"] == manifest_digest
+            assert inventory["subject"]["name"] == env["ASE_SOURCE_SCOPE"].removeprefix("container:")
+            assert "openssl" in [component["name"] for component in inventory["components"]]
             run("schedule", "set", "--target", tid, "--every-seconds", "300", "--refresh-inventory", "--allow-source-lookup")
             refreshed = run("start", "--once", "--refresh-source", env["ASE_SOURCE_SCOPE"], "--trusted-local-providers")
             assert refreshed["attempts"][0]["status"] == "succeeded", refreshed

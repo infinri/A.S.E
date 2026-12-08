@@ -37,7 +37,7 @@ PyPI ECOSYSTEM ranges, A.S.E. also accepts later releases when the affected
 deployment falls in the published affected set and the new version reaches
 or exceeds every published fix boundary. Every range for that package must
 have one ordered introduced/fixed pair. Listed affected versions block
-verification, including versions equivalent under ecosystem ordering. This veto also applies to exact fixed events when the advisory has other ranges that cannot be ordered. Rust's
+verification, including versions equivalent under ecosystem ordering. This veto also applies to exact fixes. An unclosed SEMVER or ECOSYSTEM range for the same package blocks exact-fix verification, as does an affected entry whose package cannot be identified. Rust's
 `semver` and `pep440_rs` libraries provide version precedence. Ambiguous
 package identity, open-ended ranges, unsupported range events and downstream
 Python local versions disable the later-version proof.

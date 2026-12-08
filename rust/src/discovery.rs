@@ -170,12 +170,12 @@ pub fn resolve_registered_source(source: &str) -> Result<(SourceKind, PathBuf)> 
     Ok((kind, resolved))
 }
 
-async fn discover_local(
+pub(crate) async fn discover_local(
     kind: SourceKind,
     source: &Path,
     provider: &Path,
     expected_sha256: &str,
-    git_identity: Option<(&str, &str)>,
+    identity: Option<(&str, &str)>,
 ) -> Result<Vec<u8>> {
     let source = source.to_path_buf();
     let provider = provider.to_path_buf();
@@ -205,23 +205,15 @@ async fn discover_local(
     })
     .await
     .context("preparing Syft discovery")??;
-    let input = if git_identity.is_some() {
-        Path::new(
-            source
-                .file_name()
-                .context("Git manifest directory has no name")?,
-        )
+    let input = if identity.is_some() {
+        Path::new(source.file_name().context("discovery source has no name")?)
     } else {
         &source
     };
     let mut command = syft_command(&executable, &working, kind, input);
-    if let Some((repository, commit)) = git_identity {
-        command.current_dir(
-            source
-                .parent()
-                .context("Git manifest directory has no parent")?,
-        );
-        command.args(["--source-name", repository, "--source-version", commit]);
+    if let Some((source_name, revision)) = identity {
+        command.current_dir(source.parent().context("discovery source has no parent")?);
+        command.args(["--source-name", source_name, "--source-version", revision]);
     } else if matches!(kind, SourceKind::OciArchive) {
         command.args(["--source-name", "local-oci-archive"]);
     }

@@ -481,10 +481,15 @@ pub async fn serve(
         )
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
-        .route("/targets/{target}/owner", post(assign_owner))
+        .route(
+            "/targets/{target}/owner",
+            post(assign_owner).layer(DefaultBodyLimit::max(8192)),
+        )
         .route(
             "/targets/{target}/schedule",
-            get(schedule).post(set_schedule),
+            get(schedule)
+                .post(set_schedule)
+                .layer(DefaultBodyLimit::max(8192)),
         )
         .route("/targets/{target}/schedule/offline", post(schedule_offline))
         .route("/targets/{target}/schedule/pause", post(pause))

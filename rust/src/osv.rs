@@ -404,6 +404,7 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
     let mut affected_versions = BTreeMap::<String, Option<AffectedVersions>>::new();
     let mut listed = BTreeMap::<String, BTreeSet<PackageVersion>>::new();
     let mut unidentified_package = false;
+    let mut incomplete_fix_ranges = BTreeSet::new();
     for affected in document.affected {
         let ecosystem = affected
             .package
@@ -457,6 +458,13 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
             if !matches!(range.kind.as_str(), "SEMVER" | "ECOSYSTEM") {
                 continue;
             }
+            if !range
+                .events
+                .last()
+                .is_some_and(|event| event.len() == 1 && event.contains_key("fixed"))
+            {
+                incomplete_fix_ranges.insert(base.to_string());
+            }
             for event in range.events {
                 if event.len() == 1
                     && let Some(version) = event.get("fixed")
@@ -469,6 +477,9 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
     }
     if unidentified_package {
         affected_versions.clear();
+        fixed.clear();
+    } else {
+        fixed.retain(|package, _| !incomplete_fix_ranges.contains(package));
     }
     Ok(FixedAdvisory {
         affected_versions,
@@ -706,6 +717,8 @@ mod tests {
         assert!(parsed.confirms_fix(&affected, "2.0.1"));
         record["ranges"][0]["events"] = json!([{"introduced":"1.5.6"}]);
         assert!(!advisory(json!([record, original]))?.confirms_fix(&affected, "2.0.1"));
+        record["ranges"][0]["events"] = json!([{"introduced":"1.5.4"}]);
+        assert!(!advisory(json!([record, original]))?.confirms_fix(&affected, "1.5.5"));
         record = original.clone();
         record["versions"] = json!(["2.0.1"]);
         assert!(!advisory(json!([original, record]))?.confirms_fix(&affected, "2.0.1"));

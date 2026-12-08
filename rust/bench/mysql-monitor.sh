@@ -38,4 +38,4 @@ export ASE_DATABASE_URL="mysql://monitor:$pw@127.0.0.1:3306/ase"
 unset pw
 sed -e "s@init --setup @init --driver $1 --tls-ca /tls/ca.pem --setup @" -e 's@ /tmp/ase.db@ /tmp/ase-bench-db@' /monitor.sh >/tmp/monitor.sh
 sh /tmp/monitor.sh
-"$client" --no-defaults --socket=/tmp/bench.sock --user=root ase -e 'SELECT VERSION(),(SELECT COUNT(*) FROM provider_scans) scans,(SELECT COUNT(*) FROM advisory_evaluations) evaluations'
+"$client" --no-defaults --socket=/tmp/bench.sock --user=root ase -e 'SELECT VERSION(),(SELECT MAX(component_count) FROM inventory_snapshots) components,(SELECT COUNT(*) FROM provider_scans) scans,(SELECT COUNT(*) FROM advisory_evaluations) evaluations'

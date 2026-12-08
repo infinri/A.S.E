@@ -217,7 +217,15 @@ fn preserve_access_rules(source: &Path, staged: &Path) -> Result<()> {
         .context("Windows system directory is unavailable")?;
     let status = std::process::Command::new(root.join("System32/WindowsPowerShell/v1.0/powershell.exe"))
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-            "$ErrorActionPreference='Stop'; $acl=[IO.File]::GetAccessControl($env:ASE_PROFILE_SOURCE,[System.Security.AccessControl.AccessControlSections]::Access); [IO.File]::SetAccessControl($env:ASE_PROFILE_STAGE,$acl)"])
+            concat!(
+                "$ErrorActionPreference='Stop'; ",
+                "$access=[System.Security.AccessControl.AccessControlSections]::Access; ",
+                "$expected=[IO.File]::GetAccessControl($env:ASE_PROFILE_SOURCE,$access).GetSecurityDescriptorSddlForm($access); ",
+                "$acl=[System.Security.AccessControl.FileSecurity]::new(); ",
+                "$acl.SetSecurityDescriptorSddlForm($expected,$access); ",
+                "[IO.File]::SetAccessControl($env:ASE_PROFILE_STAGE,$acl); ",
+                "if ([IO.File]::GetAccessControl($env:ASE_PROFILE_STAGE,$access).GetSecurityDescriptorSddlForm($access) -cne $expected) {exit 1}"
+            )])
         .env_clear()
         .env("SystemRoot", &root)
         .env("WINDIR", &root)

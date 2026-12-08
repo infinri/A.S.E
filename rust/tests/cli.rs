@@ -2201,3 +2201,70 @@ fn public_source_catalogs_and_github_declared_inventory() {
     let report = json_output(run(dir, &["findings", "--target", &target]));
     assert_eq!(report["status"], "no_stored_scan");
 }
+
+#[tokio::test]
+async fn correlates_pinned_osv_and_grype_snapshots_offline() -> anyhow::Result<()> {
+    let captured: Value =
+        serde_json::from_slice(include_bytes!("fixtures/regex-provider-snapshot.json"))?;
+    let dir = tempdir()?;
+    let root = dir.path();
+    json_output(run(root, &["add", "fixture:regex"]));
+    fs::write(
+        root.join("fixture.json"),
+        serde_json::to_vec(&captured["inventory"])?,
+    )?;
+    let snapshot = json_output(run(
+        root,
+        &[
+            "import",
+            "fixture.json",
+            "--target",
+            "1",
+            "--context",
+            "deployed",
+        ],
+    ));
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.join("ase.db")),
+    )
+    .await?;
+    let mut osv_scan = 0;
+    for (key, provider) in [("osv", "OSV"), ("grype", "grype")] {
+        let scan = sqlx::query("INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(?,?,?,?)")
+            .bind(snapshot["id"].as_i64().unwrap())
+            .bind(snapshot["provenance"]["id"].as_i64().unwrap())
+            .bind(provider)
+            .bind(serde_json::to_vec(&captured[key])?)
+            .execute(&pool).await?.last_insert_rowid();
+        if key == "osv" {
+            osv_scan = scan;
+        }
+    }
+    assert_eq!(captured["evaluation"]["report"]["scan_id"], osv_scan);
+    sqlx::query("INSERT INTO advisory_evaluations(scan_id,report) VALUES(?,?)")
+        .bind(osv_scan)
+        .bind(serde_json::to_vec(&captured["evaluation"]["report"])?)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    let result = json_output(run(root, &["correlate", "--target", "1"]));
+    assert_eq!(result["status"], "compared");
+    assert_eq!(result["coverage"]["osv"]["report"]["package_queries"], 2);
+    assert_eq!(
+        captured["osv"]["queried_purls"],
+        json!(["pkg:cargo/regex@1.5.4", "pkg:cargo/regex@1.5.6"])
+    );
+    assert_eq!(result["coverage"]["grype"]["inventory_components"], 2);
+    assert_eq!(
+        result["comparison"]["unmatched_finding_indexes"],
+        json!({"osv":[],"grype":[]})
+    );
+    assert_eq!(
+        result["comparison"]["correlations"],
+        json!([{
+            "purl":"pkg:cargo/regex@1.5.4","shared_advisory_id":"GHSA-m5pq-gvj9-9vr8",
+            "finding_indexes":{"grype":[0],"osv":[0,1]}
+        }])
+    );
+    Ok(())
+}

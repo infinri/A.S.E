@@ -69,6 +69,8 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | POST /api/targets/{id}/owner | Assign the target to the owner named in `{"owner":"operations"}`. Future evaluations use that owner's routing. CLI equivalent is `ase assign-owner --target ID --owner operations`. |
 | POST /api/targets/{id}/schedule | Enable or replace the recurring schedule. Supply `every_seconds` and the chosen CLI schedule booleans using underscores. Worker permissions and current-observation upload consent still apply. |
 | GET /api/destinations | List configured notification destination names |
+| GET /api/profile | Read the active revision, named destinations, provider permissions and owner routes |
+| POST /api/profile | Update one owner route or worker provider permission using the current revision |
 | GET /api/targets/{id}/correlation | Compare current saved provider evidence and report gaps |
 | GET /api/targets/{id}/exceptions/{occurrence}?after=0 | Read one occurrence’s exception history |
 | POST /api/targets/{id}/exceptions/{occurrence} | Grant a time-limited notification exception with for_seconds, actor and reason |
@@ -83,12 +85,12 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | POST /api/evaluations/{id}/deliveries | Queue delivery to named, configured destinations with JSON `{"destinations":["security"]}` |
 | GET /api/evaluations/{id}/deliveries | Inspect persisted per-destination delivery outcomes |
 
-Importing changes the selected inventory. It does not invoke external
-providers. Use the CLI to assert deployment context, configure external provider lookups,
-change routes or run delivery workers. The dashboard can register owned
-targets, inspect and paginate inventory and findings, configure an offline
-assessment schedule, inspect remediation and exception records and queue
-a named destination.
+Importing selects the inventory for future assessments. Use the CLI to
+assert deployment context, bind local executables, configure credentials
+or run delivery workers. The dashboard supports owner assignment,
+recurring schedules, worker permissions, owner routing, inventory and
+findings pagination, remediation and exception history, and named
+notification queues.
 This interface serves the local operator. Multi-user authentication, roles
 and tenant boundaries remain separate acceptance requirements.
 
@@ -308,3 +310,6 @@ retrying an edit. Profile management requires an existing regular file
 in an operator-controlled directory. CLI and API writers lock the same
 profile and publish a validated replacement in that directory. Stop
 concurrent manual file edits while using managed writes.
+
+
+On Linux, the browser acceptance run reassigned a declared target to a new owner, enabled a 600-second offline scan, paused it, and re-enabled it from the saved settings. The same session verified remediation history, exception evidence, queue deduplication, 390-pixel layout and disconnect using a private fixture database.

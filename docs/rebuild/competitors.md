@@ -137,3 +137,21 @@ The result identifies a coverage difference on this input and demonstrates
 why independent ecosystem audits remain part of release qualification.
 The candidate lockfile with the dependency fixes is documented in the
 [validation record](validation.md).
+
+### RustSec and Grype at the published regex fix
+
+On December 8, 2026, cargo-audit 0.23.0 and A.S.E. with Syft 1.57.2 and Grype 0.122.0 consumed the same two synthetic, single-package Cargo.lock fixtures. RustSec identifies regex 1.5.5 as the first patched version for RUSTSEC-2022-0013 and lists GHSA-m5pq-gvj9-9vr8 as an alias. Both paths found the labelled advisory at 1.5.4 and returned zero findings at 1.5.5. A.S.E. captured the versioned Cargo package URL in both inventories. Matching in A.S.E. belongs to Grype. [RustSec advisory at the tested database revision](https://github.com/RustSec/advisory-db/blob/35cac1c5054654c38bccc4e77818412dd03f1f3d/crates/regex/RUSTSEC-2022-0013.md)
+
+| Input | Lockfile SHA-256 | cargo-audit | A.S.E. discovery and scan |
+| --- | --- | --- | --- |
+| regex 1.5.4 | `6c47fa925664c15cad2daf87813923dcd1b99c8ae6fc66b30eea837057553191` | RUSTSEC-2022-0013, 34 ms | GHSA-m5pq-gvj9-9vr8, 6,114 ms |
+| regex 1.5.5 | `66be31f8ccc10197bda39ff96ef31cee729112e8b8a328f16e5b77c6d47370af` | Zero findings, 237 ms | Zero findings, 6,939 ms |
+
+The host trial used a local RustSec checkout at `35cac1c5054654c38bccc4e77818412dd03f1f3d`. The cargo-audit executable SHA-256 was `bff43720181d3927b7907cdb4f32026dd1d1f032b802278cab102f382d4d8ddc`. The Grype database was the December 8, 2026 schema 6.1.10 archive with SHA-256 `dde51daeefba96b3f8c70babb9c74dd5014aeb2c4c20a9d8e2fada011cb92f42`. The command disables RustSec database fetch and yanked-crate lookup and runs Grype offline. Each timing is one host observation during parallel development. The A.S.E. timing includes verified provider staging, inventory generation, scanning and SQLite persistence. The cargo-audit timing covers reading the lockfile and matching against RustSec. Aggregate memory, exploit reachability and application runtime behavior were outside this comparison.
+
+Run the fixture with a profile containing absolute Syft, Grype and cache paths. The script creates an isolated temporary SQLite database and checks both advertised identities.
+
+```sh
+python3 rust/bench/rustsec.py --ase /path/to/ase --config /path/to/providers.toml \
+  --cargo-audit /path/to/cargo-audit --rustsec /path/to/advisory-db
+```
