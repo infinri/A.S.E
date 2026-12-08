@@ -91,9 +91,11 @@ dependencies = [
  "clap",
  "cvss",
  "cyclonedx-bom",
+ "deb-version",
  "flate2",
  "lettre",
  "packageurl",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
@@ -428,6 +430,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "deb-version"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b390250ca2b6862735ef39a7b37b0266a8d5cd9d1e579260c95b1dc27761d6ad"
 
 [[package]]
 name = "der"

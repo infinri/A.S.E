@@ -65,6 +65,8 @@ pub struct Finding {
     pub vulnerability: Vulnerability,
     pub artifact: Artifact,
     pub match_types: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_version_constraint: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -119,6 +121,7 @@ struct OutputMatch {
 struct MatchDetail {
     #[serde(rename = "type")]
     match_type: String,
+    found: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -361,6 +364,16 @@ fn normalize_match(output: OutputMatch) -> Result<Finding> {
         "invalid Grype match evidence"
     );
     artifact.purl = artifact.purl.filter(|purl| !purl.is_empty());
+    let direct_version_constraint = match match_details.as_slice() {
+        [detail] if detail.match_type == "exact-direct-match" => detail
+            .found
+            .as_ref()
+            .filter(|found| found["vulnerabilityID"].as_str() == Some(&vulnerability.id))
+            .and_then(|found| found["versionConstraint"].as_str())
+            .filter(|value| label(value))
+            .map(str::to_owned),
+        _ => None,
+    };
     let match_types = match_details
         .into_iter()
         .map(|detail| detail.match_type)
@@ -369,6 +382,7 @@ fn normalize_match(output: OutputMatch) -> Result<Finding> {
         vulnerability,
         artifact,
         match_types,
+        direct_version_constraint,
     })
 }
 
@@ -404,7 +418,9 @@ mod tests {
                     "purl": "pkg:deb/debian/fixture@1.0?distro=debian-12",
                     "locations": [{"path": "/var/lib/dpkg/status", "layerID": "sha256:abc"}]
                 },
-                "matchDetails": [{"type": "exact-direct-match"}]
+                "matchDetails": [{"type": "exact-direct-match", "found": {
+                    "vulnerabilityID": "CVE-TEST", "versionConstraint": "< 2.0~deb12u1 (deb)"
+                }}]
             }],
             "ignoredMatches": [{}],
             "distro": {"name": "debian", "version": "12"},
@@ -451,6 +467,10 @@ mod tests {
             report.findings[0]
                 .match_types
                 .contains("exact-direct-match")
+        );
+        assert_eq!(
+            report.findings[0].direct_version_constraint.as_deref(),
+            Some("< 2.0~deb12u1 (deb)")
         );
         let serialized = serde_json::to_string(&report)?;
         assert!(serialized.contains("CVE-TEST"));

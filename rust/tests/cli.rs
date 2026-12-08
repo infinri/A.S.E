@@ -223,7 +223,7 @@ fn exercise_osv_remediation(check_grype: bool) {
     let temporary = tempdir().unwrap();
     let dir = temporary.path();
     json_output(run(dir, &["add", "fixture:remediation"]));
-    let publish = |version| {
+    let deploy = |version| {
         fs::write(dir.join("deployment.json"), sbom("npm", "lodash", version)).unwrap();
         json_output(run(
             dir,
@@ -236,10 +236,12 @@ fn exercise_osv_remediation(check_grype: bool) {
                 "deployed",
             ],
         ));
+    };
+    let scan_osv = || {
         json_output(run(
             dir,
             &["scan", "--target", "1", "--allow-provider-upload"],
-        ));
+        ))
     };
     let scan_grype = || {
         let setting = |name| std::env::var(name).expect("missing configured Grype fixture");
@@ -273,7 +275,8 @@ fn exercise_osv_remediation(check_grype: bool) {
             .unwrap()
             .clone()
     };
-    publish("4.17.20");
+    deploy("4.17.20");
+    scan_osv();
     if check_grype {
         scan_grype();
     }
@@ -290,7 +293,8 @@ fn exercise_osv_remediation(check_grype: bool) {
         .status
         .success()
     );
-    publish("4.17.21");
+    deploy("4.17.21");
+    scan_osv();
     let mut verify = vec![
         "remediate",
         "--target",
@@ -322,8 +326,17 @@ fn exercise_osv_remediation(check_grype: bool) {
         occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
         "resolved"
     );
-    publish("4.17.20");
-    let latest = json_output(run(dir, &evaluate));
+    deploy("4.17.20");
+    let latest = if check_grype {
+        scan_grype();
+        json_output(run(
+            dir,
+            &["evaluate", "--target", "1", "--provider", "grype"],
+        ))
+    } else {
+        scan_osv();
+        json_output(run(dir, &evaluate))
+    };
     assert_eq!(
         occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
         "reopened"
@@ -686,6 +699,8 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     let cache = setting("ASE_TEST_GRYPE_CACHE");
     let affected = setting("ASE_TEST_OCI_ARCHIVE");
     let fixed = setting("ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE");
+    let fixed_version = std::env::var("ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION")
+        .unwrap_or_else(|_| "3.0.14-1~deb12u1".into());
     let mut config = json!({
         "providers": {
             "syft": { "executable": syft, "sha256": syft_sha },
@@ -843,7 +858,9 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     assert_eq!(resolution["fixed_scan_id"], second["scan_id"]);
     assert_eq!(
         resolution["fixed_purls"],
-        json!(["pkg:deb/debian/openssl@3.0.14-1~deb12u1?arch=amd64&distro=debian-12"])
+        json!([format!(
+            "pkg:deb/debian/openssl@{fixed_version}?arch=amd64&distro=debian-12"
+        )])
     );
     assert!(!remediate().status.success());
 

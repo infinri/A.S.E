@@ -25,6 +25,7 @@ impl OccurrenceUpdate<'_> {
 }
 
 pub struct EvaluationEvidence<'a> {
+    pub grype_rollbacks: &'a [(&'a str, &'a str)],
     pub matches: &'a [OccurrenceUpdate<'a>],
     /// Exact PURLs queried by the successful scan, when the report records them.
     pub queried_purls: Option<&'a [String]>,
@@ -180,7 +181,7 @@ impl Store {
                 update.build().execute(&mut *transaction).await?;
             }
         }
-        super::remediation::reopen(&mut transaction, target, scan, id, evidence.matches).await?;
+        super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
         if let Some(routing) = evidence.routing
             && !routing.priorities.is_empty()
             && !routing.routes.is_empty()
@@ -263,6 +264,7 @@ mod tests {
     use sqlx::sqlite::SqliteConnectOptions;
 
     const UNKNOWN_COVERAGE: EvaluationEvidence<'static> = EvaluationEvidence {
+        grype_rollbacks: &[],
         matches: &[],
         queried_purls: None,
         routing: None,
@@ -298,6 +300,7 @@ mod tests {
                 0,
                 b"first",
                 EvaluationEvidence {
+                    grype_rollbacks: &[],
                     matches: std::slice::from_ref(&evidence),
                     queried_purls: None,
                     routing: None,
@@ -351,6 +354,7 @@ mod tests {
                 0,
                 b"absent",
                 EvaluationEvidence {
+                    grype_rollbacks: &[],
                     matches: &[],
                     queried_purls: Some(&[evidence.purl.to_owned()]),
                     routing: None,
@@ -370,6 +374,7 @@ mod tests {
                 absent,
                 b"reopened",
                 EvaluationEvidence {
+                    grype_rollbacks: &[],
                     matches: std::slice::from_ref(&evidence),
                     queried_purls: None,
                     routing: None,
@@ -385,6 +390,7 @@ mod tests {
                 reopened,
                 b"withdrawn",
                 EvaluationEvidence {
+                    grype_rollbacks: &[],
                     matches: &[evidence],
                     queried_purls: None,
                     routing: None,
@@ -466,6 +472,7 @@ mod tests {
                 0,
                 b"observed",
                 EvaluationEvidence {
+                    grype_rollbacks: &[],
                     matches: &observations,
                     queried_purls: None,
                     routing: None,
@@ -499,6 +506,7 @@ mod tests {
                 0,
                 b"partial",
                 EvaluationEvidence {
+                    grype_rollbacks: &[],
                     matches: std::slice::from_ref(&observations[3]),
                     queried_purls: Some(&queried_purls),
                     routing: None,
@@ -679,6 +687,7 @@ mod tests {
                     previous,
                     b"{}",
                     EvaluationEvidence {
+                        grype_rollbacks: &[],
                         matches: &matches,
                         queried_purls: None,
                         routing: Some(RoutingEvidence {
@@ -796,6 +805,7 @@ mod tests {
             withdrawn: false,
         }];
         let routing = || EvaluationEvidence {
+            grype_rollbacks: &[],
             matches: &matches,
             queried_purls: None,
             routing: Some(RoutingEvidence {

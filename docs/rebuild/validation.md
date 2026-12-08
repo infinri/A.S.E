@@ -384,3 +384,37 @@ changes to A.S.E. code or test tolerances.
 For a recurrence, retain the failed job logs. Check for compiler output
 and runner I/O errors before classifying the failure as a test flake.
 Use the commit SHA and the failing job's steps when comparing runs.
+
+### CI failure investigation, December 8, 2026
+
+PR #28 merged at `4e882119`. The two earlier master PHP workflow runs
+failed before creating a job. GitHub reported a service error in the run
+summaries and supplied support references `81D4:32F384:6619D:7B5BD:6B17079B`
+and `E602:BC1FA:5D1CF:70647:6B17076A`.
+[First startup failure](https://github.com/infinri/A.S.E/actions/runs/47900531901)
+and [second startup failure](https://github.com/infinri/A.S.E/actions/runs/47900595633).
+
+Of ten failed Rust workflow runs examined through this checkpoint, eight
+reported that the macOS job could not acquire a hosted runner. One Windows
+job lost access to the build volume during dependency compilation (OS error
+433). One run failed strict Clippy on item placement, corrected in
+`b136ce1`. None of those ten showed a failed test assertion.
+[macOS runner annotation](https://github.com/infinri/A.S.E/actions/runs/48085573723/job/147545015163),
+[Windows build failure](https://github.com/infinri/A.S.E/actions/runs/47515987258/job/145661528364),
+[Clippy failure](https://github.com/infinri/A.S.E/actions/runs/47438845609/job/145410939316).
+
+### Debian version comparison regression
+
+For the Debian later-version proof, keep the
+`grype_proof_accepts_later_debian_revisions_only_with_a_matching_upper_bound`
+regression when upgrading the comparator. For example, a Debian advisory
+with boundary `1a` still covers `1a0~1`, while `1a0` sorts equal to `1a`.
+The production comparison uses `deb-version` 0.1.1 after a candidate
+library disagreed with dpkg on this input. Reproduce the reference result
+on Debian or Ubuntu with the following commands.
+
+```sh
+dpkg --compare-versions '1a0~1' lt '1a'
+dpkg --compare-versions '1a0' eq '1a'
+cargo test --locked grype_proof_
+```

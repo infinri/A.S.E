@@ -509,3 +509,42 @@ Keep cross-provider resolution separate until authoritative evidence proves
 the same package, advisory and deployment scope. Broader discovery,
 automated provider setup, onboarding, operational health, API and dashboard,
 hosted notification acceptance, and the full V2 qualification remain open.
+
+### Guarded npm rollback and later Debian fixes
+
+A positive Grype evaluation on a newer deployed observation can reopen a
+guarded OSV episode for the original npm selector. It must identify the
+same CVE/GHSA directly or through the stored affected OSV evaluation.
+Resolution after rollback fences both the OSV and optional Grype scans
+against earlier reopening evidence. Returning to a previously observed
+deployment reuses its observation ID, so scan IDs establish scan order.
+The existing source-specific reopening paths remain available.
+
+For direct Debian matches, the normalized Grype report now preserves a
+single advisory-bound version constraint. A later revision qualifies only
+when the provider's Debian upper bound agrees with the published fix and
+the affected and deployed versions fall on the appropriate sides.
+`deb-version` supplies Debian ordering. No database migration is required.
+
+The live SQLite fixtures verified both workflows on December 8. The Grype
+0.122.0 catalog used schema 6.1.10, built at 2026-12-08T06:21:43Z, archive
+SHA-256 `dde51daeefba96b3f8c70babb9c74dd5014aeb2c4c20a9d8e2fada011cb92f42`.
+For CVE-2024-2511, the exact OpenSSL fix and the later
+`3.0.14-1~deb12u2` each resolved the occurrence. Both deployed rollbacks
+reopened it. For GHSA-35jh-r3h4-6jhm, a Grype evaluation reopened the
+guarded OSV episode after lodash rolled back from 4.17.21 to 4.17.20.
+
+Six contracts per server profile passed on PostgreSQL 18.1, MySQL 8.0.44
+and MariaDB 11.4.14 over verified TLS. A targeted rerun on each engine
+also verified rejection of pre-rollback Grype evidence on re-resolution.
+Use the commands in the [remediation guide](remediation.md) and the
+[database validation guides](validation.md). Broader Grype matcher and
+distribution qualification, scheduling, and V2 acceptance remain open.
+
+The final later-revision OpenSSL CLI contract passed on SQLite and all
+three server profiles above with Syft 1.57.2, Grype 0.122.0 and the
+December 8 catalog. It checked the resolved package URL, stale and
+repeat verification, declared rollback and deployed rollback. Run
+`grype_matches_affected` with the later fixture and version override in
+the remediation guide. The Linux default suite passed 91 tests, strict
+Clippy and the locked release build with Rust 1.100.1.

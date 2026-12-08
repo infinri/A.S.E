@@ -194,7 +194,7 @@ impl MysqlInventory {
                 query.build().execute(&mut *transaction).await?;
             }
         }
-        super::remediation::reopen(&mut transaction, target, scan, id, evidence.matches).await?;
+        super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
         if let Some(routing) = evidence.routing
             && !routing.priorities.is_empty()
             && !routing.routes.is_empty()

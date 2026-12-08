@@ -194,6 +194,7 @@ pub async fn evaluate<'a>(
             previous,
             &raw,
             EvaluationEvidence {
+                grype_rollbacks: &[],
                 matches: &updates,
                 queried_purls: matches.queried_purls.as_deref(),
                 routing,

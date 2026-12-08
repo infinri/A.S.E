@@ -4,7 +4,6 @@ use sqlx::{MySql, MySqlConnection, QueryBuilder, Transaction};
 use super::{MysqlInventory, lock_target};
 use crate::store::{
     StoredScan,
-    lifecycle::OccurrenceUpdate,
     remediation::{
         MYSQL_ACTIVE_SQL, MYSQL_CANDIDATE_SQL, MYSQL_HISTORY_SQL, RemediationCandidate, can_reopen,
         regressed_matches, remediation_insert_sql, render_history,
@@ -80,8 +79,20 @@ pub(in crate::store::mysql) async fn reopen(
     target: i64,
     scan: &StoredScan,
     evaluation: i64,
-    matches: &[OccurrenceUpdate<'_>],
+    evidence: &crate::store::lifecycle::EvaluationEvidence<'_>,
 ) -> Result<()> {
+    crate::store::remediation::reopen_guarded!(
+        transaction,
+        target,
+        scan,
+        evaluation,
+        evidence.grype_rollbacks,
+        "CONVERT(occurrence.purl USING utf8mb4), CONVERT(occurrence.advisory_id USING utf8mb4)",
+        "?",
+        "?",
+        "?"
+    );
+    let matches = evidence.matches;
     if !can_reopen(scan, matches) {
         return Ok(());
     }

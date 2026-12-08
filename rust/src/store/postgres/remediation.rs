@@ -4,7 +4,6 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use super::{PostgresInventory, lock_target};
 use crate::store::{
     StoredScan,
-    lifecycle::OccurrenceUpdate,
     remediation::{
         ACTIVE_SQL, CANDIDATE_SQL, HISTORY_SQL, RemediationCandidate, can_reopen,
         regressed_matches, remediation_insert_sql, render_history,
@@ -77,8 +76,20 @@ pub(in crate::store::postgres) async fn reopen(
     target: i64,
     scan: &StoredScan,
     evaluation: i64,
-    matches: &[OccurrenceUpdate<'_>],
+    evidence: &crate::store::lifecycle::EvaluationEvidence<'_>,
 ) -> Result<()> {
+    crate::store::remediation::reopen_guarded!(
+        transaction,
+        target,
+        scan,
+        evaluation,
+        evidence.grype_rollbacks,
+        "occurrence.purl, occurrence.advisory_id",
+        "$2",
+        "$1",
+        "$1"
+    );
+    let matches = evidence.matches;
     if !can_reopen(scan, matches) {
         return Ok(());
     }
