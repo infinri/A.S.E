@@ -94,6 +94,86 @@ impl ScanProvider {
     }
 }
 
+#[derive(clap::Args)]
+struct DiscoverArgs {
+    /// Override the target's registered local source.
+    path: Option<PathBuf>,
+    /// Kind of explicit path. Defaults to directory.
+    #[arg(long, value_enum, requires = "path")]
+    source_kind: Option<SourceKind>,
+    #[arg(long)]
+    target: i64,
+    /// Override the configured Syft executable.
+    #[arg(long, requires = "syft_sha256")]
+    syft: Option<PathBuf>,
+    /// Expected SHA-256 of the extracted Syft executable.
+    #[arg(long, requires = "syft")]
+    syft_sha256: Option<String>,
+    /// Fetch the registered source inventory, optionally allowing passive generation with verified Syft.
+    #[arg(long, conflicts_with_all = ["path", "syft"])]
+    allow_source_lookup: bool,
+    /// Approve running the verified provider with local user permissions and this trusted source.
+    #[arg(long, visible_alias = "trusted-directory")]
+    trusted_source: bool,
+}
+
+#[derive(clap::Args)]
+struct PrioritizeArgs {
+    #[arg(long, conflicts_with = "vector")]
+    cvss: Option<f64>,
+    #[arg(long)]
+    vector: Option<String>,
+    #[arg(long)]
+    epss: Option<f64>,
+    #[arg(long)]
+    kev: Option<bool>,
+    #[arg(long)]
+    ransomware: Option<bool>,
+    #[arg(long)]
+    installed: Option<bool>,
+    #[command(flatten)]
+    simulation: risk_policy::Options,
+}
+
+#[derive(clap::Args)]
+struct SourcesArgs {
+    source: String,
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
+    page: u32,
+    /// Continue an OCI registry tag listing after this tag.
+    #[arg(long)]
+    after_tag: Option<String>,
+    /// Resolve an OCI image tag to an immutable registration source.
+    #[arg(long, conflicts_with_all = ["after_tag", "page"])]
+    resolve_digest: bool,
+    /// Send the organization or repository name to its metadata service.
+    #[arg(long)]
+    allow_source_lookup: bool,
+}
+
+#[derive(clap::Args)]
+struct ScanArgs {
+    #[arg(long)]
+    target: i64,
+    #[arg(long, value_enum, default_value = "osv")]
+    provider: ScanProvider,
+    /// Authorize sending package names and versions to OSV.
+    #[arg(long)]
+    allow_provider_upload: bool,
+    /// Absolute path to a verified Grype executable.
+    #[arg(long, requires = "grype_sha256")]
+    grype: Option<PathBuf>,
+    /// Expected SHA-256 of the extracted Grype executable.
+    #[arg(long, requires = "grype")]
+    grype_sha256: Option<String>,
+    /// Absolute path to a trusted, preseeded Grype schema 6 cache.
+    #[arg(long)]
+    grype_db_cache: Option<PathBuf>,
+    /// Approve running Grype against the selected local inventory and cache.
+    #[arg(long)]
+    trusted_provider_data: bool,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Compare dependency findings between immutable Git commits using offline providers.
@@ -236,20 +316,7 @@ enum Command {
         allow_source_lookup: bool,
     },
     /// List a page of organization repositories or container image tags.
-    Sources {
-        source: String,
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
-        page: u32,
-        /// Continue an OCI registry tag listing after this tag.
-        #[arg(long)]
-        after_tag: Option<String>,
-        /// Resolve an OCI image tag to an immutable registration source.
-        #[arg(long, conflicts_with_all = ["after_tag", "page"])]
-        resolve_digest: bool,
-        /// Send the organization or repository name to its metadata service.
-        #[arg(long)]
-        allow_source_lookup: bool,
-    },
+    Sources(SourcesArgs),
     /// Reassign a target to the owner used for notification routing.
     AssignOwner {
         #[arg(long)]
@@ -269,27 +336,7 @@ enum Command {
         context: InventoryContext,
     },
     /// Discover packages in a trusted local directory or OCI image archive.
-    Discover {
-        /// Override the target's registered local source.
-        path: Option<PathBuf>,
-        /// Kind of explicit path. Defaults to directory.
-        #[arg(long, value_enum, requires = "path")]
-        source_kind: Option<SourceKind>,
-        #[arg(long)]
-        target: i64,
-        /// Override the configured Syft executable.
-        #[arg(long, requires = "syft_sha256")]
-        syft: Option<PathBuf>,
-        /// Expected SHA-256 of the extracted Syft executable.
-        #[arg(long, requires = "syft")]
-        syft_sha256: Option<String>,
-        /// Fetch the registered source inventory, optionally allowing passive generation with verified Syft.
-        #[arg(long, conflicts_with_all = ["path", "syft"])]
-        allow_source_lookup: bool,
-        /// Approve running the verified provider with local user permissions and this trusted source.
-        #[arg(long, visible_alias = "trusted-directory")]
-        trusted_source: bool,
-    },
+    Discover(DiscoverArgs),
     /// Show the latest inventory for a target.
     Inventory {
         #[arg(long)]
@@ -390,44 +437,9 @@ enum Command {
         refresh_source: Option<String>,
     },
     /// Explain the urgent-priority policy using explicitly supplied evidence.
-    Prioritize {
-        #[arg(long, conflicts_with = "vector")]
-        cvss: Option<f64>,
-        #[arg(long)]
-        vector: Option<String>,
-        #[arg(long)]
-        epss: Option<f64>,
-        #[arg(long)]
-        kev: Option<bool>,
-        #[arg(long)]
-        ransomware: Option<bool>,
-        #[arg(long)]
-        installed: Option<bool>,
-        #[command(flatten)]
-        simulation: risk_policy::Options,
-    },
+    Prioritize(PrioritizeArgs),
     /// Match a stored inventory using a selected advisory provider.
-    Scan {
-        #[arg(long)]
-        target: i64,
-        #[arg(long, value_enum, default_value = "osv")]
-        provider: ScanProvider,
-        /// Authorize sending package names and versions to OSV.
-        #[arg(long)]
-        allow_provider_upload: bool,
-        /// Absolute path to a verified Grype executable.
-        #[arg(long, requires = "grype_sha256")]
-        grype: Option<PathBuf>,
-        /// Expected SHA-256 of the extracted Grype executable.
-        #[arg(long, requires = "grype")]
-        grype_sha256: Option<String>,
-        /// Absolute path to a trusted, preseeded Grype schema 6 cache.
-        #[arg(long)]
-        grype_db_cache: Option<PathBuf>,
-        /// Approve running Grype against the selected local inventory and cache.
-        #[arg(long)]
-        trusted_provider_data: bool,
-    },
+    Scan(ScanArgs),
 }
 
 async fn save_inventory(
@@ -472,13 +484,13 @@ async fn run(cli: Cli) -> Result<()> {
             return print_json(&inventory_policy::lifecycle_evidence(input)?);
         }
         Command::Ssvc(options) => return ssvc::run(options),
-        Command::Sources {
+        Command::Sources(SourcesArgs {
             source,
             page,
             after_tag,
             resolve_digest,
             allow_source_lookup,
-        } => {
+        }) => {
             ensure!(
                 allow_source_lookup,
                 "authorize source metadata requests with --allow-source-lookup"
@@ -490,7 +502,7 @@ async fn run(cli: Cli) -> Result<()> {
                 &discovery_sources::catalog(&source, page, after_tag.as_deref(), false).await?,
             );
         }
-        Command::Prioritize {
+        Command::Prioritize(PrioritizeArgs {
             cvss,
             vector,
             epss,
@@ -498,7 +510,7 @@ async fn run(cli: Cli) -> Result<()> {
             ransomware,
             installed,
             simulation,
-        } => {
+        }) => {
             let baseline = priority::assess(priority::Signals {
                 cvss,
                 vector,
@@ -509,43 +521,43 @@ async fn run(cli: Cli) -> Result<()> {
             })?;
             return risk_policy::run(simulation, baseline);
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             provider: ScanProvider::Osv,
             allow_provider_upload: false,
             ..
-        } => {
+        }) => {
             bail!(
                 "OSV receives package names and versions; authorize this run with --allow-provider-upload"
             );
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             provider: ScanProvider::Grype,
             trusted_provider_data: false,
             ..
-        } => {
+        }) => {
             bail!(
                 "Grype reads the selected inventory and trusted local cache; authorize with --trusted-provider-data"
             );
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             provider: ScanProvider::Osv,
             grype,
             grype_sha256,
             grype_db_cache,
             trusted_provider_data,
             ..
-        } if grype.is_some()
+        }) if grype.is_some()
             || grype_sha256.is_some()
             || grype_db_cache.is_some()
             || trusted_provider_data =>
         {
             bail!("Grype options require --provider grype");
         }
-        Command::Discover {
+        Command::Discover(DiscoverArgs {
             trusted_source: false,
             allow_source_lookup: false,
             ..
-        } => {
+        }) => {
             bail!(
                 "Syft runs with local user permissions; authorize discovery with --trusted-source"
             );
@@ -774,7 +786,7 @@ async fn run(cli: Cli) -> Result<()> {
                 .await?;
         }
     }
-    if let Command::Discover {
+    if let Command::Discover(DiscoverArgs {
         path,
         source_kind,
         target,
@@ -782,7 +794,7 @@ async fn run(cli: Cli) -> Result<()> {
         syft_sha256,
         allow_source_lookup,
         trusted_source,
-    } = command
+    }) = command
     {
         let sqlite;
         let postgres;
@@ -850,7 +862,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Exposure(_)
             | Command::RemediationPlan { .. }
             | Command::Correlate { .. }
-            | Command::Scan { .. }
+            | Command::Scan(_)
             | Command::Evaluate { .. }
             | Command::Lifecycle { .. } => {
                 let store = MysqlInventory::open(&mysql.url_env, mysql.tls_ca.as_deref()).await?;
@@ -873,7 +885,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Exposure(_)
             | Command::RemediationPlan { .. }
             | Command::Correlate { .. }
-            | Command::Scan { .. }
+            | Command::Scan(_)
             | Command::Evaluate { .. }
             | Command::Lifecycle { .. } => {
                 let store =
@@ -885,7 +897,7 @@ async fn run(cli: Cli) -> Result<()> {
     }
     let store = Store::open(path).await?;
     match command {
-        Command::Prioritize { .. } | Command::Provider { .. } => {
+        Command::Prioritize(_) | Command::Provider { .. } => {
             unreachable!("handled before opening storage")
         }
         Command::Init { .. } => {
@@ -1025,14 +1037,14 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             limit,
             report,
         } => print_json(&evaluation::lifecycle(store, target, after, limit, report).await?),
-        Command::Scan {
+        Command::Scan(ScanArgs {
             target,
             provider: ScanProvider::Grype,
             grype,
             grype_sha256,
             grype_db_cache,
             ..
-        } => {
+        }) => {
             let (grype, grype_sha256) = config.providers.executable(
                 LocalProvider::Grype,
                 grype.as_deref(),
@@ -1043,11 +1055,11 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             let report = scan::grype_report(store, &snapshot, grype, grype_sha256, cache).await?;
             persist_scan(store, &snapshot, grype::NAME, report).await
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             target,
             provider: ScanProvider::Osv,
             ..
-        } => {
+        }) => {
             let outcome = scan::match_osv(store, target, &Osv, None).await?;
             match outcome.scan_id {
                 Some(id) => {
@@ -1345,9 +1357,13 @@ async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<
     }
 }
 
+fn main() -> ExitCode {
+    execute(Cli::parse())
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+async fn execute(cli: Cli) -> ExitCode {
+    match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ase: {error:#}");
