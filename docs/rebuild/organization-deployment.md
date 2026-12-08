@@ -46,7 +46,7 @@ Instance operators and auditors can review the effective access matrix at
 `GET /api/access`. Export pages of the mutation journal via
 `GET /api/audit?after=0` and advisory evidence via
 `GET /api/exposure?advisory=GHSA-m5pq-gvj9-9vr8&sla_days=7`.
-Include the organization, timestamp and page cursors when collecting evidence.
+The CLI exposes the same journal through `ase audit --after 0`. In the dashboard choose **View audit history** and page through the recorded HTTP outcomes. Include the organization, timestamp and page cursors when collecting evidence.
 
 ## Collect and verify an evidence bundle
 

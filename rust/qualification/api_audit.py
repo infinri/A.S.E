@@ -66,6 +66,7 @@ def qualify(binary, profiles):
                     assert request(operator, "POST", path, b'{"owner":"updated-operator"}')[0] == 200
                     status, raw = request(auditor, "GET", "audit")
                     assert status == 200
+                    assert run(profile, "audit") == json.loads(raw)
                     events = json.loads(raw)["events"]
                     assert [(e["principal"], e["http_status"]) for e in events] == [("auditor", 403), ("operator", 200)]
                     assert all(json.loads(e["resource_ids"]) == {"target": first} and e["finished_at"] for e in events)

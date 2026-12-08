@@ -20,6 +20,9 @@ pub(crate) struct Options {
     /// Full candidate commit SHA-1 from trusted CI metadata.
     #[arg(long, value_parser = commit)]
     head: Oid,
+    /// Require the candidate commit to contain the exact fix from a saved remediation plan.
+    #[arg(long)]
+    verify_remediation: Option<PathBuf>,
     /// Save both exact CycloneDX inputs to a new tar archive.
     #[arg(long)]
     inventory_archive: Option<PathBuf>,
@@ -167,6 +170,88 @@ fn compare(base: &Snapshot, head: &Snapshot) -> Result<(Value, bool)> {
     ))
 }
 
+#[derive(serde::Deserialize)]
+struct ReviewedPlan {
+    advisory: String,
+    purl: String,
+    fixed_version: String,
+    status: String,
+    renovate_package_rule: Value,
+}
+
+fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<Value> {
+    let plan: ReviewedPlan = serde_json::from_slice(bytes).context("invalid remediation plan")?;
+    ensure!(
+        plan.status == "candidate_for_review",
+        "expected a reviewable remediation plan"
+    );
+    let affected: packageurl::PackageUrl = plan.purl.parse()?;
+    let canonical_version = |version: &str| {
+        if affected.ty() == "golang" {
+            version.strip_prefix('v').unwrap_or(version).to_owned()
+        } else {
+            version.to_owned()
+        }
+    };
+    let matches = base
+        .report
+        .findings
+        .iter()
+        .filter(|f| {
+            f.vulnerability.id == plan.advisory && f.artifact.purl.as_deref() == Some(&plan.purl)
+        })
+        .collect::<Vec<_>>();
+    let [finding] = matches.as_slice() else {
+        anyhow::bail!("baseline has no unambiguous finding for the reviewed plan");
+    };
+    ensure!(
+        crate::remediation_plan::renovate_rule(finding).is_some_and(|(fixed, rule)| fixed
+            == plan.fixed_version
+            && rule == plan.renovate_package_rule),
+        "baseline fix evidence differs from the reviewed plan"
+    );
+    let inventory = crate::inventory::parse_cyclonedx(&head.inventory)?;
+    let mut versions = BTreeSet::new();
+    let mut ambiguous = false;
+    for component in &inventory.components {
+        let parsed = component
+            .purl
+            .as_deref()
+            .and_then(|s| s.parse::<packageurl::PackageUrl>().ok());
+        if let Some(purl) = parsed {
+            if purl.ty() == affected.ty()
+                && purl.name() == affected.name()
+                && purl.namespace() == affected.namespace()
+            {
+                if purl.qualifiers() != affected.qualifiers()
+                    || purl.subpath() != affected.subpath()
+                {
+                    ambiguous = true;
+                }
+                versions.insert(purl.version().unwrap_or_default().to_owned());
+            }
+        } else if component.name == finding.artifact.name || component.name == affected.name() {
+            ambiguous = true;
+        }
+    }
+    let still_reported = head.report.findings.iter().any(|f| {
+        f.vulnerability.id == plan.advisory
+            && f.artifact.name == finding.artifact.name
+            && f.artifact.package_type == finding.artifact.package_type
+    });
+    let passed = !ambiguous
+        && !still_reported
+        && !versions.is_empty()
+        && versions
+            .iter()
+            .all(|v| canonical_version(v) == canonical_version(&plan.fixed_version));
+    Ok(
+        json!({"advisory":plan.advisory,"affectedPurl":plan.purl,"expectedFix":plan.fixed_version,
+        "observedVersions":versions,"ambiguousIdentity":ambiguous,"advisoryStillReported":still_reported,
+        "passed":passed,"planSha256":format!("{:x}", Sha256::digest(bytes))}),
+    )
+}
+
 pub(crate) async fn run(options: Options, providers: &LocalProviders) -> Result<()> {
     ensure!(
         options.trusted_local_providers,
@@ -174,7 +259,20 @@ pub(crate) async fn run(options: Options, providers: &LocalProviders) -> Result<
     );
     let base = scan(&options.repository, options.base, providers).await?;
     let head = scan(&options.repository, options.head, providers).await?;
-    let (sarif, blocked) = compare(&base, &head)?;
+    let (mut sarif, blocked) = compare(&base, &head)?;
+    let mut fix_blocked = false;
+    if let Some(path) = options.verify_remediation {
+        let bytes = crate::input::read_limited(&path, 64 * 1024)?;
+        let check = verify_remediation(&base, &head, &bytes)?;
+        fix_blocked = check["passed"] != true;
+        if fix_blocked {
+            sarif["runs"][0]["results"].as_array_mut().unwrap().push(json!({
+                "ruleId":"ase-reviewed-fix", "level":"error",
+                "message":{"text":"Candidate inventory does not verify the reviewed dependency fix."}
+            }));
+        }
+        sarif["runs"][0]["properties"]["remediationVerification"] = check;
+    }
     if let Some(path) = options.inventory_archive {
         let path = std::path::absolute(path)?;
         let mut file = tempfile::NamedTempFile::new_in(
@@ -196,6 +294,7 @@ pub(crate) async fn run(options: Options, providers: &LocalProviders) -> Result<
             .context("publishing inventory archive")?;
     }
     crate::print_json(&sarif)?;
+    ensure!(!fix_blocked, "CI did not verify the reviewed remediation");
     ensure!(
         !blocked,
         "CI policy blocked newly observed package advisories"
@@ -228,6 +327,45 @@ mod tests {
                 "space #1/package-lock.json".into(),
             )]),
         }
+    }
+
+    #[test]
+    fn reviewed_fix_requires_one_package_identity_at_the_reported_fix() {
+        let captured: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/regex-provider-snapshot.json"
+        ))
+        .unwrap();
+        let mut base = snapshot("1.5.4");
+        base.report = serde_json::from_value(captured["grype"]["provider_report"].clone()).unwrap();
+        let finding = &base.report.findings[0];
+        let (fixed, rule) = crate::remediation_plan::renovate_rule(finding).unwrap();
+        let mut plan = json!({"advisory": finding.vulnerability.id, "purl": finding.artifact.purl,
+            "status":"candidate_for_review", "renovate_package_rule":rule, "fixed_version":fixed});
+        let mut head = snapshot("1.5.5");
+        head.report.findings.clear();
+        for (versions, expected) in [
+            (vec!["1.5.5"], true),
+            (vec![], false),
+            (vec!["1.5.4", "1.5.5"], false),
+            (vec!["1.5.6"], false),
+        ] {
+            let components = versions
+                .iter()
+                .map(|v| {
+                    json!({"type":"library", "name":"regex",
+                "version":v, "purl":format!("pkg:cargo/regex@{v}")})
+                })
+                .collect::<Vec<_>>();
+            head.inventory =
+                serde_json::to_vec(&json!({"bomFormat":"CycloneDX","specVersion":"1.6",
+                "version":1,"components":components}))
+                .unwrap();
+            let receipt =
+                verify_remediation(&base, &head, &serde_json::to_vec(&plan).unwrap()).unwrap();
+            assert_eq!(receipt["passed"], expected);
+        }
+        plan["fixed_version"] = json!("1.5.6");
+        assert!(verify_remediation(&base, &head, &serde_json::to_vec(&plan).unwrap()).is_err());
     }
 
     #[test]

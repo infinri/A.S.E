@@ -190,6 +190,11 @@ enum Command {
     Ssvc(ssvc::Options),
     /// Inspect CycloneDX VEX claims for an advisory against the selected inventory.
     Vex(vex::Options),
+    /// Read a page of the organization API mutation journal.
+    Audit {
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
     /// Read historical OSV priorities and approved business policy decisions for a target.
     RiskHistory {
         #[arg(long)]
@@ -858,6 +863,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::RunDue { .. }
             | Command::Exception { .. }
             | Command::Findings { .. }
+            | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::Exposure(_)
             | Command::RemediationPlan { .. }
@@ -881,6 +887,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::RunDue { .. }
             | Command::Exception { .. }
             | Command::Findings { .. }
+            | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::Exposure(_)
             | Command::RemediationPlan { .. }
@@ -989,6 +996,7 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
         Command::Exception { command } => {
             print_json(&store::exceptions::execute(store, command).await?)
         }
+        Command::Audit { after } => print_json(&store.audit_events(after).await?),
         Command::RiskHistory { target, after } => {
             print_json(&store.risk_history(target, after).await?)
         }

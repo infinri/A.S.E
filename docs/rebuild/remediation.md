@@ -308,11 +308,31 @@ Use a current Grype report on the selected inventory. The CLI, dashboard and aut
 ase remediation-plan --target 1 --advisory GHSA-m5pq-gvj9-9vr8 --purl pkg:cargo/regex@1.5.4
 ```
 
-The planner requires a direct application-package match, the exact version in the selected snapshot, and one higher stable fix version reported by Grype. Cargo and npm findings can produce a Renovate package rule. Ambiguous matches, unsupported packages, changed selections and stale catalogs return an unknown result. A candidate remains unverified until the repository's package manager updates its lockfile and CI passes.
+The planner requires a direct application-package match, the exact version in the selected snapshot, and one higher stable fix version reported by Grype. Eight application ecosystems can produce a Renovate package rule as listed below. Ambiguous matches, unsupported packages, changed selections and stale catalogs return an unknown result. A candidate remains unverified until the repository's package manager updates its lockfile and CI passes.
 
-Review the generated rule under the target repository's Renovate `packageRules` using a separately authorized remediation identity. Review the effective repository configuration, including any vulnerability-alert overrides. The rule scopes the package and current version, requests a lockfile update within manifest constraints, requires dashboard approval and disables automatic merge. The CLI emits a plan locally. Repository operators control PR creation, CI and deployment. After rollout, use the deployed-inventory verification above. [Renovate configuration](https://docs.renovatebot.com/configuration-options/)
+Review the generated rule under the target repository's Renovate `packageRules` using a separately authorized remediation identity. Review the effective repository configuration, including any vulnerability-alert overrides. The rule scopes the package and current version, limits the update to the reported fix, requires dashboard approval and disables automatic merge. The CLI emits a plan locally. Repository operators control PR creation, CI and deployment. After rollout, use the deployed-inventory verification above. [Renovate configuration](https://docs.renovatebot.com/configuration-options/)
 
 For API access, send a GET to `/api/targets/{target}/remediation-plan` with URL-encoded `advisory` and `purl` query parameters. The dashboard exposes **Plan update** in each finding's remediation column.
+
+### Package-manager compatibility
+
+| Grype application identity | Renovate managers | Eligible update |
+| --- | --- | --- |
+| Cargo, npm | cargo, npm respectively | Existing SemVer and in-range lockfile rules |
+| Composer, RubyGems | composer, bundler respectively | In-range lockfile update for the exact installed release |
+| Python | pip_requirements, pep621, poetry, pipenv | Reviewed numeric pin, including pip's double-equals spelling |
+| Maven coordinate | maven, gradle | Exact group and artifact from the provider's direct match, numeric version pin |
+| NuGet | nuget | Case-insensitive package ID and numeric version pin |
+| Go module | gomod | Exact module path and numeric version pin including Go's v prefix |
+
+For the six additional ecosystems, both versions must be stable dotted numeric releases with an increasing value. Previews, epochs, local suffixes, conflicting fixes, dynamic Gradle dependencies and unqualified artifact names do not authorize an update. Each candidate uses an anchored exact fix filter. Renovate matches manifest pins or compatible constraints, resolves dependencies and proposes the diff. Keep its wrapper execution permissions disabled. If Gradle requires the repository wrapper to regenerate its lockfile, have the repository's trusted CI produce and verify that change before approval. Other Renovate datasources lack a corresponding verified direct application selector in this planner.
+
+Run the offline CLI fixture below. An installed Renovate validator can additionally verify each complete self-hosted configuration. The fixture uses synthetic provider matches to exercise routing and approval binding.
+
+```sh
+python3 rust/qualification/renovate.py target/debug/ase
+python3 rust/qualification/renovate.py target/debug/ase --validator "$(command -v renovate-config-validator)"
+```
 
 ### Reproduce exposure and plan database parity
 
@@ -346,12 +366,32 @@ repository's build, tests and dependency gate in branch protection. A
 passing PR moves the plan to review. Verified resolution requires the
 separate deployed evidence described above.
 
-The export scopes Renovate to one repository, manager and advisory plan.
+The export scopes Renovate to one repository, the listed managers and one advisory plan.
 It disables unrelated packages, repository configuration, automatic merge,
 stale branch pruning, scripts, plugins and post-upgrade commands. Use a
 clean bot environment with operator-managed global configuration. Avoid
 additional presets or environment overrides that broaden its permissions.
 [Self-hosted Renovate configuration](https://docs.renovatebot.com/self-hosted-configuration/)
+
+### Execute from a dedicated bot runner
+
+The packaged Python 3 runner compares a saved plan with a fresh planner result, checks the exported rule and requires a token scoped by platform and repository. Install Renovate and its package tools on the dedicated runner. Supply the intended credential as `ASE_RENOVATE_TOKEN` through its secret manager. Use a trusted PATH and a runner isolated from other repositories, services and credentials. It creates a private working directory for the global configuration and child home. The child receives the scoped token and the runner's tool paths. Database credentials and ambient Renovate overrides stay out of its environment.
+
+```sh
+ase --config "$ORG_PROFILE" remediation-plan --target "$REPO_ID" \
+  --advisory "$ADVISORY" --purl "$PURL" > "$RUNNER_PRIVATE_DIR/plan.json"
+export ASE_RENOVATE_SCOPE=github:example-org/application
+python3 bin/ase-run-renovate --config "$ORG_PROFILE" --plan "$RUNNER_PRIVATE_DIR/plan.json"
+```
+
+Review the full dry run and load the separately authorized write credential for the same repository. To create or maintain the approval dashboard, run:
+
+```sh
+python3 bin/ase-run-renovate --config "$ORG_PROFILE" --plan "$RUNNER_PRIVATE_DIR/plan.json" \
+  --approve-scan "$REVIEWED_SCAN_ID" --reviewer "$REPOSITORY_REVIEWER"
+```
+
+After the maintainer approves the exact candidate in Renovate, repeat the approved invocation. The bot creates or updates its PR under the repository's own authorization and branch protection. A changed plan requires fresh review. Require the [reviewed fix CI gate](ci.md#require-the-reviewed-fix-in-a-candidate-commit) on that PR before deploying.
 
 ### Synchronize an existing GitHub issue
 
@@ -376,7 +416,7 @@ global-config validation. A local Cargo resolver trial on the same labelled
 regex pair rejected the exact 1.5.4 constraint without modifying its lockfile,
 then resolved 1.5.5 inside a compatible `~1.5.4` constraint. The repository's
 actual constraints and CI remain part of each review.
-The generated rule uses Renovate's `in-range-only` strategy. An out-of-range
+The Cargo rule uses Renovate's `in-range-only` strategy. An out-of-range
 fix requires a separate manifest change approved by the repository owner.
 
 ### Apply team remediation deadlines
@@ -393,3 +433,14 @@ payments = 7
 ```
 
 `ase exposure --advisory <id>`, the API and the dashboard apply the active policy to the current target owner. A verified reopening starts a new deadline. Historical matches retain unknown current SLA status. A query with `--sla-days` reports a simulation and leaves the active profile intact. The report records the applied duration, policy version and calculation time.
+
+### Reproduce public dependency lookups
+
+On Linux, use an installed Renovate and a supported Node runtime on PATH. The opt-in fixture keeps repository credentials out of the child environment, creates temporary Git repositories and uses Renovate's local lookup mode. It checks each proposed package and version. Hosted PR creation and branch protection are separate owner acceptance steps.
+
+```sh
+python3 rust/qualification/renovate.py target/debug/ase \
+  --validator "$(command -v renovate-config-validator)" --renovate "$(command -v renovate)"
+```
+
+Renovate 45.23.2 on Node 24.22.3 selected symfony/http-foundation 6.4.29 with Composer, Flask 0.12.3 with pip, log4j-core 2.15.0 with both Maven and Gradle, Newtonsoft.Json 13.0.1 with NuGet, golang.org/x/net v0.17.0 with gomod and rack 2.2.8.1 with Bundler. The unrelated pip dependency and Go directive had no proposed changes. Strict global configuration validation passed for all eight application ecosystems. The local installation used Renovate's JavaScript regex fallback. Flask 0.12.3 was also selected from Pipfile, Poetry and PEP 621 with a uv lockfile. Lookups verified the proposed versions. Installation and regenerated artifacts remain subject to repository CI.

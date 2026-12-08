@@ -23,3 +23,9 @@ cargo test --locked --bin ase reachability::
 ```
 
 The first replay returned three matching findings, including one called-symbol finding. The second returned one module-level finding and unknown reachability. Selecting gjson v1.6.6 in the first query returned zero matching findings and unknown reachability.
+
+## Coverage outside Go
+
+OSV-Scanner also offers experimental Rust call analysis. It builds the project, including dependency build scripts, and reads DWARF information from the binary. Its documented exclusions include procedural macros, dynamically linked dependencies and dependencies linking non-Rust code. Its JSON groups can contain advisory-specific call results. Dependency presence alone supplies no call evidence. A.S.E.'s passive Git acquisition never builds the repository, and the current deployed-policy adapter accepts the Go source-symbol protocol only. A Rust deployment therefore remains unknown in that policy. [OSV-Scanner source analysis](https://google.github.io/osv-scanner/usage/scan-source) · [Provider output contract](https://google.github.io/osv-scanner/output/)
+
+The competitive matrix also identifies Semgrep, Mend and Endor Labs as reachability providers. Qualification requires an authorized result set identifying the analysis mode, advisory, exact package and build, with positive and insufficient-evidence cases. No tenant result set was supplied for this checkpoint. PHP, Python, JVM, .NET, Ruby and JavaScript inventory relationships show dependency exposure. Their function-level reachability is unknown in A.S.E. [Provider comparison](competitors.md)

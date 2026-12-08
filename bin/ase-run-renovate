@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Run a scoped A.S.E. remediation plan on an operator-controlled Renovate runner."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def execute(args):
+    with args.plan.open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("reviewed plan exceeds 64 KiB")
+    plan = json.loads(raw)
+    if plan["status"] != "candidate_for_review" or type(plan["scan_id"]) is not int:
+        raise ValueError("select a reviewable plan with a scan ID")
+    selection = ["--target", str(plan["target"]), "--advisory", plan["advisory"], "--purl", plan["purl"]]
+    command = [args.ase, "--config", args.config.resolve()]
+    db_env = os.environ.copy()
+    token = db_env.pop("ASE_RENOVATE_TOKEN", None)
+    scope = db_env.pop("ASE_RENOVATE_SCOPE", None)
+    fresh = json.loads(subprocess.check_output([*command, "remediation-plan", *selection], env=db_env))
+    if fresh != plan:
+        raise ValueError("reviewed plan differs from current evidence")
+    export = [*command, "renovate-config", *selection]
+    for reviewer in args.reviewer:
+        export.extend(["--reviewer", reviewer])
+    if args.approve_scan is not None:
+        if args.approve_scan != plan["scan_id"]:
+            raise ValueError("approval differs from the reviewed scan")
+        export.extend(["--approve-scan", str(args.approve_scan)])
+    config = json.loads(subprocess.check_output(export, env=db_env))
+    repository, = config["repositories"]
+    if not token or scope != f'{config["platform"]}:{repository}':
+        raise ValueError("supply ASE_RENOVATE_TOKEN and ASE_RENOVATE_SCOPE for the exact platform and repository")
+    if config["packageRules"][-1] != {**plan["renovate_package_rule"], "enabled": True}:
+        raise ValueError("exported rule differs from the reviewed plan")
+    if args.approve_scan is None and config.get("dryRun") != "full":
+        raise ValueError("preview requires a full dry run")
+    executable = shutil.which(args.renovate)
+    if executable is None:
+        raise ValueError("configured Renovate executable is unavailable")
+    with tempfile.TemporaryDirectory(prefix="ase-renovate-") as temp:
+        directory = Path(temp)
+        path = directory / "config.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT",
+                                           "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE") if k in os.environ}
+        env.update(HOME=temp, USERPROFILE=temp, TMPDIR=temp, TEMP=temp, TMP=temp,
+                   RENOVATE_CONFIG_FILE=str(path), RENOVATE_BASE_DIR=str(directory / "work"),
+                   RENOVATE_TOKEN=token, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+        return subprocess.run([str(Path(executable).resolve())], env=env, cwd=directory).returncode
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True, help="trusted organization database profile")
+    parser.add_argument("--plan", type=Path, required=True, help="reviewed remediation-plan JSON")
+    parser.add_argument("--approve-scan", type=int, help="authorize Renovate for this reviewed scan")
+    parser.add_argument("--reviewer", action="append", default=[])
+    parser.add_argument("--ase", default="ase")
+    parser.add_argument("--renovate", default="renovate")
+    try:
+        sys.exit(execute(parser.parse_args()))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        sys.exit(f"ase-run-renovate: {error}")

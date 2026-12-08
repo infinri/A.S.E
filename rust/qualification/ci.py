@@ -66,8 +66,27 @@ def qualify(binary, config, benchmark=False):
         assert results[0]["locations"] == [
             {"physicalLocation": {"artifactLocation": {"uri": "./libs/example/Cargo.lock"}}}
         ], results[0]
+        reviewed = repo / "reviewed-plan.json"
+        with tarfile.open(archive, mode="r:") as inputs:
+            affected = repo / "affected.cdx.json"
+            affected.write_bytes(inputs.extractfile(f"head-{head}.cdx.json").read())
+        import tomllib
+        settings = tomllib.loads(config.read_text())["providers"]
+        grype = settings["grype"]
+        def local(*args):
+            return subprocess.check_output([binary, "--database", repo / "review.db", *args])
+        target = str(json.loads(local("add", "github:fixture/regex"))["id"])
+        local("import", affected, "--target", target)
+        local("scan", "--target", target, "--provider", "grype", "--grype", grype["executable"],
+              "--grype-sha256", grype["sha256"], "--grype-db-cache", grype["db_cache"], "--trusted-provider-data")
+        reviewed.write_bytes(local("remediation-plan", "--target", target, "--advisory",
+                                   "GHSA-m5pq-gvj9-9vr8", "--purl", "pkg:cargo/regex@1.5.4"))
+        for candidate, expected in [(head, False), (base, True)]:
+            checked = scan(head, candidate, "--verify-remediation", reviewed)
+            receipt = json.loads(checked.stdout)["runs"][0]["properties"]["remediationVerification"]
+            assert receipt["passed"] is expected and (checked.returncode == 0) is expected
+            assert receipt["planSha256"] == hashlib.sha256(reviewed.read_bytes()).hexdigest()
         if benchmark:
-            import tomllib
             settings = tomllib.loads(config.read_text())["providers"]
             syft = settings["syft"]["executable"]
             grype = settings["grype"]["executable"]
