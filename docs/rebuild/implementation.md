@@ -204,6 +204,22 @@ This checkpoint covers local configuration and verification. Guided
 installation and live qualification of provider executables and cache
 versions across supported platforms remain in the V2 acceptance scope.
 
+### V2 database and provider health checkpoint
+
+`ase doctor` checks the configured database migration ledger and local
+provider pins before running discovery. It reports the database driver,
+actions for failed checks, and unconfigured optional providers in JSON.
+The command exits unsuccessfully for an inaccessible database, interrupted
+or mismatched migration, or failed configured provider check.
+
+The SQLite CLI regression exercises missing storage, matching checksums,
+a changed checksum, an interrupted migration and an invalid provider pin.
+Live checks after initialization returned a current ledger on PostgreSQL
+18.1, MySQL 8.0.44 and MariaDB 11.4.14 over verified TLS. Reproduce with
+`cargo test --locked --test cli doctor_inspects` or run
+`ase --config ase.toml doctor` against the desired profile. Target and
+advisory freshness, scheduling, delivery and resource health remain open.
+
 ### Pinned provider installation
 
 `provider install` installs the pinned Syft or Grype archive from a local

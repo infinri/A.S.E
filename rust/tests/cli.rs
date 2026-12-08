@@ -1509,3 +1509,53 @@ fn correlation_reports_when_current_scan_evidence_is_missing() {
     assert!(report["scans"]["osv"].is_null());
     assert!(report["scans"]["grype"].is_null());
 }
+
+#[tokio::test]
+async fn doctor_inspects_without_initializing_or_repairing() {
+    use sqlx::Connection;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let failure = |args: &[&str]| {
+        let output = run(dir, args);
+        assert!(!output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(
+        failure(&["doctor"])["database"]["migration_ledger"],
+        "unavailable"
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    json_output(run(dir, &["init"]));
+    let report = json_output(run(dir, &["doctor"]));
+    assert_eq!(report["database"]["migration_ledger"], "current");
+    assert_eq!(report["local_providers"]["grype"]["status"], "unconfigured");
+
+    fs::write(
+        dir.join("invalid.toml"),
+        "[providers.syft]\nexecutable = 'unused'\nsha256 = 'bad'\n",
+    )
+    .unwrap();
+    let degraded = failure(&["--config", "invalid.toml", "doctor"]);
+    assert_eq!(degraded["local_providers"]["syft"]["status"], "failed");
+    assert_eq!(degraded["checks_passed"], false);
+
+    let options = SqliteConnectOptions::new().filename(dir.join("ase.db"));
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = X'01' WHERE version = 1")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        failure(&["doctor"])["database"]["migration_ledger"],
+        "migration_mismatch"
+    );
+    sqlx::query("UPDATE _sqlx_migrations SET success = false WHERE version = 1")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        failure(&["doctor"])["database"]["migration_ledger"],
+        "interrupted_migration"
+    );
+}

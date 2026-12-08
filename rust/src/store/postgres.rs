@@ -14,14 +14,15 @@ mod schedule;
 
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./rust/migrations/postgresql");
+pub(crate) static MIGRATOR: sqlx::migrate::Migrator =
+    sqlx::migrate!("./rust/migrations/postgresql");
 
 pub struct PostgresInventory {
     pool: PgPool,
 }
 
 impl PostgresInventory {
-    pub async fn open(url_env: &str, tls_ca: Option<&Path>) -> Result<Self> {
+    pub(crate) async fn connect(url_env: &str, tls_ca: Option<&Path>) -> Result<PgPool> {
         let url =
             std::env::var(url_env).context("PostgreSQL URL environment variable is unavailable")?;
         let mut options = connection_options(&url)?;
@@ -30,12 +31,16 @@ impl PostgresInventory {
         }
         // The DSN contains credentials. Keep driver-provided connection errors
         // out of CLI output, including errors returned by a remote server.
-        let pool = PgPoolOptions::new()
+        PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(Duration::from_secs(8))
             .connect_with(options)
             .await
-            .map_err(|_| anyhow!("could not connect to PostgreSQL over verified TLS"))?;
+            .map_err(|_| anyhow!("could not connect to PostgreSQL over verified TLS"))
+    }
+
+    pub async fn open(url_env: &str, tls_ca: Option<&Path>) -> Result<Self> {
+        let pool = Self::connect(url_env, tls_ca).await?;
         MIGRATOR
             .run(&pool)
             .await
