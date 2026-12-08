@@ -86,6 +86,7 @@ impl MysqlInventory {
         expected: Option<i64>,
         raw: &[u8],
         count: usize,
+        origin: crate::store::InventoryOrigin,
     ) -> Result<crate::store::Snapshot> {
         let mut tx = self.pool.begin().await?;
         super::lock_target(&mut tx, lease.target_id).await?;
@@ -104,8 +105,8 @@ impl MysqlInventory {
             lease.target_id,
             raw,
             count,
-            crate::store::InventoryOrigin::Syft,
-            crate::store::InventoryContext::Unknown,
+            origin,
+            origin.refresh_context(),
         )
         .await?;
         require_active_lease(&mut tx, lease.target_id, lease).await?;
@@ -136,7 +137,7 @@ impl MysqlInventory {
     pub async fn claim_schedule(
         &self,
         now: i64,
-        permissions: WorkerPermissions,
+        permissions: WorkerPermissions<'_>,
     ) -> Result<Option<EvaluationLease>> {
         validate_timestamp(now)?;
         let mut transaction = self.pool.begin().await?;
@@ -146,14 +147,18 @@ impl MysqlInventory {
                AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
                AND (? OR rematch_observation_id IS NULL)
                    AND (? OR NOT evaluate_osv)
-                   AND (? OR (NOT scan_grype AND NOT refresh_inventory))
+                   AND (? OR NOT scan_grype)
+                   AND (NOT refresh_inventory OR EXISTS (
+                       SELECT 1 FROM targets WHERE id = evaluation_schedules.target_id AND
+                       (CASE WHEN source LIKE 'github:%' OR source LIKE 'container:%' OR source LIKE 'git+%' THEN BINARY source = BINARY ? ELSE ? END)
+                   ))
              ORDER BY next_due_at, target_id LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
         .bind(now)
         .bind(now)
         .bind(permissions.allow_provider_upload)
         .bind(permissions.allow_advisory_lookup)
-        .bind(permissions.trusted_local_providers)
+        .bind(permissions.trusted_local_providers).bind(permissions.refresh_source).bind(permissions.trusted_local_providers)
         .fetch_optional(&mut *transaction)
         .await?;
         let Some(target) = selected else {

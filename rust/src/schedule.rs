@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::evaluation;
 use crate::providers::AdvisoryProvider;
 use crate::scan;
+use crate::store::InventoryOrigin;
 use crate::store::advisory::AdvisoryStore;
 use crate::store::schedule::{EvaluationLease, ScheduledActions, WorkerPermissions};
 
@@ -25,6 +26,9 @@ pub enum ScheduleCommand {
         /// Recapture the registered local source with verified Syft before scanning.
         #[arg(long, conflicts_with = "rematch")]
         refresh_inventory: bool,
+        /// Authorize recurring acquisition of the registered remote SBOM.
+        #[arg(long, requires = "refresh_inventory")]
+        allow_source_lookup: bool,
         /// Match the selected inventory again before each evaluation.
         #[arg(long, requires = "allow_provider_upload")]
         rematch: bool,
@@ -57,6 +61,7 @@ pub async fn configure<'a>(
             target,
             every_seconds,
             rematch,
+            allow_source_lookup,
             refresh_inventory,
             scan_grype,
             allow_advisory_lookup,
@@ -71,7 +76,12 @@ pub async fn configure<'a>(
                 "select an authorized schedule action"
             );
             if refresh_inventory {
-                crate::discovery::resolve_registered_source(&source(store, target).await?)?;
+                let registered = source(store, target).await?;
+                if allow_source_lookup {
+                    crate::discovery_sources::validate_remote_inventory(&registered)?;
+                } else {
+                    crate::discovery::resolve_registered_source(&registered)?;
+                }
             }
             let mut rematch_observation_id = None;
             if !refresh_inventory || allow_advisory_lookup {
@@ -145,7 +155,7 @@ pub struct Attempt {
 pub async fn run_due<'a>(
     store: impl Into<AdvisoryStore<'a>>,
     limit: u8,
-    permissions: &WorkerPermissions,
+    permissions: &WorkerPermissions<'_>,
     provider: &impl AdvisoryProvider,
     config: &Config,
 ) -> Result<RunSummary> {
@@ -161,7 +171,11 @@ pub async fn run_due<'a>(
         let mut refreshed_snapshot_id = None;
         let result = async {
             if lease.actions.refresh_inventory {
-                refreshed_snapshot_id = Some(refresh(store, &lease, config).await?.id);
+                refreshed_snapshot_id = Some(
+                    refresh(store, &lease, config, permissions.refresh_source)
+                        .await?
+                        .id,
+                );
             }
             if lease.actions.scan_grype {
                 let (scan, evaluation) = scan_grype(store, &lease, config).await?;
@@ -228,11 +242,23 @@ async fn refresh(
     store: AdvisoryStore<'_>,
     lease: &EvaluationLease,
     config: &Config,
+    refresh_source: Option<&str>,
 ) -> Result<crate::store::Snapshot> {
     use crate::{discovery, provider_setup::LocalProvider};
     let expected = store.selection_generation(lease.target_id).await?;
-    let (kind, path) =
-        discovery::resolve_registered_source(&source(store, lease.target_id).await?)?;
+    let registered = source(store, lease.target_id).await?;
+    if crate::discovery_sources::is_remote_source(&registered) {
+        ensure!(
+            refresh_source == Some(registered.as_str()),
+            "worker lacks authorization for this remote source"
+        );
+        let raw = crate::discovery_sources::repository_inventory(&registered).await?;
+        let count = crate::inventory::parse_inventory(&raw)?.components.len();
+        return store
+            .publish_refresh(lease, expected, &raw, count, InventoryOrigin::Import)
+            .await;
+    }
+    let (kind, path) = discovery::resolve_registered_source(&registered)?;
     let (exe, digest) = config
         .providers
         .executable(LocalProvider::Syft, None, None)?;
@@ -251,10 +277,14 @@ async fn refresh(
     {
         let prior = store.inventory_for_snapshot(snapshot.id).await?;
         if raw != prior && equivalent_syft_capture(&prior, &raw)? {
-            return store.publish_refresh(lease, expected, &prior, count).await;
+            return store
+                .publish_refresh(lease, expected, &prior, count, InventoryOrigin::Syft)
+                .await;
         }
     }
-    store.publish_refresh(lease, expected, &raw, count).await
+    store
+        .publish_refresh(lease, expected, &raw, count, InventoryOrigin::Syft)
+        .await
 }
 
 fn equivalent_syft_capture(first: &[u8], second: &[u8]) -> Result<bool> {
@@ -442,6 +472,7 @@ mod tests {
             allow_advisory_lookup: false,
             allow_provider_upload: false,
             trusted_local_providers: true,
+            refresh_source: None,
         };
         let start = now()?;
         store
@@ -461,7 +492,9 @@ mod tests {
         );
         let lease = store.claim_schedule(start, permissions).await?.unwrap();
         assert_eq!(lease.target_id, target);
-        let snapshot = store.publish_refresh(&lease, None, INVENTORY, 1).await?;
+        let snapshot = store
+            .publish_refresh(&lease, None, INVENTORY, 1, InventoryOrigin::Syft)
+            .await?;
         let generation = store.selection_generation(target).await?.unwrap();
         let first = store
             .publish_grype(&snapshot, None, b"{}", &lease, generation)
@@ -473,21 +506,41 @@ mod tests {
                 .is_err()
         );
         let same = store
-            .publish_refresh(&lease, Some(generation), INVENTORY, 1)
+            .publish_refresh(
+                &lease,
+                Some(generation),
+                INVENTORY,
+                1,
+                InventoryOrigin::Syft,
+            )
             .await?;
         assert_eq!(snapshot.provenance.id, same.provenance.id);
         assert_eq!(store.selection_generation(target).await?, Some(generation));
         store
-            .publish_refresh(&lease, Some(generation), b"changed", 1)
+            .publish_refresh(
+                &lease,
+                Some(generation),
+                b"changed",
+                1,
+                InventoryOrigin::Syft,
+            )
             .await?;
         assert!(
             store
-                .publish_refresh(&lease, Some(generation), INVENTORY, 1)
+                .publish_refresh(
+                    &lease,
+                    Some(generation),
+                    INVENTORY,
+                    1,
+                    InventoryOrigin::Syft
+                )
                 .await
                 .is_err()
         );
         let later = store.selection_generation(target).await?;
-        let reselected = store.publish_refresh(&lease, later, INVENTORY, 1).await?;
+        let reselected = store
+            .publish_refresh(&lease, later, INVENTORY, 1, InventoryOrigin::Syft)
+            .await?;
         assert_eq!(reselected.provenance.id, snapshot.provenance.id);
         assert!(
             store
@@ -499,7 +552,7 @@ mod tests {
         assert!(store.pause_evaluation_schedule(target).await?);
         assert!(
             store
-                .publish_refresh(&lease, current, b"paused", 1)
+                .publish_refresh(&lease, current, b"paused", 1, InventoryOrigin::Syft)
                 .await
                 .is_err()
         );
@@ -665,6 +718,7 @@ mod tests {
             allow_provider_upload,
             allow_advisory_lookup: true,
             trusted_local_providers: false,
+            refresh_source: None,
         };
 
         assert!(

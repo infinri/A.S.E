@@ -23,10 +23,16 @@ pub(crate) struct Report {
 }
 
 async fn check_schema(connection: &mut impl Migrate, migrator: &Migrator) -> Result<&'static str> {
-    if connection.dirty_version().await?.is_some() {
+    if connection
+        .dirty_version(&migrator.table_name)
+        .await?
+        .is_some()
+    {
         return Ok("interrupted_migration");
     }
-    let applied = connection.list_applied_migrations().await?;
+    let applied = connection
+        .list_applied_migrations(&migrator.table_name)
+        .await?;
     let expected = migrator
         .iter()
         .filter(|m| !m.migration_type.is_down_migration());

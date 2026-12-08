@@ -436,3 +436,90 @@ and checks Linux, server databases, providers, the API and a constrained
 worker. See [operational upgrades](operational-health.md),
 [scheduler contracts](scheduling.md), [public discovery](discovery-sources.md)
 and [onboarding and resource evidence](monitoring.md).
+
+### Acceptance checkpoint following PR 31
+
+The combined master commit is 2b5455b4bd0b7afb3c2867c1a556003394c11628.
+The earlier 203b65b6 run passed Ubuntu and Windows. GitHub reported
+hosted macOS ARM64 runner acquisition failure after multiple attempts.
+No macOS Rust step failed on that attempt.
+[Earlier runner annotation](https://github.com/infinri/A.S.E/actions/runs/48118395589/job/147661966587).
+
+| Profile | Evidence |
+| --- | --- |
+| SQLite | Fresh interactive Linux setup, populated transfer with abrupt interruption, retry, concurrent source update, drift detection and browser operations |
+| PostgreSQL 17.12, 18.1, 18.4 | Populated transfer contracts with verified TLS, including the full directed engine matrix on 18.4 |
+| MySQL 8.0.44 and 8.4.10 | Populated transfer and existing live contracts with verified TLS |
+| MariaDB 11.4.14 LTS and 11.8.9 | Populated transfer and existing live contracts with verified TLS |
+| Linux amd64 | Packaged executable installed from scratch, offline provider installation, online pinned installation and catalog initialization |
+| Other native hosts | The CI matrix qualifies the packaged executable and both providers on its actual runners. Cross-compilation alone supplies no installation evidence. |
+
+The browser trial used a private SQLite copy containing the existing
+Debian affected/fixed/rollback fixture, an inert notification destination
+and a random in-memory session token. The operator viewed OpenSSL,
+CVE-2024-2511, its remediation and exception history, and correlation
+coverage. Requeuing produced one pending delivery. The browser fit a
+390-pixel viewport and cleared the workspace on disconnect. No delivery
+worker was started.
+
+Use the [transfer fixture](database-transfer.md), [TLS source fixture](discovery-sources.md),
+[native qualification](local-providers.md), and [constrained comparative trial](monitoring.md)
+for reproduction.
+
+The browser also registered a new owned technology, selected it, scheduled
+hourly offline assessment and paused it. A dedicated transient Linux
+systemd user unit recovered from a forced worker termination with one
+restart and returned to active state. The unit was stopped after the
+trial. The packaged unit and the previous-binary restore contract are
+documented in the monitoring and provider guides.
+
+PR 32 initially surfaced a Windows-specific strict-Clippy failure in the
+interactive setup directory builder. Unix used the mutable binding to set
+0700 permissions. Windows compiled the binding without that operation.
+The corrected implementation creates the directory in each platform branch.
+
+The browser also granted and revoked a time-limited exception on an
+observed occurrence, retaining its operator label, reason and history.
+
+Cargo Audit 0.23.0 against RustSec advisory database commit
+35cac1c5054654c38bccc4e77818412dd03f1f3d reported three serde_json
+advisories on 1.0.154. Updating the lockfile to 1.0.157 cleared all three.
+SQLx 0.9.1 with libsqlite3-sys 0.40.0 updates bundled SQLite and
+removes the RSA dependency from this TLS configuration. The combined
+lockfile reports zero known vulnerabilities and one informational chrono
+maintenance notice (RUSTSEC-2026-0543). Historical migration-ledger rows,
+checksums and populated upgrade and transfer contracts passed with the new
+driver on SQLite, PostgreSQL 17.12/18.1/18.4, MySQL 8.0.44/8.4.10 and
+MariaDB 11.4.14/11.8.9. Invalid certificate authorities were rejected. This local
+audit used an offline advisory database and disabled the separate
+crates.io yanked-package check. Reproduce with
+`cargo audit --db PATH_TO_ADVISORY_DB --no-fetch --no-yanked` at the
+recorded commit.
+
+Bulk registration passed atomic rollback, alias normalization, repeat
+import and concurrent import on the supported database families. See
+the [bulk contract](discovery-sources.md), [server backup drill](server-backup.md),
+[PostgreSQL performance trial](server-benchmark.md), and [verification of
+all 11 pinned upstream archives](provider-provenance.md).
+
+On merged master 2b5455b4, the retried macOS job and the Ubuntu and
+Windows jobs all passed formatting, strict Clippy, tests and the release
+build. GitHub attributed the first macOS cancellation to hosted runner
+acquisition. [Combined master matrix](https://github.com/infinri/A.S.E/actions/runs/48126834725/attempts/2).
+
+Windows passed the populated transfer and recovery contract before the
+new native installation test exposed a Grype catalog bootstrap failure.
+The Windows provider subprocess now receives its OS system directory and
+private per-run application data directories. Its search path stays empty,
+and the operator's profile, credentials and proxy variables stay outside
+the child environment.
+
+The Windows rerun completed provider installation, catalog initialization,
+provider verification and target registration. Its first scheduled
+assessment then failed. The pinned Grype SQLite adapter interpolates its
+database path into a file URI. A Windows verbatim drive path contains a
+question mark, which the driver interprets as the query delimiter. A.S.E.
+now gives Grype the equivalent ordinary drive path after validating the
+canonical cache. The qualification checks both path forms against the
+same catalog and includes the worker receipt on failure.
+[Grype SQLite adapter](https://github.com/anchore/grype/blob/v0.122.0/grype/db/internal/gormadapter/open.go#L154)

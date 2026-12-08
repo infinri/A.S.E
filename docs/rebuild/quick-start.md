@@ -141,9 +141,10 @@ without automatic advisory enrichment or notification.
 
 This preview covers manual registration, trusted local discovery, CycloneDX and
 SPDX JSON, OSV matching and enrichment, and persisted observations across
-SQLite, PostgreSQL, MySQL, and MariaDB. Organization and registry discovery,
-native legacy migration, additional advisory providers,
-API/dashboard, enterprise integrations and production artifacts are pending.
+SQLite, PostgreSQL, MySQL, and MariaDB. The [source guide](discovery-sources.md) covers organization and registry discovery.
+The [monitoring guide](monitoring.md) covers the operator API and dashboard.
+Additional provider support, enterprise integrations and production release
+qualification are tracked in the [implementation ledger](implementation.md).
 
 ## Containers and root filesystems
 

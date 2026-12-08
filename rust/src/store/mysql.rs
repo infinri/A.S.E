@@ -20,7 +20,7 @@ pub(crate) fn migrator() -> sqlx::migrate::Migrator {
 }
 
 pub struct MysqlInventory {
-    pool: MySqlPool,
+    pub(super) pool: MySqlPool,
 }
 
 impl MysqlInventory {
@@ -82,7 +82,7 @@ impl MysqlInventory {
             let mut migrator = migrator();
             migrator.set_locking(false);
             migrator
-                .run_direct(&mut *migration)
+                .run_direct(None, &mut *migration, false)
                 .await
                 .map_err(|_| anyhow!("could not apply MySQL inventory migrations"))?;
             Ok(())

@@ -3,12 +3,12 @@
 ## OSV advisory evidence
 
 A.S.E. can resolve an occurrence when a later selected deployed inventory
-contains an explicit fixed version published in the same OSV advisory and
+contains a version covered by the same OSV advisory’s fix evidence and
 a complete scan confirms that the advisory and its published aliases do
 not match the fixed package. A.S.E. records the affected evaluation, fixed
 scan, package URLs and advisory revision. A declared inventory, removal,
-partial scan, withdrawn advisory or a version without an explicit fixed
-event leaves the occurrence unresolved.
+partial scan, withdrawn advisory or insufficient version evidence leaves the
+occurrence unresolved.
 
 Import the affected deployed SBOM, run an authorized OSV scan, and evaluate
 it to obtain the occurrence ID. After rollout, capture another SBOM from
@@ -32,8 +32,15 @@ notify again while their existing exceptions and delivery history retain
 their ordinary behavior.
 
 This path verifies exact OSV `fixed` events from SEMVER and ECOSYSTEM
-ranges using the published package URL. Later OSV versions without an exact
-event and records without a usable affected package URL remain unverified.
+ranges using the published package URL. For Cargo and npm SEMVER ranges and
+PyPI ECOSYSTEM ranges, A.S.E. also accepts later releases when the affected
+deployment falls in the published affected set and the new version reaches
+or exceeds every published fix boundary. Every range for that package must
+have one ordered introduced/fixed pair. Listed affected versions block
+verification, including versions equivalent under ecosystem ordering. Rust's
+`semver` and `pep440_rs` libraries provide version precedence. Ambiguous
+package identity, open-ended ranges, unsupported range events and downstream
+Python local versions disable the later-version proof.
 Use the same deployment scope in the affected and updated captures.
 [OSV schema](https://ossf.github.io/osv-schema/)
 
@@ -62,24 +69,51 @@ remediation proof. A successful cross-check reports
 remediation transaction records `grype_check_scan_id` in history and rejects a decision
 when that report was superseded. After a rollback, scan the deployed inventory
 with Grype and run `evaluate --provider grype`. A guarded OSV episode reopens
-when a newer Grype scan reports an exact direct npm match from the GitHub
-JavaScript namespace for the original versioned package URL and the same
-CVE/GHSA or an alias recorded in its affected OSV evaluation. The history
+when a newer Grype scan reports an exact direct GitHub Advisory Database
+match for the original versioned package URL and the same CVE/GHSA or an
+alias recorded in its affected OSV evaluation. A.S.E. checks the Grype
+artifact type, language namespace, package name and version for npm, Cargo,
+PyPI, Maven, Go modules, NuGet, Composer and RubyGems. Maven also requires
+the exact group and artifact coordinates in the provider’s search evidence. The history
 links the Grype evaluation to that episode. Verifying another guarded fix
-after a reopening requires fresh OSV and Grype scans. Reopening for other
-ecosystems and automatic scheduling of Grype scans remain open.
+after a reopening requires fresh OSV and Grype scans. A CPE match, missing
+package identity, or rollback to a different version cannot reopen a
+guarded episode through this cross-provider path.
 
 Use the [pinned provider fixture setup](validation.md#offline-distro-advisory-provider)
-for the live check on a public npm package. The provider-specific evidence
+for the live checks on public package identifiers. The provider-specific evidence
 and transactional parity contracts are reproducible with the following
 commands.
 
 ```sh
 cargo test --locked remediation
 cargo test --locked --test cli live_osv_remediation_records_current_grype_cross_check -- --ignored
+cargo test --locked --test cli grype_alias_rollback -- --ignored --test-threads=1
+cargo test --locked --test cli live_application_grype_rollback_matrix -- --ignored
 ```
 
-This live fixture used the published OSV advisory for lodash and a
+The RustSec fixture deploys regex 1.5.4, upgrades to 1.5.6 beyond the
+published 1.5.5 fix, and rolls back to the original selector. The PySEC
+fixture deploys Flask 0.12.2, upgrades to 3.1.0 beyond the published
+0.12.3 fix, and rolls back. Each checks that the audited remediation
+records the newer Grype evaluation that found the published GHSA alias.
+
+The December 8, 2026 Linux run passed the two alias cases and all five
+additional SQLite rollback cases against public OSV and Grype 0.122.0
+with catalog v6.1.10 built December 8 at 06:21:43 UTC (archive SHA-256
+`dde51daeefba96b3f8c70babb9c74dd5014aeb2c4c20a9d8e2fada011cb92f42`). These cases also rejected a stale
+Grype scan before resolution and checked the stored evaluation ID after
+rollback.
+
+| Package | Affected deployment | Verified deployment | OSV advisory |
+| --- | --- | --- | --- |
+| Maven org.apache.logging.log4j:log4j-core | 2.14.1 | 2.15.0 | GHSA-jfh8-c2jp-5v3q |
+| NuGet Newtonsoft.Json | 12.0.1 | 13.0.1 | GHSA-5crp-9r3c-p9vr |
+| Composer symfony/http-foundation | 6.4.28 | 6.4.29 | GHSA-3rg7-wf37-54rm |
+| RubyGems rack | 2.2.2 | 2.2.8.1 | GHSA-22f2-v57c-j9cx |
+| Go golang.org/x/net | 0.7.0 | 0.17.0 | GHSA-qppj-fm5r-hxr3 |
+
+The npm fixture used the published OSV advisory for lodash and a
 verified Grype 0.122.0 cache. It passed stale-report rejection, verified
 resolution on the patched deployment, and audit history after an OSV
 evaluation reopened the rollback. The shared persistence contract passed
@@ -201,3 +235,58 @@ resolution and stale scans, preserved it through a declared rollback and
 reopened it after a deployed rollback. The existing OSV stale-write and
 reopening contracts passed on all server versions. The default Linux suite
 passed 81 tests with formatting and Clippy. The fixture commands above reproduce the Linux run.
+
+
+### Ubuntu 22.04 deployment contract
+
+The Ubuntu path accepts direct Grype CVE matches in
+`ubuntu:distro:ubuntu:22.04` for installed dpkg artifacts. Both observations
+must identify Ubuntu 22.04. The package URL must identify the same Ubuntu
+release, architecture and binary package. The proof uses the published
+Ubuntu fixed version and the existing Debian version library for a later
+revision. Other Ubuntu releases and indirect source-package matches retain
+unknown remediation coverage.
+
+With the pinned local providers and preseeded Grype database configured,
+generate the public metadata-only Ubuntu fixtures in a disposable directory.
+
+```sh
+fixture_dir=$(mktemp -d)
+python3 rust/tests/fixtures/local_oci.py "$fixture_dir/before" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.6
+python3 rust/tests/fixtures/local_oci.py "$fixture_dir/fixed" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.7
+python3 rust/tests/fixtures/local_oci.py "$fixture_dir/later" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.8
+export ASE_TEST_GRYPE_DISTRO=ubuntu-22.04
+export ASE_TEST_OCI_ARCHIVE="$fixture_dir/before/fixture.oci.tar"
+export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$fixture_dir/fixed/fixture.oci.tar"
+export ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION=3.0.2-0ubuntu1.7
+cargo test --locked --test cli grype_matches_affected -- --ignored
+export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$fixture_dir/later/fixture.oci.tar"
+export ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION=3.0.2-0ubuntu1.8
+cargo test --locked --test cli grype_matches_affected -- --ignored
+```
+
+On December 8, 2026, Syft 1.57.2 and Grype 0.122.0 with the December 8
+catalog verified CVE-2022-3602 on Linux SQLite. Both the exact Ubuntu
+fix (23.62 seconds) and the later Ubuntu revision (21.10 seconds) resolved
+the original occurrence, rejected stale and duplicate evidence, stayed
+resolved on a declared rollback, and reopened on a deployed rollback.
+
+For a server replay, set `ASE_TEST_GRYPE_DB_DRIVER` to `postgresql`,
+`mysql` or `mariadb`. Supply the corresponding `ASE_TEST_POSTGRES_URL`,
+`ASE_TEST_MYSQL_URL` or `ASE_TEST_MARIADB_URL` and its matching
+`*_CA_FILE`. Point the exact and later runs at separate fresh application
+databases so each exercises schema initialization and the full lifecycle.
+Use the two Ubuntu commands above on each profile.
+
+All fourteen server replays passed over verified TLS on December 8, 2026.
+Each duration covers the complete CLI contract on its own fresh database.
+
+| Database version | Exact fix | Later revision |
+| --- | ---: | ---: |
+| PostgreSQL 17.12 | 19.61s | 19.31s |
+| PostgreSQL 18.1 | 21.15s | 19.62s |
+| PostgreSQL 18.4 | 22.68s | 21.54s |
+| MySQL 8.0.44 | 21.82s | 20.75s |
+| MySQL 8.4.10 | 19.00s | 18.77s |
+| MariaDB 11.4.14 LTS | 21.68s | 20.43s |
+| MariaDB 11.8.9 | 18.84s | 18.49s |

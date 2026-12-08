@@ -67,6 +67,8 @@ pub struct Finding {
     pub match_types: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_version_constraint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_package_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -122,6 +124,8 @@ struct MatchDetail {
     #[serde(rename = "type")]
     match_type: String,
     found: Option<serde_json::Value>,
+    #[serde(rename = "searchedBy")]
+    searched_by: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -216,7 +220,7 @@ pub async fn scan_cyclonedx(
         .arg(source)
         .args(["--output", "json", "--quiet", "--config"])
         .arg(working.join("grype.yaml"))
-        .env("GRYPE_DB_CACHE_DIR", &cache);
+        .env("GRYPE_DB_CACHE_DIR", cache_argument(&cache)?);
     let output = run_bounded(&mut command, SCAN_TIMEOUT, "grype").await?;
     parse_report(&output, &cache, inventory_components)
 }
@@ -243,7 +247,7 @@ pub(crate) async fn catalog_matches(
     command
         .args(["db", "status", "-o", "json", "--config"])
         .arg(temp.path().join("grype.yaml"))
-        .env("GRYPE_DB_CACHE_DIR", &cache);
+        .env("GRYPE_DB_CACHE_DIR", cache_argument(&cache)?);
     let raw = run_bounded(&mut command, SCAN_TIMEOUT, "grype db status").await?;
     let status: DatabaseStatus =
         serde_json::from_slice(&raw).context("invalid Grype catalog status")?;
@@ -251,6 +255,17 @@ pub(crate) async fn catalog_matches(
         && status.built == expected.built
         && status.schema_version == expected.schema_version
         && status.path.canonicalize()? == cache.join("6/vulnerability.db").canonicalize()?)
+}
+
+pub(crate) fn cache_argument(cache: &Path) -> Result<&Path> {
+    // Grype interpolates this filesystem path into a SQLite file URI.
+    #[cfg(windows)]
+    let cache = dunce::simplified(cache);
+    ensure!(
+        !cache.as_os_str().as_encoded_bytes().contains(&b'?'),
+        "Grype requires a cache path representable without a question mark; select a short local cache directory"
+    );
+    Ok(cache)
 }
 
 pub(crate) fn resolve_cache(path: &Path) -> Result<PathBuf> {
@@ -396,16 +411,33 @@ fn normalize_match(output: OutputMatch) -> Result<Finding> {
         "invalid Grype match evidence"
     );
     artifact.purl = artifact.purl.filter(|purl| !purl.is_empty());
-    let direct_version_constraint = match match_details.as_slice() {
-        [detail] if detail.match_type == "exact-direct-match" => detail
-            .found
-            .as_ref()
-            .filter(|found| found["vulnerabilityID"].as_str() == Some(&vulnerability.id))
-            .and_then(|found| found["versionConstraint"].as_str())
-            .filter(|value| label(value))
-            .map(str::to_owned),
+    let direct = match match_details.as_slice() {
+        [detail]
+            if detail.match_type == "exact-direct-match"
+                && detail
+                    .found
+                    .as_ref()
+                    .and_then(|found| found["vulnerabilityID"].as_str())
+                    == Some(&vulnerability.id) =>
+        {
+            Some(detail)
+        }
         _ => None,
     };
+    let direct_version_constraint = direct
+        .and_then(|detail| detail.found.as_ref())
+        .and_then(|found| found["versionConstraint"].as_str())
+        .filter(|value| label(value))
+        .map(str::to_owned);
+    let direct_package_name = direct
+        .and_then(|detail| detail.searched_by.as_ref())
+        .filter(|search| {
+            search["namespace"].as_str() == Some(&vulnerability.namespace)
+                && search["package"]["version"].as_str() == Some(&artifact.version)
+        })
+        .and_then(|search| search["package"]["name"].as_str())
+        .filter(|value| label(value))
+        .map(str::to_owned);
     let match_types = match_details
         .into_iter()
         .map(|detail| detail.match_type)
@@ -415,6 +447,7 @@ fn normalize_match(output: OutputMatch) -> Result<Finding> {
         artifact,
         match_types,
         direct_version_constraint,
+        direct_package_name,
     })
 }
 
@@ -479,6 +512,16 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uses_the_same_drive_directory_without_sqlite_uri_metacharacters() {
+        let canonical = Path::new(r"\\?\C:\ase\catalog");
+        assert_eq!(
+            cache_argument(canonical).unwrap(),
+            Path::new(r"C:\ase\catalog")
+        );
     }
 
     #[test]

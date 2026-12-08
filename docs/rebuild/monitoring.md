@@ -65,6 +65,13 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | --- | --- |
 | GET /api/health | Read the same operational checks as the CLI |
 | GET /api/targets | List registered targets |
+| POST /api/targets | Register a source with optional name, owner and declared technology version |
+| GET /api/destinations | List configured notification destination names |
+| GET /api/targets/{id}/correlation | Compare current saved provider evidence and report gaps |
+| GET /api/targets/{id}/exceptions/{occurrence}?after=0 | Read one occurrence’s exception history |
+| POST /api/targets/{id}/exceptions/{occurrence} | Grant a time-limited notification exception with for_seconds, actor and reason |
+| POST /api/targets/{id}/exception-records/{exception}/revoke | Revoke the active exception with actor and reason |
+| POST /api/targets/{id}/schedule/offline | Set offline Grype assessment of the saved inventory with JSON `{"every_seconds":3600}` |
 | GET /api/targets/{id}/inventory | Read the selected normalized inventory and provenance |
 | POST /api/targets/{id}/inventory | Import raw CycloneDX or SPDX JSON, up to 16 MiB, with unknown deployment context |
 | GET /api/targets/{id}/lifecycle?after=0 | Read current evaluation, risk evidence and up to 100 occurrences. Use next_after for the next page |
@@ -75,8 +82,11 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | GET /api/evaluations/{id}/deliveries | Inspect persisted per-destination delivery outcomes |
 
 Importing changes the selected inventory. It does not invoke external
-providers. Registering a target, asserting deployment context, configuring
-schedules or sending notifications requires the corresponding CLI command.
+providers. Use the CLI to assert deployment context, configure external provider lookups,
+change routes or run delivery workers. The dashboard can register owned
+targets, inspect and paginate inventory and findings, configure an offline
+assessment schedule, inspect remediation and exception records and queue
+a named destination.
 This interface serves the local operator. Multi-user authentication, roles
 and tenant boundaries remain separate acceptance requirements.
 
@@ -137,3 +147,120 @@ completed at the configured ceiling. This sample covers a small,
 offline workload on a shared host. It leaves cold online installation,
 remote assessment, server databases, hosted delivery, large inventories
 and equivalent competitor workloads for further qualification.
+
+### Interactive setup
+
+In a new working directory, run `ase init` in a terminal. Accept the user
+profile at `~/.ase/monitor.toml`, select the database, approve the pinned
+downloads and enable the local worker. Run `ase add /path/to/projects` and
+confirm that the worker may read and scan that directory. Run `ase start`
+to process due work. Use `ase start --once` for one batch. Online OSV
+uploads and notification delivery require their own explicit permissions.
+An explicit database, explicit profile or ASE_CONFIG takes precedence.
+An existing working-directory ase.db retains its legacy behavior. For
+noninteractive setup use the options in the installation section above.
+
+### Recovery memory and equivalent provider runs
+
+Two runs per arm used the existing reference container, restricted cgroup,
+offline catalog, release executable from master 2b5455b and the same
+affected and fixed Debian OCI archives. The second run reversed fixture
+and arm order. Fresh containers shared the host page cache. The table
+gives both wall times in milliseconds. CPU allocation was identical, but
+host load and prior cache residency varied.
+
+| Fixture | Standalone Syft + Grype | A.S.E. inventory, scan and persist | A.S.E. recovery |
+| --- | --- | --- | --- |
+| Affected | 4,004 / 2,544 | 3,959 / 5,689 | 2,387 / 2,033 |
+| Fixed | 3,406 / 4,672 | 2,725 / 6,337 | 1,693 / 3,552 |
+
+The affected first run reached the cgroup limit in both arms. In A.S.E.
+recovery, the highest sampled sum of anonymous, file and kernel charges
+comprised 16,420,864 bytes anonymous, 2,125,877,248 file and 5,185,536
+kernel. Of the file charge, 2,121,277,440 bytes were inactive. The kernel
+reported direct reclaim and cumulative full memory stalls of about 257 ms.
+The preseeded catalog was 3,762,118,754 bytes. The data attributes this
+ceiling primarily to charged file pages with real reclaim overhead. It
+does not isolate the charge to a particular file. Every run completed
+without an OOM kill. A separate cold-host or large multi-target trial is
+still needed for sizing.
+
+To reproduce, run the Docker command above with one extra writable
+mount `-v "$RESULT:/evidence"` for an empty directory owned by the
+container user. For the standalone arm, also mount the verified Syft and
+Grype executables at /opt/syft and /opt/grype and pass `native` after
+/bench.sh. Use separate result directories for each fixture and arm. The
+script emits per-stage cgroup samples, PSI totals and the JSON report.
+Compare the persisted and standalone results with:
+
+```sh
+python3 rust/bench/compare.py affected "$ASE_AFFECTED/report.json" "$NATIVE_AFFECTED/report.json"
+python3 rust/bench/compare.py fixed "$ASE_FIXED/report.json" "$NATIVE_FIXED/report.json"
+```
+
+### Run the Linux worker under systemd
+
+The Linux preview archive includes ase-monitor.service for a single
+operator. Install the binary at ~/.local/bin/ase and use the user profile
+created by interactive setup. Confirm `ase start --once` works before
+enabling the service. The default invocation runs only the actions
+authorized in that profile. To supply environment references for a server
+database, create ~/.ase/worker.env with mode 0600. Keep it out of version
+control. Read-only local provider operation needs no credentials.
+
+```sh
+install -d "$HOME/.config/systemd/user"
+install -m 0644 ase-monitor.service "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now ase-monitor.service
+systemctl --user status ase-monitor.service
+journalctl --user -u ase-monitor.service
+```
+
+The unit restarts a failed foreground worker after 15 seconds. Leases and
+backoff remain in the application database. Use the distribution's
+user-manager configuration if the worker must survive logout. Before an
+upgrade or database cutover, stop the unit with
+`systemctl --user stop ase-monitor.service` and verify its inactive state.
+Use an explicit unit override for a custom profile or binary path.
+
+### Run the macOS worker at login
+
+Install the preview executable in an operator-owned directory and
+initialize the profile. From the extracted archive, install the supplied
+LaunchAgent in your account, using absolute executable and profile paths.
+Run these commands once after verifying `ase start --once`:
+
+```sh
+agent="$HOME/Library/LaunchAgents/org.infinri.ase.monitor.plist"
+mkdir -p "$HOME/Library/LaunchAgents"
+test ! -e "$agent" && install -m 0600 org.infinri.ase.monitor.plist "$agent"
+plutil -replace ProgramArguments.0 -string "$HOME/.local/bin/ase" "$agent"
+plutil -replace ProgramArguments.2 -string "$HOME/.ase/monitor.toml" "$agent"
+plutil -lint "$agent"
+launchctl bootstrap "gui/$(id -u)" "$agent"
+launchctl print "gui/$(id -u)/org.infinri.ase.monitor"
+```
+
+Use `launchctl bootout "gui/$(id -u)" "$agent"` before changing the
+profile or moving the database. This agent runs in the logged-in user
+domain. Each restart retains the explicit permissions in its profile.
+
+### Run the Windows worker at login
+
+Use PowerShell in the extracted directory, under the monitoring user's
+account. Pass the absolute path to the same profile used for onboarding.
+
+```powershell
+$exe = (Resolve-Path .\ase.exe).Path
+$profileFile = Join-Path $env:USERPROFILE '.ase\monitor.toml'
+.\register-worker.ps1 -Executable $exe -Profile $profileFile -DefinitionOnly
+.\register-worker.ps1 -Executable $exe -Profile $profileFile
+Start-ScheduledTask -TaskName 'A.S.E. local monitor'
+Get-ScheduledTaskInfo -TaskName 'A.S.E. local monitor'
+```
+
+The task uses an interactive logon, limited privileges and one worker
+instance. It can retry three failures at one-minute intervals. Stop and
+disable it before cutover. Use a separately managed service identity
+for unattended operation when no user is logged in.

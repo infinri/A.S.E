@@ -33,19 +33,21 @@ impl ScheduledActions {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct WorkerPermissions {
+pub struct WorkerPermissions<'a> {
+    pub refresh_source: Option<&'a str>,
     pub allow_advisory_lookup: bool,
     pub allow_provider_upload: bool,
     pub trusted_local_providers: bool,
 }
 
-impl WorkerPermissions {
+impl WorkerPermissions<'_> {
     #[cfg(test)]
     fn osv(upload: bool) -> Self {
         Self {
             allow_advisory_lookup: true,
             allow_provider_upload: upload,
             trusted_local_providers: false,
+            refresh_source: None,
         }
     }
 }
@@ -182,6 +184,7 @@ impl Store {
         expected: Option<i64>,
         raw: &[u8],
         count: usize,
+        origin: crate::store::InventoryOrigin,
     ) -> Result<crate::store::Snapshot> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let current: Option<i64> = sqlx::query_scalar(
@@ -199,8 +202,8 @@ impl Store {
             lease.target_id,
             raw,
             count,
-            crate::store::InventoryOrigin::Syft,
-            crate::store::InventoryContext::Unknown,
+            origin,
+            origin.refresh_context(),
         )
         .await?;
         sqlx::query_scalar::<_, i64>(
@@ -252,7 +255,7 @@ impl Store {
     pub async fn claim_schedule(
         &self,
         now: i64,
-        permissions: WorkerPermissions,
+        permissions: WorkerPermissions<'_>,
     ) -> Result<Option<EvaluationLease>> {
         validate_timestamp(now)?;
         // Select and claim under the same SQLite write lock. A second process
@@ -268,7 +271,11 @@ impl Store {
                    AND (lease_expires_at IS NULL OR lease_expires_at <= ?1)
                    AND (?4 OR rematch_observation_id IS NULL)
                    AND (?5 OR NOT evaluate_osv)
-                   AND (?6 OR (NOT scan_grype AND NOT refresh_inventory))
+                   AND (?6 OR NOT scan_grype)
+                   AND (NOT refresh_inventory OR EXISTS (
+                       SELECT 1 FROM targets WHERE id = evaluation_schedules.target_id AND
+                       (CASE WHEN source LIKE 'github:%' OR source LIKE 'container:%' OR source LIKE 'git+%' THEN source = ?7 ELSE ?6 END)
+                   ))
                  ORDER BY next_due_at, target_id LIMIT 1
              )
              RETURNING target_id, generation, lease_expires_at AS expires_at, rematch_observation_id, evaluate_osv, scan_grype, refresh_inventory",
@@ -277,7 +284,7 @@ impl Store {
         .bind(LEASE_SECONDS)
         .bind(REMATCH_LEASE_SECONDS)
         .bind(permissions.allow_provider_upload)
-        .bind(permissions.allow_advisory_lookup).bind(permissions.trusted_local_providers)
+        .bind(permissions.allow_advisory_lookup).bind(permissions.trusted_local_providers).bind(permissions.refresh_source)
         .fetch_optional(&self.pool)
         .await?)
     }
@@ -421,11 +428,24 @@ impl super::advisory::AdvisoryStore<'_> {
         expected: Option<i64>,
         raw: &[u8],
         count: usize,
+        origin: crate::store::InventoryOrigin,
     ) -> Result<Snapshot> {
         match self {
-            Self::Sqlite(store) => store.publish_refresh(lease, expected, raw, count).await,
-            Self::Postgres(store) => store.publish_refresh(lease, expected, raw, count).await,
-            Self::Mysql(store) => store.publish_refresh(lease, expected, raw, count).await,
+            Self::Sqlite(store) => {
+                store
+                    .publish_refresh(lease, expected, raw, count, origin)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .publish_refresh(lease, expected, raw, count, origin)
+                    .await
+            }
+            Self::Mysql(store) => {
+                store
+                    .publish_refresh(lease, expected, raw, count, origin)
+                    .await
+            }
         }
     }
     pub async fn publish_grype(
@@ -549,7 +569,7 @@ impl super::advisory::AdvisoryStore<'_> {
     pub async fn claim_schedule(
         self,
         now: i64,
-        permissions: WorkerPermissions,
+        permissions: WorkerPermissions<'_>,
     ) -> Result<Option<EvaluationLease>> {
         match self {
             Self::Sqlite(store) => store.claim_schedule(now, permissions).await,

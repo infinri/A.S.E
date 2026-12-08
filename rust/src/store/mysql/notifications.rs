@@ -241,7 +241,7 @@ impl MysqlInventory {
     }
 }
 
-fn push_due_filter(query: &mut QueryBuilder<'_, MySql>, now: i64) {
+fn push_due_filter(query: &mut QueryBuilder<MySql>, now: i64) {
     query
         .push(" AND attempts < ")
         .push_bind(MAX_ATTEMPTS)

@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -27,3 +27,34 @@ jobs:
       - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.100.1 test --locked
       - run: cargo +1.100.1 build --release --locked
+      - name: Qualify native installation and monitoring
+        shell: bash
+        run: |
+          executable=target/release/ase
+          if [ "${RUNNER_OS}" = Windows ]; then executable="${executable}.exe"; fi
+          python3 rust/tests/fixtures/database_transfer.py "$executable"
+          python3 rust/qualification/native_install.py "$executable"
+      - name: Verify scoped private source acquisition against local TLS fixtures
+        if: runner.os == 'Linux'
+        run: |
+          python3 rust/qualification/private_registry.py target/release/ase
+          python3 rust/tests/fixtures/catalog_batch.py target/release/ase
+
+      - name: Check out the previous revision for the native upgrade rehearsal
+        if: github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: prior
+      - name: Verify the base revision on macOS and rehearse upgrade and restore
+        if: github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
+        shell: bash
+        working-directory: prior
+        run: |
+          cp ../target/release/ase "$RUNNER_TEMP/ase-candidate"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cargo +1.100.1 fmt --all -- --check
+          cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+          cargo +1.100.1 test --locked
+          cargo +1.100.1 build --release --locked
+          python3 ../rust/qualification/upgrade.py "$CARGO_TARGET_DIR/release/ase" "$RUNNER_TEMP/ase-candidate"

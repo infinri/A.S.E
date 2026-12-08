@@ -37,3 +37,103 @@ versions, expected findings, false positives, false negatives, unsupported
 targets, steps, prerequisite services, elapsed time and aggregate resource use.
 Credit matching performed by integrated engines to those engines. Feature
 availability by license or subscription is part of the trial record.
+
+### Debian OCI comparative trial
+
+Pinned standalone Syft 1.57.2 and Grype 0.122.0 and the A.S.E. local
+worker produced identical sets of (namespace, advisory ID, package URL)
+on both Debian fixtures. CVE-2024-2511 matched the affected OpenSSL and
+was absent at the documented fix. Other findings lack independently
+labelled truth. Detection in this trial belongs to Syft and Grype.
+A.S.E. additionally persisted inventory, provenance and evaluation and
+recovered a failed scheduled job. The standalone tools required no
+A.S.E. database or worker. The wall-time ranges overlap. Comparative
+evidence for the other engines, hosted products and the legacy
+Dependency-Track stack is still open. [Workload, times and comparison command](monitoring.md#recovery-memory-and-equivalent-provider-runs).
+
+### Trivy 0.77.0 on the same Debian fixtures
+
+On December 8, 2026, standalone Trivy matched CVE-2024-2511 on OpenSSL
+`3.0.11-1~deb12u2` and omitted it at the exact Debian fix
+`3.0.14-1~deb12u1` when given either Syft's CycloneDX document or an
+OCI layout with explicit `--distro debian/12`. Automatic image detection
+reported unsupported OS `none` and returned zero findings on both images.
+That missed the labelled affected case. The fixed image's empty output
+in that mode provides no remediation evidence. Trivy rejected the raw OCI
+tar as an image input. Extracting the same archive into an OCI layout
+succeeded. The fixture contains only OS release metadata and dpkg status.
+
+| Input | Affected / fixed findings | Affected wall ms | Fixed wall ms | Peak cgroup MiB across runs |
+| --- | --- | ---: | ---: | ---: |
+| OCI layout, automatic OS | 0 / 0 | 116, 122 | 73, 106 | 27.6–30.6 |
+| OCI layout, supplied Debian 12 | 57 / 50 | 226 | 189 | 31.9–37.3 |
+| Syft CycloneDX, automatic OS | 57 / 50 | 114, 97 | 125, 105 | 30.5–34.5 |
+
+The supplied-distro and SBOM runs each processed two Debian packages.
+Only CVE-2024-2511 has an independently labelled expected outcome here.
+Cgroup CPU usage was 69–113 ms with automatic image detection, 92–104 ms
+with the supplied distro, and 95–122 ms for the SBOM. All runs used the
+[reference Ubuntu image and cgroup](monitoring.md#reproduce-the-constrained-sqlite-deployment)
+with no external interface, one CPU, 2 GiB RAM and zero swap. No OOM kills
+occurred. Times include layout extraction in the OCI arms and exclude
+container startup, downloading the catalog, and generating the supplied
+SBOM. Fresh containers shared the host page cache.
+
+The Linux amd64 archive SHA-256
+`c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6`
+matched the immutable release asset digest and published checksums. The
+executable SHA-256 was
+`ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37`.
+The independent Trivy schema 2 catalog reported an update at
+2026-12-08 13:05:42 UTC. Its `mirror.gcr.io/aquasec/trivy-db` OCI
+manifest SHA-256 was
+`7985b2f4bcbed62ff0e9ae3d28bf07d268c0b5f3a7dbb62371f4e3ff702ca41f`,
+and its compressed layer SHA-256 was
+`0b55faa55f998ee02ad807e1988b76213fc393a0b992e587f64f56a9ee0c2c74`.
+[Official release](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0)
+and [database distribution](https://trivy.dev/docs/latest/configuration/db/).
+
+Generate both archives with `rust/tests/fixtures/local_oci.py` and the
+versions above. The affected and fixed archive SHA-256 values were
+`4a98dbc18f026e08808b3e3f615022fbfbc067a06acc0b5ecd8af55e0a9b45de`
+and `8b5096fe010b4af892855a5aaafad2e647af3aa82047c4916a3095b7174cfd39`.
+Use the reference container flags and bind-mount Trivy, the fixture and
+the extracted catalog read-only. In each fresh container run one arm.
+For the SBOM arm supply a CycloneDX JSON inventory from Syft 1.57.2.
+
+```sh
+mkdir -p /tmp/cache
+ln -s /catalog /tmp/cache/db
+export TRIVY_CACHE_DIR=/tmp/cache TRIVY_OFFLINE_SCAN=true TRIVY_DISABLE_TELEMETRY=true
+export TRIVY_SKIP_DB_UPDATE=true TRIVY_SKIP_JAVA_DB_UPDATE=true TRIVY_SKIP_CHECK_UPDATE=true TRIVY_SKIP_VERSION_CHECK=true
+mkdir /tmp/layout && tar xf /fixture.oci.tar -C /tmp/layout
+/opt/trivy image --scanners vuln --format json --input /tmp/layout
+/opt/trivy image --scanners vuln --format json --distro debian/12 --input /tmp/layout
+/opt/trivy sbom --scanners vuln --format json /fixture.cdx.json
+```
+
+The [historical PHP comparison](legacy-benchmark.md) covers the original
+standalone advisory path on the same affected and fixed Composer inputs.
+The separately deployed PHP and Dependency-Track stack still requires
+its own aggregate resource trial.
+
+### Public Rust lockfile
+
+A separate one-CPU, 2 GiB offline trial used only A.S.E.'s Cargo.toml and
+Cargo.lock from 5376651. The lockfile SHA-256 was
+2f01820d84e2a5d5df9717544706d486c0ffa681f24b18d65f48fd2f4bdb74b1.
+Mount this directory at /fixture/project and set
+`BENCH_INPUT_KIND=directory` in the [reference benchmark](monitoring.md).
+Syft identified 354 components. Both the standalone and A.S.E. paths
+reported the identical Grype key GHSA-c38w-74pg-36hr on rsa 0.9.10.
+Standalone inventory and scan took 1,242 and 3,346 ms; A.S.E. inventory,
+assessment and persistence took 4,727 ms. A.S.E. recovered in 2,916 ms.
+Whole-cgroup peaks were 1,033,011,200 bytes standalone and 1,003,728,896
+bytes with A.S.E. through recovery. Neither run had an OOM kill.
+
+The RustSec lockfile audit on that dependency set also reported bundled
+SQLite and serde_json advisories. These tools used different catalogs.
+The result identifies a coverage difference on this input and demonstrates
+why independent ecosystem audits remain part of release qualification.
+The candidate lockfile with the dependency fixes is documented in the
+[validation record](validation.md).

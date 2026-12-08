@@ -1,0 +1,165 @@
+"""Verify populated transfers and abrupt interruption, optionally through empty TLS server profiles."""
+import argparse
+from contextlib import closing, contextmanager
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import time
+
+
+@contextmanager
+def database(path):
+    with closing(sqlite3.connect(path)) as connection, connection:
+        yield connection
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ase", type=Path)
+    parser.add_argument("profiles", type=Path, nargs="*", help="empty destination profiles, in transfer order")
+    args = parser.parse_args()
+    binary = args.ase.resolve()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def profile(name):
+            path = root / f"{name}.toml"
+            path.write_text(f'[database]\npath = "{name}.db"\n')
+            return path
+
+        def run(profile, *cmd):
+            return json.loads(subprocess.check_output([binary, "--config", profile, *cmd]))
+
+        src = profile("original")
+        dst = profile("recovered")
+        run(src, "init")
+        run(dst, "init")
+        with database(root / "original.db") as db:
+            db.executescript("""
+                PRAGMA foreign_keys=ON;
+                INSERT INTO targets(id,name,source,owner) VALUES (401,'fixture','demo:transfer','operator');
+                INSERT INTO inventory_snapshots(id,target_id,digest,raw,component_count)
+                    VALUES (402,401,zeroblob(32),X'00ff00ff',1);
+                INSERT INTO inventory_observations(id,snapshot_id,origin,context)
+                    VALUES (403,402,'import','declared');
+                INSERT INTO inventory_heads VALUES (401,zeroblob(32),403,7,1800000000);
+                INSERT INTO provider_scans(id,snapshot_id,observation_id,provider,report)
+                    VALUES (404,402,403,'osv',X'0001ff'),(405,402,403,'grype',X'ff02');
+                INSERT INTO advisory_evaluations(id,scan_id,report) VALUES (406,404,X'aa00'),(407,405,X'bbff');
+                INSERT INTO advisory_occurrences VALUES
+                    (408,401,'osv','pkg:npm/transfer@1','EXAMPLE-1','observed',406,407,407);
+                INSERT INTO advisory_exceptions VALUES (409,408,100,300,'one','Révisé',200,'two','closed');
+                INSERT INTO evaluation_schedules VALUES (401,3600,1,600,620,100,200,200,99,3,17,403,0,1,1);
+                INSERT INTO notification_deliveries VALUES
+                    (410,407,'ops','0123456789abcdef0123456789abcdef','failed',5,100,NULL,NULL,220,222,'attempts_exhausted',2);
+                INSERT INTO notification_watermarks VALUES (408,'ops',2),(408,'OPS',1);
+                INSERT INTO advisory_remediations VALUES
+                    (411,408,'pkg:npm/transfer',406,405,'2026-01-01',X'5b5d','2026-01-02T12:34:56.789Z',407,405);
+            """)
+
+        # Change a late table after reading the first table. WAL lets the writer commit
+        # while the source snapshot remains in use by the transfer.
+        concurrent = profile("concurrent")
+        run(concurrent, "init")
+        with database(root / "original.db") as db:
+            assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        with database(root / "concurrent.db") as db:
+            db.execute("""
+                CREATE TRIGGER wait_for_writer AFTER INSERT ON targets BEGIN
+                    SELECT sum(x) FROM (
+                        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000000)
+                        SELECT x FROM n
+                    );
+                END
+            """)
+        with subprocess.Popen([binary, "--config", src, "migrate-database", "--to-config", concurrent],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as copying:
+            for _ in range(500):
+                if copying.poll() is not None:
+                    raise RuntimeError("concurrent transfer completed before the write")
+                if (root / "concurrent.db-journal").exists():
+                    break
+                time.sleep(0.002)
+            else:
+                raise RuntimeError("concurrent destination never opened its write journal")
+            with database(root / "original.db") as db:
+                db.execute("UPDATE advisory_exceptions SET reason='concurrent update'")
+            _, errors = copying.communicate(timeout=20)
+            assert copying.returncode == 0, errors.decode()
+        with database(root / "concurrent.db") as db:
+            assert db.execute("SELECT reason FROM advisory_exceptions").fetchone() == ("Révisé",)
+        with database(root / "original.db") as db:
+            db.execute("UPDATE advisory_exceptions SET reason='Révisé'")
+
+        # Hold the transaction after all application tables have received writes.
+        with database(root / "recovered.db") as db:
+            db.execute("""
+                CREATE TRIGGER slow_transfer AFTER INSERT ON advisory_remediations BEGIN
+                    SELECT sum(x) FROM (
+                        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000000)
+                        SELECT x FROM n
+                    );
+                END
+            """)
+        process = subprocess.Popen([binary, "--config", src, "migrate-database", "--to-config", dst],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            for _ in range(500):
+                if process.poll() is not None:
+                    raise RuntimeError(process.communicate()[1].decode())
+                if (root / "recovered.db-journal").exists():
+                    break
+                time.sleep(0.01)
+            else:
+                raise RuntimeError("destination never opened its write journal")
+        finally:
+            process.kill()
+            process.wait()
+        with database(root / "recovered.db") as db:
+            assert db.execute("SELECT COUNT(*) FROM targets").fetchone() == (0,)
+            db.execute("DROP TRIGGER slow_transfer")
+
+        with database(root / "recovered.db") as db:
+            db.execute("""
+                CREATE TRIGGER reject_transfer AFTER INSERT ON advisory_remediations BEGIN
+                    SELECT RAISE(ABORT, 'fixture interruption');
+                END
+            """)
+        rejected = subprocess.run([binary, "--config", src, "migrate-database", "--to-config", dst],
+                                  capture_output=True)
+        assert rejected.returncode and b"copying advisory_remediations" in rejected.stderr
+        with database(root / "recovered.db") as db:
+            assert db.execute("SELECT COUNT(*) FROM targets").fetchone() == (0,)
+            db.execute("DROP TRIGGER reject_transfer")
+        expected = run(src, "migrate-database", "--to-config", dst)
+        assert len(expected) == 12 and all(v["rows"] for v in expected.values())
+        prev = dst
+        for target in [*args.profiles, profile("final")]:
+            evidence = run(prev, "migrate-database", "--to-config", target)
+            assert evidence == expected, f"portable manifest changed for {target}"
+            assert run(prev, "migrate-database", "--to-config", target, "--verify-only") == evidence
+            duplicate = subprocess.run([binary, "--config", prev, "migrate-database", "--to-config", target],
+                                       capture_output=True)
+            assert duplicate.returncode and b"destination contains" in duplicate.stderr
+            prev = target
+        with database(root / "original.db") as src_db, database(root / "final.db") as final:
+            tables = {row[0] for row in src_db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            assert tables - {"_sqlx_migrations"} == set(expected)
+            for table in expected:
+                assert src_db.execute(f"SELECT * FROM {table} ORDER BY 1,2").fetchall() == final.execute(
+                    f"SELECT * FROM {table} ORDER BY 1,2").fetchall(), table
+            assert not final.execute("PRAGMA foreign_key_check").fetchall()
+        for target in [*args.profiles, prev]:
+            assert run(target, "add", "demo:after-transfer")["id"] > 401
+        mismatch = subprocess.run([binary, "--config", src, "migrate-database", "--to-config", prev,
+                                   "--verify-only"], capture_output=True)
+        assert mismatch.returncode and b"mismatch in targets" in mismatch.stderr
+        print(f"{len(expected)} populated tables verified over {len(args.profiles) + 2} transfers; "
+              "interrupted transaction recovered; overwrite refused; generated IDs advanced")
+
+
+if __name__ == "__main__":
+    main()

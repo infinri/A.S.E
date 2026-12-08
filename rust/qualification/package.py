@@ -1,0 +1,55 @@
+"""Prepare and checksum the current host's standalone A.S.E. preview archive."""
+import argparse
+import gzip
+import hashlib
+from pathlib import Path
+import platform
+import shutil
+import tarfile
+import zipfile
+
+
+def prepare(binary, output):
+    root = Path(__file__).resolve().parents[2]
+    files = [(binary, binary.name), (root / "LICENSE", "LICENSE"),
+             (root / "README.md", "README.md"), (root / "Cargo.lock", "Cargo.lock")]
+    files.extend((p, p.relative_to(root).as_posix()) for p in sorted((root / "docs/rebuild").glob("*.md")))
+    system = platform.system().lower()
+    supervisor = {"linux":"ase-monitor.service", "darwin":"org.infinri.ase.monitor.plist",
+                  "windows":"register-worker.ps1"}.get(system)
+    if supervisor:
+        files.append((root / "rust/packaging" / supervisor, supervisor))
+    machine = platform.machine().lower()
+    name = f"ase-{system}-{machine}"
+    output.mkdir(parents=True, exist_ok=True)
+    if system == "windows":
+        archive = output / (name + ".zip")
+        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as package:
+            for path, member in files:
+                entry = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
+                entry.create_system = 3
+                entry.external_attr = (0o100755 if path == binary else 0o100644) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                with path.open("rb") as source, package.open(entry, "w") as target:
+                    shutil.copyfileobj(source, target)
+    else:
+        archive = output / (name + ".tar.gz")
+        with archive.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed:
+            with tarfile.open(mode="w", fileobj=compressed) as package:
+                for path, member in files:
+                    entry = tarfile.TarInfo(member)
+                    entry.mode = 0o755 if path == binary else 0o644
+                    entry.size = path.stat().st_size
+                    with path.open("rb") as source:
+                        package.addfile(entry, source)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n")
+    return archive
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    print(prepare(args.binary, args.output))

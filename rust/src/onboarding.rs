@@ -65,6 +65,53 @@ fn prompt(text: &str) -> Result<String> {
     Ok(input.trim().to_owned())
 }
 
+pub fn default_profile() -> Option<PathBuf> {
+    std::env::home_dir()
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(".ase").join("monitor.toml"))
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    Ok(matches!(
+        prompt(question)?.to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+pub fn offer_setup(options: &mut Setup, profile: &Path) -> Result<()> {
+    if io::stdin().is_terminal()
+        && options.setup.is_none()
+        && !profile.try_exists()?
+        && confirm(&format!(
+            "Set up a monitoring profile at {}? [y/N]",
+            profile.display()
+        ))?
+    {
+        let dir = profile.parent().context("profile requires a parent")?;
+        if !dir.try_exists()? {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            }
+            #[cfg(not(unix))]
+            std::fs::create_dir(dir)?;
+        }
+        options.setup = Some(profile.to_owned());
+        options.guided = true;
+    }
+    Ok(())
+}
+
+pub fn offer_monitor(source: &str) -> Result<bool> {
+    if io::stdin().is_terminal() && Path::new(source).is_dir() {
+        return confirm(
+            "Trust this directory for hourly local inventory and offline Grype scans? [y/N]",
+        );
+    }
+    Ok(false)
+}
+
 pub async fn initialize(options: &Setup) -> Result<Value> {
     let path = std::path::absolute(options.setup.as_ref().context("missing setup path")?)?;
     ensure!(!path.try_exists()?, "the setup profile already exists");
@@ -114,7 +161,11 @@ pub async fn initialize(options: &Setup) -> Result<Value> {
         database.insert(section.into(), settings.into());
     }
     profile.insert("database".into(), database.into());
-    if options.enable_local_worker {
+    if options.enable_local_worker
+        || (options.guided
+            && download
+            && confirm("Enable the worker for explicitly trusted local targets? [y/N]")?)
+    {
         profile.insert(
             "worker".into(),
             toml::Value::try_from(json!({"trusted_local_providers": true}))?,
@@ -195,7 +246,7 @@ async fn initialize_cache(settings: &Value, cache: &Path) -> Result<()> {
     )?;
     let mut cmd = discovery::isolated_command(&staged, work.path());
     cmd.args(["db", "update"])
-        .env("GRYPE_DB_CACHE_DIR", cache)
+        .env("GRYPE_DB_CACHE_DIR", grype::cache_argument(cache)?)
         .env("GRYPE_CHECK_FOR_APP_UPDATE", "false");
     discovery::run_bounded(&mut cmd, Duration::from_secs(600), "grype").await?;
     Ok(())
@@ -211,6 +262,9 @@ pub struct Start {
     /// Allow the worker to run verified local providers on opted-in schedules.
     #[arg(long)]
     trusted_local_providers: bool,
+    /// Allow recurring SBOM lookups for exactly this registered remote source.
+    #[arg(long)]
+    refresh_source: Option<String>,
     #[arg(long)]
     allow_advisory_lookup: bool,
     #[arg(long, requires = "allow_advisory_lookup")]
@@ -222,6 +276,7 @@ pub struct Start {
 
 pub async fn work(config: &Config, path: Option<&Path>, start: Start) -> Result<()> {
     let permissions = crate::store::schedule::WorkerPermissions {
+        refresh_source: start.refresh_source.as_deref(),
         trusted_local_providers: start.trusted_local_providers
             || config.worker.trusted_local_providers,
         allow_advisory_lookup: start.allow_advisory_lookup,
@@ -230,6 +285,7 @@ pub async fn work(config: &Config, path: Option<&Path>, start: Start) -> Result<
     ensure!(
         permissions.trusted_local_providers
             || permissions.allow_advisory_lookup
+            || permissions.refresh_source.is_some()
             || !start.deliver_to.is_empty(),
         "enable local providers, advisory lookups, or an explicit notification destination for this worker"
     );
@@ -243,7 +299,10 @@ pub async fn work(config: &Config, path: Option<&Path>, start: Start) -> Result<
     let db = Database::open(config, path).await?;
     loop {
         let mut clean = true;
-        if permissions.trusted_local_providers || permissions.allow_advisory_lookup {
+        if permissions.trusted_local_providers
+            || permissions.allow_advisory_lookup
+            || permissions.refresh_source.is_some()
+        {
             let jobs =
                 crate::schedule::run_due(db.advisory(), 4, &permissions, &crate::Osv, config)
                     .await?;

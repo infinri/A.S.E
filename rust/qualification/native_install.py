@@ -1,0 +1,127 @@
+"""Qualify the native release executable and pinned providers in a fresh profile."""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import plistlib
+from pathlib import Path
+import subprocess
+import shutil
+import tempfile
+
+
+from package import prepare
+
+
+def windows_catalog_diagnostics(root):
+    candidates = list((root / "ase-providers").glob("grype*.exe"))
+    if len(candidates) != 1:
+        return
+    markers = ("unable to check", "unable to download", "unable to update",
+               "hydrate", "activate", "getaddrinfow", "socket", "x509", "tls",
+               "certificate", "access is denied", "sharing violation", "used by another process",
+               "file not found", "path specified", "timeout", "disk space", "unsupported",
+               "checksum", "appdata", "sqlite", "response code", "http status")
+    for use_system_root in (False, True):
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            env = dict.fromkeys(("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
+                                 "XDG_CONFIG_HOME", "LOCALAPPDATA", "APPDATA"), temp)
+            env.update(PATH="", GRYPE_DB_CACHE_DIR=str(Path(temp) / "cache"),
+                       GRYPE_CHECK_FOR_APP_UPDATE="false")
+            if use_system_root:
+                env.update(SystemRoot=os.environ["SystemRoot"], WINDIR=os.environ["SystemRoot"])
+            result = subprocess.run([candidates[0], "db", "list", "-o", "json"], cwd=temp, env=env,
+                                    capture_output=True, timeout=600)
+            message = result.stderr.decode(errors="replace").lower()
+            tags = [marker for marker in markers if marker in message]
+            print(f"Windows catalog probe system_root={use_system_root} "
+                  f"exit={result.returncode} diagnostics={tags}", flush=True)
+
+
+def qualify(binary, root, offline):
+    profile = root / "monitor.toml"
+    env = dict(os.environ, ASE_CONFIG=str(profile))
+
+    def run(*args, success=True):
+        result = subprocess.run([binary, *args], cwd=root, env=env, capture_output=True,
+                                text=True, timeout=900)
+        if (result.returncode == 0) != success:
+            detail = result.stdout if args[0] == "start" else ""
+            raise RuntimeError(f"{args[0]} returned {result.returncode}: {result.stderr} {detail}")
+        return json.loads(result.stdout) if result.stdout.strip() else None
+
+    setup = ["init", "--setup", profile, "--enable-local-worker", *offline]
+    try:
+        run(*setup)
+    except RuntimeError:
+        if platform.system() == "Windows" and offline == ["--allow-download"]:
+            windows_catalog_diagnostics(root)
+        raise
+    original = profile.read_bytes()
+    run(*setup, success=False)
+    assert profile.read_bytes() == original
+    for provider in ("syft", "grype"):
+        run("provider", "verify", provider)
+    if platform.system() == "Windows":
+        cache = root / "ase-grype-cache"
+        if cache.is_dir():
+            executable, = (root / "ase-providers").glob("grype*.exe")
+            for label, path in (("drive", str(cache)), ("verbatim", "\\\\?\\" + str(cache))):
+                probe_env = {"SystemRoot": os.environ["SystemRoot"], "WINDIR": os.environ["SystemRoot"],
+                             "APPDATA": str(root), "LOCALAPPDATA": str(root), "USERPROFILE": str(root),
+                             "TEMP": str(root), "TMP": str(root), "PATH": "",
+                             "GRYPE_DB_AUTO_UPDATE": "false", "GRYPE_CHECK_FOR_APP_UPDATE": "false",
+                             "GRYPE_DB_CACHE_DIR": path}
+                probe = subprocess.run([executable, "db", "status", "-o", "json"], cwd=root,
+                                       env=probe_env, capture_output=True, timeout=120)
+                print(f"Windows catalog status {label}: exit={probe.returncode}", flush=True)
+                if label == "drive" and probe.returncode:
+                    raise RuntimeError("Grype rejected the initialized cache via its drive path")
+    project = root / "project"
+    project.mkdir()
+    (project / "package-lock.json").write_text(json.dumps({
+        "name": "native-check", "lockfileVersion": 3, "packages": {
+            "": {"name": "native-check", "dependencies": {"lodash": "4.17.20"}},
+            "node_modules/lodash": {"version": "4.17.20"}
+        }
+    }))
+    run("add", project, "--monitor-local")
+    result = run("start", "--once")
+    attempt, = result["attempts"]
+    assert attempt["status"] == "succeeded" and attempt["grype_evaluation_id"]
+    inventory = run("inventory", "--target", "1")
+    assert any(c["name"] == "lodash" for c in inventory["components"])
+    assert not run("start", "--once")["attempts"]
+    if platform.system() == "Darwin":
+        launch_agent = binary.parent / "org.infinri.ase.monitor.plist"
+        with launch_agent.open("rb") as file:
+            definition = plistlib.load(file)
+        assert definition["ProgramArguments"] == ["ASE_EXECUTABLE", "--config", "ASE_PROFILE", "start"]
+        definition["ProgramArguments"] = [str(binary), "--config", str(profile), "start"]
+        with launch_agent.open("wb") as file:
+            plistlib.dump(definition, file)
+        subprocess.run(["plutil", "-lint", launch_agent], check=True)
+    elif platform.system() == "Windows":
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                        binary.parent / "register-worker.ps1", "-Executable", binary,
+                        "-Profile", profile, "-DefinitionOnly"], check=True)
+    print("Verified fresh initialization, profile protection, native providers, inventory, "
+          "scheduled assessment and idle restart.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--offline-fixture", type=Path)
+    args = parser.parse_args()
+    fixture = args.offline_fixture.resolve() if args.offline_fixture else None
+    offline = (["--syft-archive", fixture / "syft.tgz", "--grype-archive", fixture / "grype.tgz",
+                "--grype-cache", fixture / "cache"] if fixture else ["--allow-download"])
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        archive = prepare(args.binary.resolve(), root / "package")
+        digest = archive.with_suffix(archive.suffix + ".sha256").read_text().split()[0]
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+        shutil.unpack_archive(archive, root / "install")
+        qualify(root / "install" / args.binary.name, root, offline)

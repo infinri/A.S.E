@@ -31,6 +31,14 @@ pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
     limit: usize,
 ) -> Result<T> {
+    serde_json::from_slice(&read_response(request, limit).await?)
+        .context("invalid remote response JSON")
+}
+
+pub(crate) async fn read_response(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Result<Vec<u8>> {
     let mut response = request
         .send()
         .await
@@ -61,5 +69,5 @@ pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
         );
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).context("invalid remote response JSON")
+    Ok(body)
 }

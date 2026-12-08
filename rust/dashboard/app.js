@@ -2,11 +2,23 @@
 const el = id => document.getElementById(id);
 let token = "", generation = 0;
 async function api(path, options = {}) {
-  const response = await fetch("/api/" + path, {...options, headers: {Authorization: "Bearer " + token}});
+  const response = await fetch("/api/" + path, {...options, headers: {...options.headers, Authorization: "Bearer " + token}});
   if (options.allowMissing && response.status === 404) return null;
   if (response.status === 401) throw new Error("Access denied. Reconnect with the operator token.");
   if (!response.ok) throw new Error("Request failed (HTTP " + response.status + ").");
   return response.json();
+}
+function button(container, label, perform) {
+  const control = document.createElement("button");
+  control.textContent = label;
+  control.addEventListener("click", async () => {
+    const current = generation;
+    control.disabled = true;
+    try { await perform(control); }
+    catch (error) { if (current === generation) el("status").textContent = error.message; }
+    finally { control.disabled = false; }
+  });
+  container.append(control);
 }
 function evidence(container, label, value) {
   const details = document.createElement("details"), summary = document.createElement("summary"), pre = document.createElement("pre");
@@ -23,8 +35,41 @@ function table(container, heading, columns, rows) {
   const table = document.createElement("table"), header = table.createTHead().insertRow();
   for (const label of columns) { const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = label; header.append(cell); }
   const body = table.createTBody();
-  for (const values of rows) { const row = body.insertRow(); for (const value of values) row.insertCell().textContent = value ?? "Unknown"; }
+  for (const values of rows) { const row = body.insertRow(); for (const value of values) row.insertCell().append(value ?? "Unknown"); }
   const wrap = document.createElement("div"); wrap.className = "scroll"; wrap.append(table); container.append(wrap);
+}
+function exceptionForm(container, row, target) {
+  if (!row.active_exception_id && row.state !== "observed") return;
+  const form = document.createElement("form");
+  function field(labelText, name, type) {
+    const label = document.createElement("label"), input = document.createElement("input");
+    label.textContent = labelText; input.name = name; input.type = type; input.required = true;
+    label.append(input); form.append(label);
+    return input;
+  }
+  field("Operator", "actor", "text");
+  field("Reason", "reason", "text");
+  const active = row.active_exception_id;
+  if (!active) {
+    const hours = field("Exception duration in hours", "hours", "number");
+    hours.min = "1"; hours.max = "8760";
+  }
+  const submit = document.createElement("button");
+  submit.textContent = active ? "Revoke exception" : "Grant notification exception";
+  form.append(submit); container.append(form);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const current = generation, data = new FormData(form);
+    const input = {actor:data.get("actor"), reason:data.get("reason")};
+    if (!active) input.for_seconds = Number(data.get("hours")) * 3600;
+    const path = "targets/" + target + (active ? "/exception-records/" + active + "/revoke" : "/exceptions/" + row.id);
+    submit.disabled = true;
+    try {
+      await api(path, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+      if (current === generation) await detail();
+    } catch(error) { if (current === generation) el("status").textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
 }
 async function detail() {
   const current = ++generation, target = el("target").value, container = el("detail");
@@ -38,12 +83,73 @@ async function detail() {
     if (current !== generation) return;
     if (inventory) {
       const components = inventory.inventory.components;
-      table(container, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"], components.slice(0, 50).map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
-      if (components.length > 50) { const note = document.createElement("p"); note.textContent = "First 50 components shown. The inventory API returns the full snapshot."; container.append(note); }
+      const inventoryView = document.createElement("section"); container.append(inventoryView);
+      function inventoryPage(offset) {
+        inventoryView.replaceChildren();
+        table(inventoryView, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"],
+          components.slice(offset, offset + 50).map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
+        if (offset > 0) button(inventoryView, "Previous components", () => inventoryPage(offset - 50));
+        if (offset + 50 < components.length) button(inventoryView, "Next components", () => inventoryPage(offset + 50));
+      }
+      inventoryPage(0);
     } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
-    table(container, "Findings", ["Advisory","Package","Provider","State","Remediation"], life.occurrences.map(row => [row.advisory_id,row.purl,row.provider,row.state,row.remediation_status || "No verified fix"]));
+    const findings = document.createElement("section"); container.append(findings);
+    const history = document.createElement("section"); container.append(history);
+    let historyRequest = 0;
+    async function showHistory(row, after = 0) {
+      const request = ++historyRequest;
+      const data = await api("targets/" + target + "/remediations/" + row.id + "?after=" + after);
+      if (current !== generation || request !== historyRequest) return;
+      if (!after) history.replaceChildren();
+      evidence(history, "Remediation history for " + row.advisory_id, data.remediations);
+      if (data.next_after) button(history, "More remediation history", async control => {
+        await showHistory(row, data.next_after); control.remove();
+      });
+    }
+    function findingsPage(page) {
+      const rows = page.occurrences.map(row => {
+        const action = document.createElement("span");
+        button(action, row.remediation_status || "View history", () => showHistory(row));
+        const exceptions = document.createElement("span");
+        async function showExceptions(after = 0) {
+          const data = await api("targets/" + target + "/exceptions/" + row.id + "?after=" + after);
+          if (current !== generation) return;
+          evidence(exceptions, "Exception records for " + row.advisory_id, data.exceptions);
+          if (data.next_after) button(exceptions, "More exceptions", async control => {
+            await showExceptions(data.next_after); control.remove();
+          });
+        }
+        button(exceptions, row.active_exception_id ? "Active exception" : "Exception history", async control => {
+          await showExceptions(); control.remove();
+          if (current === generation) exceptionForm(exceptions, row, target);
+        });
+        return [row.advisory_id,row.purl,row.provider,row.state,action,exceptions];
+      });
+      table(findings, "Findings", ["Advisory","Package","Provider","State","Remediation","Exceptions"], rows);
+      if (page.next_after) button(findings, "More findings", async control => {
+        const next = await api("targets/" + target + "/lifecycle?after=" + page.next_after);
+        if (current === generation) { control.remove(); findingsPage(next); }
+      });
+    }
+    findingsPage(life);
+    button(container, "Compare provider evidence", async control => {
+      const report = await api("targets/" + target + "/correlation");
+      if (current !== generation) return;
+      evidence(container, "Provider correlation: " + report.status, report);
+      control.remove();
+    });
+    const assessed = life.evaluation?.report?.advisories;
+    if (Array.isArray(assessed)) table(container, "Evaluated risk", ["Advisory","Priority","Reason"],
+      assessed.map(row => [row.display_id,row.assessment?.priority,row.assessment?.reason]));
     evidence(container, "Latest evaluation and risk evidence", life.evaluation);
     evidence(container, "Schedule", schedule);
+    if (!schedule && inventory) {
+      button(container, "Schedule hourly offline Grype scan of saved inventory", async () => {
+        await api("targets/" + target + "/schedule/offline", {method:"POST",
+          headers:{"Content-Type":"application/json"}, body:JSON.stringify({every_seconds:3600})});
+        if (current === generation) await detail();
+      });
+    }
     if (schedule?.enabled) {
       const pause = document.createElement("button");
       pause.textContent = "Pause schedule";
@@ -55,14 +161,27 @@ async function detail() {
       container.append(pause);
     }
     if (life.evaluation) {
-      const deliveries = await api("evaluations/" + life.evaluation.id + "/deliveries");
+      const deliveryPath = "evaluations/" + life.evaluation.id + "/deliveries";
+      const [deliveries, destinations] = await Promise.all([api(deliveryPath), api("destinations")]);
       if (current !== generation) return;
-      evidence(container, "Notification delivery", deliveries);
+      table(container, "Notification delivery", ["Destination","State","Attempts","Last outcome"],
+        deliveries.map(row => [row.destination,row.state,row.attempts,row.last_outcome]));
+      if (destinations.length) {
+        const label = document.createElement("label"), select = document.createElement("select");
+        label.textContent = "Notification destination";
+        for (const destination of destinations) select.add(new Option(destination));
+        label.append(select); container.append(label);
+        button(container, "Queue notification", async () => {
+          await api(deliveryPath, {method:"POST",headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({destinations:[select.value]})});
+          if (current === generation) await detail();
+        });
+      }
     }
-    el("status").textContent = life.next_after ? "Showing the first 100 occurrences. Use the API cursor for additional results." : "Target loaded.";
+    el("status").textContent = "Target loaded.";
   } catch (error) { if (current === generation) el("status").textContent = error.message; }
 }
-async function refresh() {
+async function refresh(selected) {
   const current = ++generation;
   el("status").textContent = "Loading monitoring data…";
   el("detail").replaceChildren(); el("health").replaceChildren(); el("target").replaceChildren();
@@ -72,14 +191,15 @@ async function refresh() {
     el("workspace").hidden = false; el("login").hidden = true;
     evidence(el("health"), health.checks_passed ? "Checks passed" : "Checks need attention", health);
     for (const target of targets) el("target").add(new Option(target.name, target.id));
+    if (selected != null) el("target").value = String(selected);
     el("importForm").hidden = !targets.length; el("importNote").hidden = !targets.length;
-    if (targets.length) await detail(); else el("status").textContent = "No targets registered. Register a target with ase add.";
+    if (targets.length) await detail(); else el("status").textContent = "No targets registered.";
   } catch (error) { if (current === generation) el("status").textContent = error.message; }
 }
 el("login").addEventListener("submit", event => {event.preventDefault(); token = el("token").value; el("token").value = ""; refresh();});
-el("refresh").addEventListener("click", refresh);
+el("refresh").addEventListener("click", () => refresh(el("target").value || undefined));
 el("target").addEventListener("change", detail);
-el("disconnect").addEventListener("click", () => {token = ""; generation++; el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
+el("disconnect").addEventListener("click", () => {token = ""; generation++; el("registerForm").reset(); el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
 
 el("importForm").addEventListener("submit", async event => {
   event.preventDefault();
@@ -92,4 +212,16 @@ el("importForm").addEventListener("submit", async event => {
     if (generation === current) await detail();
   } catch(error) { if (generation === current) el("status").textContent = error.message; }
   finally { button.disabled = false; }
+});
+
+el("registerForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget, sessionToken = token, previousTarget = el("target").value, control = form.querySelector("button");
+  const input = Object.fromEntries([...new FormData(form)].filter(([, value]) => value.trim()));
+  control.disabled = true;
+  try {
+    const target = await api("targets", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)});
+    if (token === sessionToken && el("target").value === previousTarget) { form.reset(); await refresh(target.id); }
+  } catch (error) { if (token === sessionToken) el("status").textContent = error.message; }
+  finally { control.disabled = false; }
 });

@@ -295,6 +295,8 @@ fn syft_command(executable: &Path, temp: &Path, kind: SourceKind, path: &Path) -
         SourceKind::Directory => "dir:",
         SourceKind::OciArchive => "oci-archive:",
     });
+    #[cfg(windows)]
+    let path = dunce::simplified(path);
     source.push(path);
     let mut command = isolated_command(executable, temp);
     command
@@ -322,6 +324,15 @@ pub(crate) fn isolated_command(executable: &Path, temp: &Path) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        command.env("APPDATA", temp).env("LOCALAPPDATA", temp);
+        if let Some(root) =
+            std::env::var_os("SystemRoot").filter(|root| Path::new(root).is_absolute())
+        {
+            command.env("SystemRoot", &root).env("WINDIR", root);
+        }
+    }
     command
 }
 

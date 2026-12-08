@@ -31,8 +31,8 @@ Download mode restricts redirects to GitHub and its official asset host over
 HTTPS. A.S.E. caps transfer and expansion sizes, reads only the expected
 executable into the destination, and publishes it with a versioned filename.
 An existing file at that path is preserved. The command makes no provider
-version calls and runs no provider code. Release signature or attestation
-verification remains a separate operator check.
+version calls and runs no provider code. The [publisher verification procedure](provider-provenance.md) checks
+the signed release manifest, pinned workflow identity and archive bytes.
 
 The output contains `provider_config.executable` and
 `provider_config.sha256` for the matching configuration section below. Retain
@@ -132,3 +132,72 @@ with the invoking account's OS permissions. For a one-off override, pass
 `--grype-db-cache` to select a different trusted cache for one scan. For regular
 upgrades, verify the new release, replace the configured path and pin together,
 and rerun `provider verify`.
+
+## Prepare and qualify a native preview archive
+
+Build with the pinned Rust toolchain. Packaging produces a host-specific
+ZIP on Windows or tar.gz on Unix and a companion SHA-256 file. Keep the
+checksum with the build evidence. Distribution signatures and trusted
+provenance require the release signing process.
+
+```sh
+cargo build --release --locked
+python3 rust/qualification/package.py target/release/ase dist
+python3 rust/qualification/native_install.py target/release/ase
+```
+
+On Windows pass target/release/ase.exe. The qualification command builds
+a temporary archive, verifies its checksum, unpacks it, provisions pinned
+providers and a current catalog, registers a local project, verifies the
+persisted component, runs its first assessment, and checks that an idle
+restart leaves it alone. It also verifies that setup refuses to replace
+an existing profile. The Linux offline variant accepts
+`--offline-fixture DIR` containing syft.tgz, grype.tgz and cache/.
+
+### Upgrade and restore rehearsal
+
+Keep both executables and a database recovery point. Stop writers, take
+a SQLite online backup or verified native server backup, and retain the
+previous configuration, provider pins and catalog. Exercise the candidate
+against a restored copy before directing a worker to the production data.
+A rollback to the recovery point discards later writes on the copy. Plan
+how to reconcile any deliveries already accepted by external receivers.
+
+```sh
+python3 rust/qualification/upgrade.py /path/to/prior/ase /path/to/candidate/ase
+```
+
+On Linux amd64, the release executable from 2b5455b initialized a database
+and registered an owned declared inventory. The candidate read the same
+target, component and provenance and added a new target. The prior
+executable then reopened an integrity-checked pre-upgrade restore point.
+This covers the Rust preview-to-preview path. The historical PHP product,
+signed update channel and native server recovery retain separate gates.
+
+### Verify an archive before unpacking
+
+The packager normalizes entry order, permissions and timestamps. Repacking
+the same Linux executable and documentation produced byte-identical
+archives. This checks archive reproducibility; compiler reproducibility
+requires a separate controlled build.
+
+For an operator-managed Ed25519 signing key, run the following on the
+signing host with OpenSSL 3. Keep the private key there. Deliver the
+trusted verification key to the operator independently of the archive.
+
+```sh
+openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in "$ARCHIVE" -out "$ARCHIVE.sig"
+```
+
+On the installation host, verify before unpacking either the candidate
+or the retained prior archive. Stop if verification fails.
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey "$TRUSTED_PUBLIC_KEY" -in "$ARCHIVE" -sigfile "$ARCHIVE.sig"
+```
+
+A local rehearsal used an ephemeral qualification key for a prior binary
+and a candidate archive. Both signatures verified and a modified archive
+was rejected. Production distribution still needs an authorized publisher
+identity, key custody and rotation procedure. The rehearsal published
+nothing.

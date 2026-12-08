@@ -92,6 +92,7 @@ impl PostgresInventory {
         expected: Option<i64>,
         raw: &[u8],
         count: usize,
+        origin: crate::store::InventoryOrigin,
     ) -> Result<crate::store::Snapshot> {
         let mut tx = self.pool.begin().await?;
         super::lock_target(&mut tx, lease.target_id).await?;
@@ -110,8 +111,8 @@ impl PostgresInventory {
             lease.target_id,
             raw,
             count,
-            crate::store::InventoryOrigin::Syft,
-            crate::store::InventoryContext::Unknown,
+            origin,
+            origin.refresh_context(),
         )
         .await?;
         require_active_lease(&mut tx, lease.target_id, lease).await?;
@@ -143,7 +144,7 @@ impl PostgresInventory {
     pub async fn claim_schedule(
         &self,
         now: i64,
-        permissions: WorkerPermissions,
+        permissions: WorkerPermissions<'_>,
     ) -> Result<Option<EvaluationLease>> {
         validate_timestamp(now)?;
         // Lock the selected row before its lease is reassigned.
@@ -158,7 +159,11 @@ impl PostgresInventory {
                    AND (lease_expires_at IS NULL OR lease_expires_at <= $1)
                    AND ($4 OR rematch_observation_id IS NULL)
                    AND ($5 OR NOT evaluate_osv)
-                   AND ($6 OR (NOT scan_grype AND NOT refresh_inventory))
+                   AND ($6 OR NOT scan_grype)
+                   AND (NOT refresh_inventory OR EXISTS (
+                       SELECT 1 FROM targets WHERE id = evaluation_schedules.target_id AND
+                       (CASE WHEN source LIKE 'github:%' OR source LIKE 'container:%' OR source LIKE 'git+%' THEN source = $7 ELSE $6 END)
+                   ))
                  ORDER BY next_due_at, target_id LIMIT 1 FOR UPDATE SKIP LOCKED
              )
              RETURNING target_id, generation, lease_expires_at AS expires_at, rematch_observation_id, evaluate_osv, scan_grype, refresh_inventory",
@@ -167,7 +172,7 @@ impl PostgresInventory {
         .bind(LEASE_SECONDS)
         .bind(REMATCH_LEASE_SECONDS)
         .bind(permissions.allow_provider_upload)
-        .bind(permissions.allow_advisory_lookup).bind(permissions.trusted_local_providers)
+        .bind(permissions.allow_advisory_lookup).bind(permissions.trusted_local_providers).bind(permissions.refresh_source)
         .fetch_optional(&self.pool)
         .await?)
     }
