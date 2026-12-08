@@ -833,16 +833,16 @@ mod tests {
         let revision = "2026-12-04T00:00:00Z";
         assert!(
             store
-                .record_remediation(&candidate, &fixed, &key, revision, proof)
+                .record_remediation(&candidate, &fixed, &key, revision, proof, None)
                 .await
                 .is_err()
         );
         let resolved = store
-            .record_remediation(&candidate, &replacement, &key, revision, proof)
+            .record_remediation(&candidate, &replacement, &key, revision, proof, None)
             .await?;
         assert!(
             store
-                .record_remediation(&candidate, &replacement, &key, revision, proof)
+                .record_remediation(&candidate, &replacement, &key, revision, proof, None)
                 .await
                 .is_err()
         );

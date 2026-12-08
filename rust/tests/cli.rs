@@ -210,6 +210,16 @@ fn live_osv_distinguishes_fixed_version_and_keeps_snapshot_provenance() {
 #[test]
 #[ignore = "queries public OSV, KEV and EPSS endpoints for a public npm fixture"]
 fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
+    exercise_osv_remediation(false);
+}
+
+#[test]
+#[ignore = "requires public OSV and a verified local Grype executable and cache"]
+fn live_osv_remediation_records_current_grype_cross_check() {
+    exercise_osv_remediation(true);
+}
+
+fn exercise_osv_remediation(check_grype: bool) {
     let temporary = tempdir().unwrap();
     let dir = temporary.path();
     json_output(run(dir, &["add", "fixture:remediation"]));
@@ -231,6 +241,26 @@ fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
             &["scan", "--target", "1", "--allow-provider-upload"],
         ));
     };
+    let scan_grype = || {
+        let setting = |name| std::env::var(name).expect("missing configured Grype fixture");
+        json_output(run(
+            dir,
+            &[
+                "scan",
+                "--target",
+                "1",
+                "--provider",
+                "grype",
+                "--trusted-provider-data",
+                "--grype",
+                &setting("ASE_TEST_GRYPE_EXE"),
+                "--grype-sha256",
+                &setting("ASE_TEST_GRYPE_SHA256"),
+                "--grype-db-cache",
+                &setting("ASE_TEST_GRYPE_CACHE"),
+            ],
+        ))
+    };
     let evaluate = ["evaluate", "--target", "1", "--allow-advisory-lookup"];
     let lifecycle = ["lifecycle", "--target", "1"];
     let advisory_id = "GHSA-35jh-r3h4-6jhm";
@@ -244,6 +274,9 @@ fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
             .clone()
     };
     publish("4.17.20");
+    if check_grype {
+        scan_grype();
+    }
     json_output(run(dir, &evaluate));
     let occurrence_id = occurrence(json_output(run(dir, &lifecycle)))["id"]
         .as_i64()
@@ -258,17 +291,32 @@ fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
         .success()
     );
     publish("4.17.21");
-    let resolution = json_output(run(
-        dir,
-        &[
-            "remediate",
-            "--target",
-            "1",
-            "--occurrence",
-            &occurrence_id,
-            "--allow-advisory-lookup",
-        ],
-    ));
+    let mut verify = vec![
+        "remediate",
+        "--target",
+        "1",
+        "--occurrence",
+        &occurrence_id,
+        "--allow-advisory-lookup",
+    ];
+    let cross_check = if check_grype {
+        verify.push("--require-grype-check");
+        let stale = run(dir, &verify);
+        assert!(!stale.status.success());
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("same current deployed inventory"));
+        Some(scan_grype()["scan_id"].clone())
+    } else {
+        None
+    };
+    let resolution = json_output(run(dir, &verify));
+    if let Some(scan_id) = &cross_check {
+        assert_eq!(resolution["grype_check"]["scan_id"], *scan_id);
+        assert_eq!(
+            resolution["grype_check"]["result"],
+            "no_relevant_positive_match"
+        );
+        assert_eq!(resolution["grype_check"]["coverage"], "unknown");
+    }
     assert_eq!(resolution["fixed_purls"], json!(["pkg:npm/lodash@4.17.21"]));
     assert_eq!(
         occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
@@ -290,6 +338,9 @@ fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
             &occurrence_id,
         ],
     ));
+    if let Some(scan_id) = cross_check {
+        assert_eq!(history["remediations"][0]["grype_check_scan_id"], scan_id);
+    }
     assert_eq!(
         history["remediations"][0]["reopened_evaluation_id"],
         latest["evaluation_id"]

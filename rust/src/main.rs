@@ -194,6 +194,9 @@ enum Command {
         occurrence: i64,
         #[arg(long)]
         allow_advisory_lookup: bool,
+        /// Require a current Grype report and reject conflicting matches before recording an OSV fix.
+        #[arg(long)]
+        require_grype_check: bool,
     },
     /// Show recorded resolution and reopening evidence.
     RemediationHistory {
@@ -351,6 +354,11 @@ async fn run(cli: Cli) -> Result<()> {
                 "Syft runs with local user permissions; authorize discovery with --trusted-source"
             );
         }
+        Command::Remediate {
+            provider: ScanProvider::Grype,
+            require_grype_check: true,
+            ..
+        } => bail!("--require-grype-check applies to OSV remediation"),
         Command::Evaluate {
             provider: ScanProvider::Osv,
             allow_advisory_lookup: false,
@@ -530,8 +538,18 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             target,
             occurrence,
             provider,
+            require_grype_check,
             ..
-        } => print_json(&remediation::verify(store, target, occurrence, provider.name()).await?),
+        } => print_json(
+            &remediation::verify(
+                store,
+                target,
+                occurrence,
+                provider.name(),
+                require_grype_check,
+            )
+            .await?,
+        ),
         Command::RemediationHistory {
             target,
             occurrence,

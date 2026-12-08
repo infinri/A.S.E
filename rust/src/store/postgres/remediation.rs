@@ -32,6 +32,7 @@ impl PostgresInventory {
         key: &str,
         advisory_modified: &str,
         fixed_purls: &[u8],
+        checked_grype: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, candidate.target_id).await?;
@@ -47,9 +48,10 @@ impl PostgresInventory {
         .bind(candidate.affected_observation)
         .bind(candidate.affected_scan)
         .bind(candidate.target_id)
+        .bind(checked_grype)
         .fetch_optional(&mut *transaction)
         .await?
-        .context("selected scan or affected evidence changed during verification")?;
+        .context("selected scans or affected evidence changed during verification")?;
         transaction.commit().await?;
         Ok(id)
     }
