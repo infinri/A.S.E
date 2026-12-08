@@ -477,3 +477,27 @@ PR 32 initially surfaced a Windows-specific strict-Clippy failure in the
 interactive setup directory builder. Unix used the mutable binding to set
 0700 permissions. Windows compiled the binding without that operation.
 The corrected implementation creates the directory in each platform branch.
+
+The browser also granted and revoked a time-limited exception on an
+observed occurrence, retaining its operator label, reason and history.
+
+Cargo Audit 0.23.0 against RustSec advisory database commit
+35cac1c5054654c38bccc4e77818412dd03f1f3d reported three serde_json
+advisories on 1.0.154. Updating the lockfile to 1.0.157 cleared all three.
+SQLx 0.9.1 with libsqlite3-sys 0.40.0 updates bundled SQLite and
+removes the RSA dependency from this TLS configuration. The combined
+lockfile reports zero known vulnerabilities and one informational chrono
+maintenance notice (RUSTSEC-2026-0543). Historical migration-ledger rows,
+checksums and populated upgrade and transfer contracts passed with the new
+driver on SQLite, PostgreSQL 17.12/18.1/18.4, MySQL 8.0.44/8.4.10 and
+MariaDB 11.4.14/11.8.9. Invalid certificate authorities were rejected. This local
+audit used an offline advisory database and disabled the separate
+crates.io yanked-package check. Reproduce with
+`cargo audit --db PATH_TO_ADVISORY_DB --no-fetch --no-yanked` at the
+recorded commit.
+
+Bulk registration passed atomic rollback, alias normalization, repeat
+import and concurrent import on the supported database families. See
+the [bulk contract](discovery-sources.md), [server backup drill](server-backup.md),
+[PostgreSQL performance trial](server-benchmark.md), and [verification of
+all 11 pinned upstream archives](provider-provenance.md).

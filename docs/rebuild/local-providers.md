@@ -31,8 +31,8 @@ Download mode restricts redirects to GitHub and its official asset host over
 HTTPS. A.S.E. caps transfer and expansion sizes, reads only the expected
 executable into the destination, and publishes it with a versioned filename.
 An existing file at that path is preserved. The command makes no provider
-version calls and runs no provider code. Release signature or attestation
-verification remains a separate operator check.
+version calls and runs no provider code. The [publisher verification procedure](provider-provenance.md) checks
+the signed release manifest, pinned workflow identity and archive bytes.
 
 The output contains `provider_config.executable` and
 `provider_config.sha256` for the matching configuration section below. Retain
@@ -173,3 +173,31 @@ target, component and provenance and added a new target. The prior
 executable then reopened an integrity-checked pre-upgrade restore point.
 This covers the Rust preview-to-preview path. The historical PHP product,
 signed update channel and native server recovery retain separate gates.
+
+### Verify an archive before unpacking
+
+The packager normalizes entry order, permissions and timestamps. Repacking
+the same Linux executable and documentation produced byte-identical
+archives. This checks archive reproducibility; compiler reproducibility
+requires a separate controlled build.
+
+For an operator-managed Ed25519 signing key, run the following on the
+signing host with OpenSSL 3. Keep the private key there. Deliver the
+trusted verification key to the operator independently of the archive.
+
+```sh
+openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in "$ARCHIVE" -out "$ARCHIVE.sig"
+```
+
+On the installation host, verify before unpacking either the candidate
+or the retained prior archive. Stop if verification fails.
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey "$TRUSTED_PUBLIC_KEY" -in "$ARCHIVE" -sigfile "$ARCHIVE.sig"
+```
+
+A local rehearsal used an ephemeral qualification key for a prior binary
+and a candidate archive. Both signatures verified and a modified archive
+was rejected. Production distribution still needs an authorized publisher
+identity, key custody and rotation procedure. The rehearsal published
+nothing.

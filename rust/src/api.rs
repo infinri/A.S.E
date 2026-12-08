@@ -235,6 +235,58 @@ async fn destinations(State(app): State<Shared>) -> Json<Vec<String>> {
     Json(app.config.notifications.keys().cloned().collect())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    for_seconds: u32,
+    actor: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditFields {
+    actor: String,
+    reason: String,
+}
+
+async fn grant_exception(
+    State(app): State<Shared>,
+    Path((target, occurrence)): Path<(i64, i64)>,
+    Json(input): Json<Grant>,
+) -> ApiResult {
+    let command = crate::store::exceptions::ExceptionCommand::Grant {
+        target,
+        occurrence,
+        for_seconds: input.for_seconds,
+        actor: input.actor,
+        reason: input.reason,
+    };
+    Ok(Json(
+        crate::store::exceptions::execute(app.db.advisory(), command)
+            .await
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
+    ))
+}
+
+async fn revoke_exception(
+    State(app): State<Shared>,
+    Path((target, exception)): Path<(i64, i64)>,
+    Json(input): Json<AuditFields>,
+) -> ApiResult {
+    let command = crate::store::exceptions::ExceptionCommand::Revoke {
+        target,
+        exception,
+        actor: input.actor,
+        reason: input.reason,
+    };
+    Ok(Json(
+        crate::store::exceptions::execute(app.db.advisory(), command)
+            .await
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
+    ))
+}
+
 async fn exceptions(
     State(app): State<Shared>,
     Path((target, occurrence)): Path<(i64, i64)>,
@@ -303,7 +355,16 @@ pub async fn serve(config: Config, database_path: Option<PathBuf>, port: u16) ->
         .route("/targets/{target}/schedule/pause", post(pause))
         .route("/destinations", get(destinations))
         .route("/targets/{target}/correlation", get(correlation))
-        .route("/targets/{target}/exceptions/{occurrence}", get(exceptions))
+        .route(
+            "/targets/{target}/exceptions/{occurrence}",
+            get(exceptions)
+                .post(grant_exception)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/targets/{target}/exception-records/{exception}/revoke",
+            post(revoke_exception).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/targets/{target}/remediations/{occurrence}", get(history))
         .route(
             "/evaluations/{evaluation}/deliveries",

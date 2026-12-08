@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use futures_util::TryStreamExt;
 use sha2::{Digest, Sha256};
-use sqlx::{Row, Transaction};
+use sqlx::{AssertSqlSafe, Row, SqlSafeStr, SqlStr, Transaction};
 
 use crate::runtime::Database;
 
@@ -188,10 +189,10 @@ impl Value {
     }
 }
 
-async fn write(tx: &mut Tx<'_>, statement: &str, values: &[Value]) -> Result<()> {
+async fn write(tx: &mut Tx<'_>, statement: &SqlStr, values: &[Value]) -> Result<()> {
     macro_rules! execute {
         ($tx:expr) => {{
-            let mut query = sqlx::query(statement);
+            let mut query = sqlx::query(statement.clone());
             for v in values {
                 query = match v {
                     Value::Number(v) => query.bind(*v),
@@ -238,11 +239,13 @@ async fn scan(
         .as_ref()
         .map(|d| insert(table, columns, d.driver()))
         .unwrap_or_default();
+    // Dynamic SQL uses only names from TABLES and generated parameters. Record values are bound.
+    let statement = AssertSqlSafe(Arc::new(statement)).into_sql_str();
     let mut rows = 0;
     let mut hash = Sha256::new();
     macro_rules! read {
         ($tx:expr) => {{
-            let mut stream = sqlx::query(&sql).fetch(&mut **$tx);
+            let mut stream = sqlx::query(AssertSqlSafe(sql)).fetch(&mut **$tx);
             while let Some(row) = stream.try_next().await? {
                 let mut values = Vec::with_capacity(columns.len());
                 for (i, col) in columns.iter().enumerate() {
@@ -322,20 +325,22 @@ pub async fn transfer(
         for &(table, _) in TABLES {
             let check = format!("SELECT 1 FROM {table} LIMIT 1");
             let empty = match &mut dst {
-                Tx::Sqlite(tx) => sqlx::query(&check)
+                Tx::Sqlite(tx) => sqlx::query(AssertSqlSafe(check))
                     .fetch_optional(&mut **tx)
                     .await?
                     .is_none(),
                 Tx::Pg(tx) => {
-                    sqlx::query(&format!("LOCK TABLE {table} IN EXCLUSIVE MODE"))
-                        .execute(&mut **tx)
-                        .await?;
-                    sqlx::query(&check)
+                    sqlx::query(AssertSqlSafe(format!(
+                        "LOCK TABLE {table} IN EXCLUSIVE MODE"
+                    )))
+                    .execute(&mut **tx)
+                    .await?;
+                    sqlx::query(AssertSqlSafe(check))
                         .fetch_optional(&mut **tx)
                         .await?
                         .is_none()
                 }
-                Tx::Mysql(tx) => sqlx::query(&format!("{check} FOR UPDATE"))
+                Tx::Mysql(tx) => sqlx::query(AssertSqlSafe(format!("{check} FOR UPDATE")))
                     .fetch_optional(&mut **tx)
                     .await?
                     .is_none(),
@@ -361,17 +366,18 @@ pub async fn transfer(
             && columns[0] == "id"
             && let Tx::Pg(tx) = &mut dst
         {
-            let max: Option<i64> = sqlx::query_scalar(&format!("SELECT MAX(id) FROM {table}"))
-                .fetch_one(&mut **tx)
-                .await?;
+            let max: Option<i64> =
+                sqlx::query_scalar(AssertSqlSafe(format!("SELECT MAX(id) FROM {table}")))
+                    .fetch_one(&mut **tx)
+                    .await?;
             let next = max
                 .unwrap_or(0)
                 .max(0)
                 .checked_add(1)
                 .context("identity exhausted")?;
-            sqlx::query(&format!(
+            sqlx::query(AssertSqlSafe(format!(
                 "ALTER TABLE {table} ALTER COLUMN id RESTART WITH {next}"
-            ))
+            )))
             .execute(&mut **tx)
             .await?;
         }

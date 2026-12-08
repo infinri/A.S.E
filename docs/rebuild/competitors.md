@@ -116,3 +116,24 @@ The [historical PHP comparison](legacy-benchmark.md) covers the original
 standalone advisory path on the same affected and fixed Composer inputs.
 The separately deployed PHP and Dependency-Track stack still requires
 its own aggregate resource trial.
+
+### Public Rust lockfile
+
+A separate one-CPU, 2 GiB offline trial used only A.S.E.'s Cargo.toml and
+Cargo.lock from 5376651. The lockfile SHA-256 was
+2f01820d84e2a5d5df9717544706d486c0ffa681f24b18d65f48fd2f4bdb74b1.
+Mount this directory at /fixture/project and set
+`BENCH_INPUT_KIND=directory` in the [reference benchmark](monitoring.md).
+Syft identified 354 components. Both the standalone and A.S.E. paths
+reported the identical Grype key GHSA-c38w-74pg-36hr on rsa 0.9.10.
+Standalone inventory and scan took 1,242 and 3,346 ms; A.S.E. inventory,
+assessment and persistence took 4,727 ms. A.S.E. recovered in 2,916 ms.
+Whole-cgroup peaks were 1,033,011,200 bytes standalone and 1,003,728,896
+bytes with A.S.E. through recovery. Neither run had an OOM kill.
+
+The RustSec lockfile audit on that dependency set also reported bundled
+SQLite and serde_json advisories. These tools used different catalogs.
+The result identifies a coverage difference on this input and demonstrates
+why independent ecosystem audits remain part of release qualification.
+The candidate lockfile with the dependency fixes is documented in the
+[validation record](validation.md).

@@ -3,6 +3,8 @@ import argparse
 import hashlib
 import json
 import os
+import platform
+import plistlib
 from pathlib import Path
 import subprocess
 import shutil
@@ -45,6 +47,19 @@ def qualify(binary, root, offline):
     inventory = run("inventory", "--target", "1")
     assert any(c["name"] == "lodash" for c in inventory["components"])
     assert not run("start", "--once")["attempts"]
+    if platform.system() == "Darwin":
+        launch_agent = binary.parent / "org.infinri.ase.monitor.plist"
+        with launch_agent.open("rb") as file:
+            definition = plistlib.load(file)
+        assert definition["ProgramArguments"] == ["ASE_EXECUTABLE", "--config", "ASE_PROFILE", "start"]
+        definition["ProgramArguments"] = [str(binary), "--config", str(profile), "start"]
+        with launch_agent.open("wb") as file:
+            plistlib.dump(definition, file)
+        subprocess.run(["plutil", "-lint", launch_agent], check=True)
+    elif platform.system() == "Windows":
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                        binary.parent / "register-worker.ps1", "-Executable", binary,
+                        "-Profile", profile, "-DefinitionOnly"], check=True)
     print("Verified fresh initialization, profile protection, native providers, inventory, "
           "scheduled assessment and idle restart.")
 

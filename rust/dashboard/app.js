@@ -38,6 +38,39 @@ function table(container, heading, columns, rows) {
   for (const values of rows) { const row = body.insertRow(); for (const value of values) row.insertCell().append(value ?? "Unknown"); }
   const wrap = document.createElement("div"); wrap.className = "scroll"; wrap.append(table); container.append(wrap);
 }
+function exceptionForm(container, row, target) {
+  if (!row.active_exception_id && row.state !== "observed") return;
+  const form = document.createElement("form");
+  function field(labelText, name, type) {
+    const label = document.createElement("label"), input = document.createElement("input");
+    label.textContent = labelText; input.name = name; input.type = type; input.required = true;
+    label.append(input); form.append(label);
+    return input;
+  }
+  field("Operator", "actor", "text");
+  field("Reason", "reason", "text");
+  const active = row.active_exception_id;
+  if (!active) {
+    const hours = field("Exception duration in hours", "hours", "number");
+    hours.min = "1"; hours.max = "8760";
+  }
+  const submit = document.createElement("button");
+  submit.textContent = active ? "Revoke exception" : "Grant notification exception";
+  form.append(submit); container.append(form);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const current = generation, data = new FormData(form);
+    const input = {actor:data.get("actor"), reason:data.get("reason")};
+    if (!active) input.for_seconds = Number(data.get("hours")) * 3600;
+    const path = "targets/" + target + (active ? "/exception-records/" + active + "/revoke" : "/exceptions/" + row.id);
+    submit.disabled = true;
+    try {
+      await api(path, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+      if (current === generation) await detail();
+    } catch(error) { if (current === generation) el("status").textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+}
 async function detail() {
   const current = ++generation, target = el("target").value, container = el("detail");
   container.replaceChildren();
@@ -88,6 +121,7 @@ async function detail() {
         }
         button(exceptions, row.active_exception_id ? "Active exception" : "Exception history", async control => {
           await showExceptions(); control.remove();
+          if (current === generation) exceptionForm(exceptions, row, target);
         });
         return [row.advisory_id,row.purl,row.provider,row.state,action,exceptions];
       });

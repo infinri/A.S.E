@@ -1,4 +1,5 @@
 pub mod advisory;
+pub(crate) mod bulk;
 pub mod exceptions;
 pub mod lifecycle;
 pub mod notifications;

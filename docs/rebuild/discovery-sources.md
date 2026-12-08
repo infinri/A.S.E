@@ -23,6 +23,22 @@ GitHub and GitLab return up to 100 repositories per page. A full page includes t
 
 Hosted repository catalogs use fixed HTTPS hosts, a 30-second request deadline and a 4 MiB response limit. Scoped OCI registry requests use the explicitly selected registry and a 1 MiB metadata limit. Redirects are disabled. A failed request leaves registration unchanged. Generic HTTPS Git URLs and canonical OCI references identify targets for later imports. Store credentials separately from source identifiers.
 
+## Register a catalog page
+
+`ase add-batch` reads a local JSON file containing a `sources` array. Pass an exported catalog page directly, or build a manifest with supported repository and container identifiers from several catalogs. Each page can contain up to 1,000 entries in a file of up to 4 MiB. The maximum source identifier length is 4,096 bytes. Register additional pages separately.
+
+```sh
+ase sources github:example-org --allow-source-lookup > repos.json
+ase add-batch repos.json --owner platform
+ase targets
+```
+
+Repeat the export and import to register newly added repositories. The command applies the same remote identifier normalization as single-target registration, including GitHub HTTPS aliases. It matches stored canonical identifiers exactly, preserving case-sensitive image tags. The receipt counts input entries, duplicates in the page, existing targets and newly created targets. Existing names, owners and multiple historical records for the same identifier are preserved. `--owner` applies to new targets only.
+
+The command validates the entire page before inserting targets in one transaction. Concurrent batch imports of overlapping pages coordinate in the database. Retrying a committed page creates zero targets. Registration operates offline and adds no schedules. Source lookups, provider execution, and any external inventory upload require their usual separate authorization.
+
+The batch contract passed on SQLite, PostgreSQL 18, MySQL 8.0.44 and MariaDB 11.4.14 with SQLx 0.9.1. It covers malformed entries, replay, exact source matching, owner preservation and four concurrent imports. SQLite also exercised a database error after insertion began and verified rollback. To reproduce, run `python3 rust/tests/fixtures/catalog_batch.py target/debug/ase`. Add `--config PROFILE.toml` for a fresh, dedicated server database.
+
 ## Capture an inventory
 
 Use the target ID returned by `add`.

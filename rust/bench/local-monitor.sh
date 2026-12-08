@@ -5,6 +5,12 @@ cd /tmp
 export ASE_CONFIG=/tmp/monitor.toml
 ase=/opt/ase
 cg=/sys/fs/cgroup
+kind=${BENCH_INPUT_KIND:-oci-archive}
+case "$kind" in
+    oci-archive) fixture=/fixture/fixture.oci.tar; syft_source=oci-archive:$fixture ;;
+    directory) fixture=/fixture/project; syft_source=dir:$fixture ;;
+    *) exit 2 ;;
+esac
 test "$(cat "$cg/memory.max")" = 2147483648
 test "$(cat "$cg/memory.swap.max")" = 0
 test "$(cat "$cg/cpu.max")" = "100000 100000"
@@ -33,7 +39,7 @@ step() {
 if [ "${1:-}" = native ]; then
     export HOME=/tmp
     export SYFT_CHECK_FOR_APP_UPDATE=false GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_DB_AUTO_UPDATE=false GRYPE_DB_CACHE_DIR=/cache
-    step native_inventory /opt/syft scan oci-archive:/fixture/fixture.oci.tar -o cyclonedx-json
+    step native_inventory /opt/syft scan "$syft_source" -o cyclonedx-json
     step native_scan /opt/grype sbom:/tmp/native_inventory.json -o json
     if [ -d /evidence ]; then cp /tmp/native_scan.json /evidence/report.json; fi
     echo "native_peak_cgroup_bytes=$(cat "$cg/memory.peak")"
@@ -41,7 +47,7 @@ if [ "${1:-}" = native ]; then
     exit
 fi
 step install "$ase" init --setup "$ASE_CONFIG" --syft-archive /fixture/syft.tgz --grype-archive /fixture/grype.tgz --grype-cache /cache --enable-local-worker
-step register "$ase" add /fixture/fixture.oci.tar --source-kind oci-archive --monitor-local
+step register "$ase" add "$fixture" --source-kind "$kind" --monitor-local
 step inventory_and_scan "$ase" start --once
 cat /tmp/inventory_and_scan.json
 step evaluated "$ase" lifecycle --target 1

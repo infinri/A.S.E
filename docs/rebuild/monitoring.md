@@ -69,6 +69,8 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | GET /api/destinations | List configured notification destination names |
 | GET /api/targets/{id}/correlation | Compare current saved provider evidence and report gaps |
 | GET /api/targets/{id}/exceptions/{occurrence}?after=0 | Read one occurrence’s exception history |
+| POST /api/targets/{id}/exceptions/{occurrence} | Grant a time-limited notification exception with for_seconds, actor and reason |
+| POST /api/targets/{id}/exception-records/{exception}/revoke | Revoke the active exception with actor and reason |
 | POST /api/targets/{id}/schedule/offline | Set offline Grype assessment of the saved inventory with JSON `{"every_seconds":3600}` |
 | GET /api/targets/{id}/inventory | Read the selected normalized inventory and provenance |
 | POST /api/targets/{id}/inventory | Import raw CycloneDX or SPDX JSON, up to 16 MiB, with unknown deployment context |
@@ -221,3 +223,44 @@ user-manager configuration if the worker must survive logout. Before an
 upgrade or database cutover, stop the unit with
 `systemctl --user stop ase-monitor.service` and verify its inactive state.
 Use an explicit unit override for a custom profile or binary path.
+
+### Run the macOS worker at login
+
+Install the preview executable in an operator-owned directory and
+initialize the profile. From the extracted archive, install the supplied
+LaunchAgent in your account, using absolute executable and profile paths.
+Run these commands once after verifying `ase start --once`:
+
+```sh
+agent="$HOME/Library/LaunchAgents/org.infinri.ase.monitor.plist"
+mkdir -p "$HOME/Library/LaunchAgents"
+test ! -e "$agent" && install -m 0600 org.infinri.ase.monitor.plist "$agent"
+plutil -replace ProgramArguments.0 -string "$HOME/.local/bin/ase" "$agent"
+plutil -replace ProgramArguments.2 -string "$HOME/.ase/monitor.toml" "$agent"
+plutil -lint "$agent"
+launchctl bootstrap "gui/$(id -u)" "$agent"
+launchctl print "gui/$(id -u)/org.infinri.ase.monitor"
+```
+
+Use `launchctl bootout "gui/$(id -u)" "$agent"` before changing the
+profile or moving the database. This agent runs in the logged-in user
+domain. Each restart retains the explicit permissions in its profile.
+
+### Run the Windows worker at login
+
+Use PowerShell in the extracted directory, under the monitoring user's
+account. Pass the absolute path to the same profile used for onboarding.
+
+```powershell
+$exe = (Resolve-Path .\ase.exe).Path
+$profileFile = Join-Path $env:USERPROFILE '.ase\monitor.toml'
+.\register-worker.ps1 -Executable $exe -Profile $profileFile -DefinitionOnly
+.\register-worker.ps1 -Executable $exe -Profile $profileFile
+Start-ScheduledTask -TaskName 'A.S.E. local monitor'
+Get-ScheduledTaskInfo -TaskName 'A.S.E. local monitor'
+```
+
+The task uses an interactive logon, limited privileges and one worker
+instance. It can retry three failures at one-minute intervals. Stop and
+disable it before cutover. Use a separately managed service identity
+for unattended operation when no user is logged in.

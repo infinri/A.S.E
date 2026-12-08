@@ -139,6 +139,13 @@ enum Command {
         #[arg(long)]
         owner: Option<String>,
     },
+    /// Register missing repositories and images from a local catalog page in one transaction.
+    AddBatch {
+        file: PathBuf,
+        /// Owner for newly registered targets.
+        #[arg(long)]
+        owner: Option<String>,
+    },
     /// List a page of organization repositories or container image tags.
     Sources {
         source: String,
@@ -683,6 +690,7 @@ async fn run(cli: Cli) -> Result<()> {
             print_json(&serde_json::json!({ "database": path, "driver": "sqlite" }))
         }
         Command::Add { .. }
+        | Command::AddBatch { .. }
         | Command::Targets
         | Command::Import { .. }
         | Command::Inventory { .. }
@@ -874,6 +882,7 @@ async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Re
             command,
             Command::Init { .. }
                 | Command::Add { .. }
+                | Command::AddBatch { .. }
                 | Command::Targets
                 | Command::Import { .. }
                 | Command::Inventory { .. }
@@ -895,6 +904,7 @@ async fn run_mysql_inventory(
             command,
             Command::Init { .. }
                 | Command::Add { .. }
+                | Command::AddBatch { .. }
                 | Command::Targets
                 | Command::Import { .. }
                 | Command::Inventory { .. }
@@ -1062,6 +1072,9 @@ async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<
             )
             .await?,
         ),
+        Command::AddBatch { file, owner } => {
+            print_json(&store::bulk::register(store, &file, owner.as_deref()).await?)
+        }
         Command::Targets => print_json(&store.list_targets().await?),
         Command::Import {
             file,

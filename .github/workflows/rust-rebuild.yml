@@ -36,7 +36,9 @@ jobs:
           python3 rust/qualification/native_install.py "$executable"
       - name: Verify scoped private source acquisition against local TLS fixtures
         if: runner.os == 'Linux'
-        run: python3 rust/qualification/private_registry.py target/release/ase
+        run: |
+          python3 rust/qualification/private_registry.py target/release/ase
+          python3 rust/tests/fixtures/catalog_batch.py target/release/ase
 
       - name: Check out the previous revision for the native upgrade rehearsal
         if: github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
