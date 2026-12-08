@@ -43,6 +43,46 @@ cargo test --locked remediation
 cargo test --locked --test cli live_osv_verifies_deployed_fix_and_reopens_after_rollback -- --ignored --test-threads=1
 ```
 
+### Check a selected OSV fix against Grype
+
+Run Grype on the same selected deployed observation as the fixed OSV scan.
+The optional cross-check requires current saved reports and an explicit
+CVE or GHSA ID from the OSV record or its aliases. A Grype match for the
+package blocks resolution. Ignored findings, a matching advisory with
+an incomplete selector, and a stale catalog make the check inconclusive.
+
+```sh
+ase --config ase.toml scan --target 1 --provider grype --trusted-provider-data
+ase --config ase.toml remediate --target 1 --occurrence 42 \
+  --allow-advisory-lookup --require-grype-check
+```
+
+OSV's published fix and complete queried selectors remain the positive
+remediation proof. A successful cross-check reports
+`no_relevant_positive_match` with coverage recorded as `unknown`. The
+remediation transaction records `grype_check_scan_id` in history and rejects a decision
+when that report was superseded. Automated cross-provider reopening remains
+a separate acceptance requirement.
+
+Use the [pinned provider fixture setup](validation.md#offline-distro-advisory-provider)
+for the live check on a public npm package. The provider-specific evidence
+and transactional parity contracts are reproducible with the following
+commands.
+
+```sh
+cargo test --locked remediation
+cargo test --locked --test cli live_osv_remediation_records_current_grype_cross_check -- --ignored
+```
+
+This live fixture used the published OSV advisory for lodash and a
+verified Grype 0.122.0 cache. It passed stale-report rejection, verified
+resolution on the patched deployment, and audit history after an OSV
+evaluation reopened the rollback. The shared persistence contract passed
+on SQLite, verified-TLS PostgreSQL 17.12, MySQL 8.4.10, MariaDB 11.4.14
+LTS, and MariaDB 11.8.9. It rejects cross-check IDs from another provider,
+a prior deployed observation, or a superseded report, and retains the
+accepted scan ID through reopening.
+
 ## PostgreSQL evidence
 
 PostgreSQL migration 0006 persists the same verified OSV evidence. The

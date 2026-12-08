@@ -32,6 +32,7 @@ impl MysqlInventory {
         key: &str,
         advisory_modified: &str,
         fixed_purls: &[u8],
+        checked_grype: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, candidate.target_id).await?;
@@ -39,6 +40,7 @@ impl MysqlInventory {
             .bind(key)
             .bind(advisory_modified)
             .bind(fixed_purls)
+            .bind(checked_grype)
             .bind(candidate.target_id)
             .bind(candidate.id)
             .bind(candidate.affected_evaluation)
@@ -49,7 +51,7 @@ impl MysqlInventory {
             .await?;
         ensure!(
             written.rows_affected() == 1,
-            "selected scan or affected evidence changed during verification"
+            "selected scans or affected evidence changed during verification"
         );
         let id = i64::try_from(written.last_insert_id())
             .context("remediation ID exceeds database range")?;

@@ -45,7 +45,7 @@ struct StoredReport {
     provider_report: GrypeReport,
 }
 
-fn read_report(raw: &[u8]) -> Result<GrypeReport> {
+pub(crate) fn read_report(raw: &[u8]) -> Result<GrypeReport> {
     let stored: StoredReport =
         serde_json::from_slice(raw).context("could not read the stored Grype evidence")?;
     let report = stored.provider_report;
@@ -58,7 +58,7 @@ fn read_report(raw: &[u8]) -> Result<GrypeReport> {
     Ok(report)
 }
 
-fn require_current_catalog(report: &GrypeReport, now: DateTime<Utc>) -> Result<()> {
+pub(crate) fn require_current_catalog(report: &GrypeReport, now: DateTime<Utc>) -> Result<()> {
     let built = DateTime::parse_from_rfc3339(&report.database.built)
         .context("invalid Grype database build timestamp")?;
     let age = now.signed_duration_since(built);

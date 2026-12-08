@@ -263,7 +263,7 @@ fn grype_identity(finding: &Value) -> Option<(String, &str)> {
     ))
 }
 
-fn versioned_purl(value: &str, declared_version: Option<&str>) -> Option<String> {
+pub(crate) fn versioned_purl(value: &str, declared_version: Option<&str>) -> Option<String> {
     let purl = value.parse::<PackageUrl>().ok()?;
     let version = purl.version()?;
     (!version.is_empty() && declared_version.is_none_or(|declared| declared == version))

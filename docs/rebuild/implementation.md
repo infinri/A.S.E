@@ -451,6 +451,19 @@ operational health checks, API and dashboard, hosted delivery qualification,
 and the final V2 security and performance gates remain open. V3 begins after
 the V2 acceptance gates pass.
 
+### Cross-provider check on OSV remediation
+
+The opt-in `remediate --require-grype-check` command checks the current
+deployed Grype report for a contradiction before resolving an OSV
+occurrence. It uses the OSV advisory's published CVE or GHSA identities
+and the exact selected package evidence. The OSV fixed event remains
+mandatory, with unknown Grype coverage surfaced in the command output.
+The write atomically checks and retains the selected Grype report ID.
+New SQLite, PostgreSQL, and MySQL-protocol migrations add a nullable
+scan reference to remediation history. See the [remediation guide](remediation.md#check-a-selected-osv-fix-against-grype)
+for the shared four-database contract and live CLI replay. Cross-provider
+reopening remains an open acceptance gate.
+
 ### Verified Grype remediation for Debian
 
 Master `4177c63f` includes PRs #21–#23. Its [Rust matrix](https://github.com/infinri/A.S.E/actions/runs/47579731435)

@@ -28,6 +28,8 @@ pub struct Remediation {
     provider: String,
     affected_evaluation_id: i64,
     fixed_scan_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grype_check_scan_id: Option<i64>,
     advisory_modified: String,
     #[serde(skip)]
     fixed_purls: Vec<u8>,
@@ -37,14 +39,14 @@ pub struct Remediation {
 
 macro_rules! remediation_insert_sql {
     ($head:literal) => {
-        remediation_insert_sql!($head, "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "RETURNING id")
+        remediation_insert_sql!($head, "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$10", "BIGINT", "RETURNING id")
     };
     (mysql) => {
-        remediation_insert_sql!("snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id", "?", "?", "?", "?", "?", "?", "?", "?", "?", "")
+        remediation_insert_sql!("snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "SIGNED", "")
     };
-    ($head:literal, $p1:literal, $p2:literal, $p3:literal, $p4:literal, $p5:literal, $p6:literal, $p7:literal, $p8:literal, $p9:literal, $returning:literal) => { concat!("INSERT INTO advisory_remediations
-                (occurrence_id, package_key, affected_evaluation_id, fixed_scan_id, advisory_modified, fixed_purls)
-             SELECT occurrence.id, ", $p1, ", occurrence.last_match_evaluation_id, scan.id, ", $p2, ", ", $p3, "
+    ($head:literal, $p1:literal, $p2:literal, $p3:literal, $p4:literal, $p5:literal, $p6:literal, $p7:literal, $p8:literal, $p9:literal, $p10:literal, $integer:literal, $returning:literal) => { concat!("INSERT INTO advisory_remediations
+                (occurrence_id, package_key, affected_evaluation_id, fixed_scan_id, advisory_modified, fixed_purls, grype_check_scan_id)
+             SELECT occurrence.id, ", $p1, ", occurrence.last_match_evaluation_id, scan.id, ", $p2, ", ", $p3, ", verified.grype_scan_id
              FROM advisory_occurrences AS occurrence
              JOIN inventory_heads AS head ON head.target_id = occurrence.target_id
              JOIN inventory_snapshots AS snapshot
@@ -52,12 +54,20 @@ macro_rules! remediation_insert_sql {
              JOIN provider_scans AS scan
                ON scan.snapshot_id = snapshot.id AND scan.observation_id = head.observation_id
              JOIN inventory_observations AS observation ON observation.id = scan.observation_id
+             CROSS JOIN (SELECT CAST(", $p10, " AS ", $integer, ") AS grype_scan_id) AS verified
              WHERE occurrence.target_id = ", $p9, " AND occurrence.id = ", $p4, " AND occurrence.last_match_evaluation_id = ", $p5, "
                AND occurrence.state <> 'withdrawn' AND occurrence.provider IN ('OSV', 'grype')
                AND scan.id = ", $p6, " AND scan.provider = occurrence.provider AND observation.context = 'deployed'
                AND observation.id > ", $p7, " AND scan.id > ", $p8, "
                AND NOT EXISTS (SELECT 1 FROM provider_scans AS newer
                    WHERE newer.observation_id = observation.id AND newer.provider = scan.provider AND newer.id > scan.id)
+               AND (verified.grype_scan_id IS NULL OR (
+                   occurrence.provider = 'OSV' AND verified.grype_scan_id = (
+                       SELECT MAX(checked_scan.id) FROM provider_scans AS checked_scan
+                       WHERE checked_scan.observation_id = scan.observation_id
+                         AND checked_scan.snapshot_id = scan.snapshot_id AND checked_scan.provider = 'grype'
+                   )
+               ))
                AND NOT EXISTS (SELECT 1 FROM advisory_remediations
                    WHERE occurrence_id = occurrence.id AND reopened_evaluation_id IS NULL)
                AND NOT EXISTS (
@@ -90,6 +100,7 @@ impl Store {
         key: &str,
         advisory_modified: &str,
         fixed_purls: &[u8],
+        checked_grype: Option<i64>,
     ) -> Result<i64> {
         // This statement revalidates the affected evidence and selected fixed
         // scan under the write lock after the upstream evidence lookup.
@@ -105,9 +116,10 @@ impl Store {
         .bind(candidate.affected_observation)
         .bind(candidate.affected_scan)
         .bind(candidate.target_id)
+        .bind(checked_grype)
         .fetch_optional(&self.pool)
         .await?
-        .context("selected scan or affected evidence changed during verification")
+        .context("selected scans or affected evidence changed during verification")
     }
 
     pub async fn remediation_history(
@@ -261,7 +273,7 @@ macro_rules! history_sql {
 pub(super) const HISTORY_SQL: &str =
     history_sql!("history.*, occurrence.provider", "$1", "$2", "$3");
 pub(super) const MYSQL_HISTORY_SQL: &str = history_sql!(
-    "history.id, history.occurrence_id, CONVERT(occurrence.provider USING utf8mb4) AS provider, history.affected_evaluation_id, history.fixed_scan_id, history.advisory_modified, history.fixed_purls, CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
+    "history.id, history.occurrence_id, CONVERT(occurrence.provider USING utf8mb4) AS provider, history.affected_evaluation_id, history.fixed_scan_id, history.grype_check_scan_id, history.advisory_modified, history.fixed_purls, CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
     "?",
     "?",
     "?"
@@ -363,20 +375,61 @@ impl super::advisory::AdvisoryStore<'_> {
         advisory_modified: &str,
         fixed_purls: &[u8],
     ) -> Result<i64> {
+        self.record_remediation_with_check(
+            candidate,
+            scan,
+            key,
+            advisory_modified,
+            fixed_purls,
+            None,
+        )
+        .await
+    }
+
+    pub async fn record_remediation_with_check(
+        self,
+        candidate: &RemediationCandidate,
+        scan: &StoredScan,
+        key: &str,
+        advisory_modified: &str,
+        fixed_purls: &[u8],
+        checked_grype: Option<i64>,
+    ) -> Result<i64> {
         match self {
             Self::Sqlite(store) => {
                 store
-                    .record_remediation(candidate, scan, key, advisory_modified, fixed_purls)
+                    .record_remediation(
+                        candidate,
+                        scan,
+                        key,
+                        advisory_modified,
+                        fixed_purls,
+                        checked_grype,
+                    )
                     .await
             }
             Self::Postgres(store) => {
                 store
-                    .record_remediation(candidate, scan, key, advisory_modified, fixed_purls)
+                    .record_remediation(
+                        candidate,
+                        scan,
+                        key,
+                        advisory_modified,
+                        fixed_purls,
+                        checked_grype,
+                    )
                     .await
             }
             Self::Mysql(store) => {
                 store
-                    .record_remediation(candidate, scan, key, advisory_modified, fixed_purls)
+                    .record_remediation(
+                        candidate,
+                        scan,
+                        key,
+                        advisory_modified,
+                        fixed_purls,
+                        checked_grype,
+                    )
                     .await
             }
         }
@@ -396,8 +449,8 @@ impl super::advisory::AdvisoryStore<'_> {
     }
 }
 
-// Exercise the same stale-write, evidence, and routing guarantees on each
-// networked database. The bind marker is the only dialect difference.
+// Exercise stale-write, evidence, and routing guarantees across database
+// profiles. The bind marker is the only dialect difference.
 #[cfg(test)]
 macro_rules! exercise_remediation {
     ($store:expr, $placeholder:literal) => {{
@@ -463,16 +516,27 @@ macro_rules! exercise_remediation {
         let modified = "2026-12-04T00:00:00Z";
         assert!(
             store
-                .record_remediation(&candidate, &stale, &key, modified, proof)
+                .record_remediation(&candidate, &stale, &key, modified, proof, None)
                 .await
                 .is_err()
         );
+        let prior_grype = advisory.record_scan(&affected, crate::grype::NAME, b"{}").await?;
+        let superseded_grype = advisory.record_scan(&fixed, crate::grype::NAME, b"{}").await?;
+        let checked_grype = advisory.record_scan(&fixed, crate::grype::NAME, b"{}").await?;
+        for rejected in [current.id, prior_grype, superseded_grype] {
+            assert!(
+                store
+                    .record_remediation(&candidate, &current, &key, modified, proof, Some(rejected))
+                    .await
+                    .is_err()
+            );
+        }
         let resolved = store
-            .record_remediation(&candidate, &current, &key, modified, proof)
+            .record_remediation(&candidate, &current, &key, modified, proof, Some(checked_grype))
             .await?;
         assert!(
             store
-                .record_remediation(&candidate, &current, &key, modified, proof)
+                .record_remediation(&candidate, &current, &key, modified, proof, None)
                 .await
                 .is_err()
         );
@@ -491,6 +555,7 @@ macro_rules! exercise_remediation {
             let evaluation = evaluate(&report).await?;
             let history = store.remediation_history(target, occurrence, 0).await?;
             let reopened = &history["remediations"][0]["reopened_evaluation_id"];
+            assert_eq!(history["remediations"][0]["grype_check_scan_id"], checked_grype);
             let watermark: i64 = sqlx::query_scalar(concat!(
                 "SELECT COUNT(*) FROM notification_watermarks WHERE occurrence_id = ", $placeholder,
             ))
@@ -531,3 +596,15 @@ macro_rules! exercise_remediation {
 
 #[cfg(test)]
 pub(super) use exercise_remediation;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_remediation_fences_stale_scans_and_reopens_on_deployed_matches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("remediation.db")).await?;
+        exercise_remediation!(&store, "?")
+    }
+}
