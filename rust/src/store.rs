@@ -116,6 +116,42 @@ pub struct Store {
     pool: SqlitePool,
 }
 
+pub(crate) async fn read_inventory(
+    config: &crate::Config,
+    path: Option<&Path>,
+    target: i64,
+) -> Result<(Snapshot, crate::inventory::Inventory)> {
+    use crate::runtime::Database;
+    let db = if let Some((_, settings)) = config.mysql() {
+        Database::Mysql(mysql::MysqlInventory {
+            pool: mysql::MysqlInventory::connect(&settings.url_env, settings.tls_ca.as_deref())
+                .await?,
+        })
+    } else if let Some(settings) = config.postgres() {
+        Database::Postgres(postgres::PostgresInventory {
+            pool: postgres::PostgresInventory::connect(
+                &settings.url_env,
+                settings.tls_ca.as_deref(),
+            )
+            .await?,
+        })
+    } else {
+        let options = SqliteConnectOptions::new()
+            .filename(path.unwrap_or(config.database_path()))
+            .read_only(true);
+        Database::Sqlite(Store {
+            pool: SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await?,
+        })
+    };
+    let store = db.advisory();
+    let snapshot = crate::scan::require_snapshot(store, target).await?;
+    let raw = store.inventory_for_snapshot(snapshot.id).await?;
+    Ok((snapshot, crate::parse_inventory(&raw)?))
+}
+
 impl Store {
     pub async fn open(path: &Path) -> Result<Self> {
         // Canonicalize after creating the file so alternative paths to the same

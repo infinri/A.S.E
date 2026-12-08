@@ -28,6 +28,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 spdx-rs = "0.5.5"
+spdx-license = { package = "spdx", version = "0.13" }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "postgres", "mysql", "runtime-tokio", "tls-rustls-ring-native-roots", "migrate", "macros"] }
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
@@ -42,6 +43,7 @@ pep440_rs = "0.7"
 git2 = { version = "0.21.0", default-features = false }
 gix-packetline = { version = "0.24.2", default-features = false, features = ["blocking-io"] }
 toml_edit = { version = "0.23", features = ["serde"] }
+petgraph = { version = "0.8.3", default-features = false, features = ["graphmap", "std"] }
 
 [[test]]
 name = "cli"

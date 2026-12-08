@@ -661,3 +661,16 @@ This table supersedes the remaining-work table above. Acceptance applies to the 
 | Proposed scope exclusion requiring approval | None proposed. |
 
 V2 acceptance remains open. The existing V3 work order and external authorization boundaries remain in force.
+
+### Independent V3 inventory and risk checkpoint
+
+The V2 acceptance classifications above still apply. This checkpoint adds offline analysis that can be qualified with local evidence while owner acceptance is pending.
+
+| Capability | Implementation and evidence |
+| --- | --- |
+| Dependency analysis | Selected-snapshot dependency and reverse-dependent traversal, paths, cycles, bounded results and coverage diagnostics in CLI, API and dashboard. [Graph qualification](dependency-graph.md) |
+| License and end-of-life policy | Snapshot simulation using SPDX requirements and dated, exact-version lifecycle records. Missing or ambiguous evidence remains unknown. Both graph and policy CLI fixtures passed on SQLite and on TLS connections to PostgreSQL 18, MySQL 8.0.44 and MariaDB 11.4.14. [Policy qualification](inventory-policy.md) |
+| SSVC and CI enforcement | Offline CISA Coordinator scoring across three local mission-impact scenarios, with a fail-closed threshold. CISA's CVE-2024-25522 record with digest `d4e8b5be8839d2fdc0c18cebd3d6d28d28bf5626ae984428d62d2e7f73b676f5` yielded Track, Track* and Attend for low, medium and high impact. [Risk evidence](v3-risk-evidence.md) |
+| VEX | Read-only CycloneDX claim matching with exact advisory, versioned package identity and declared product context. The issuer remains unverified. [VEX usage](v3-risk-evidence.md) |
+
+Open V3 milestones include runtime reachability evidence, malicious-package and build provenance intelligence, organization-wide correlation, approved repository remediation, enterprise identity and isolation, SLAs, audit and restricted-network deployment qualification. The scope and release gates in the V3 work order remain in effect.
