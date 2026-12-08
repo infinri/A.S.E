@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -136,7 +137,7 @@ pub(super) async fn inventory(
             .context("pack omitted requested Git commit")?;
         let manifests = temp.path().join("manifests");
         std::fs::create_dir(&manifests)?;
-        stage_manifests(&repo, commit.tree_id(), &manifests)?;
+        stage_manifests(&repo, commit.tree_id(), &manifests, false)?;
         Ok((temp, manifests))
     })
     .await??;
@@ -147,12 +148,19 @@ pub(super) async fn inventory(
     Ok(raw)
 }
 
-fn stage_manifests(repo: &Repository, root: Oid, dest: &Path) -> Result<()> {
-    let mut trees = vec![(root, Sha256::new(), 0usize)];
+pub(crate) fn stage_manifests(
+    repo: &Repository,
+    root: Oid,
+    dest: &Path,
+    collect_paths: bool,
+) -> Result<BTreeMap<String, String>> {
+    let mut paths = BTreeMap::new();
+    let mut trees = vec![(root, Sha256::new(), Vec::<u8>::new(), 0usize)];
+    let mut path_bytes = 0usize;
     let mut entries = 0;
     let mut files = 0;
     let mut total = 0;
-    while let Some((tree_id, path, depth)) = trees.pop() {
+    while let Some((tree_id, path, prefix, depth)) = trees.pop() {
         ensure!(depth <= 64, "Git tree depth exceeds acquisition limit");
         let tree = repo.find_tree(tree_id)?;
         entries += tree.len();
@@ -162,7 +170,19 @@ fn stage_manifests(repo: &Repository, root: Oid, dest: &Path) -> Result<()> {
                 let mut child = path.clone();
                 child.update(entry.name_bytes());
                 child.update([0]);
-                trees.push((entry.id(), child, depth + 1));
+                let mut child_prefix = Vec::new();
+                if collect_paths {
+                    path_bytes =
+                        path_bytes.saturating_add(prefix.len() + entry.name_bytes().len() + 1);
+                    ensure!(
+                        path_bytes <= 32 * 1024 * 1024,
+                        "Git paths exceed CI annotation limit"
+                    );
+                    child_prefix.extend(&prefix);
+                    child_prefix.extend(entry.name_bytes());
+                    child_prefix.push(b'/');
+                }
+                trees.push((entry.id(), child, child_prefix, depth + 1));
                 continue;
             }
             let Ok(name) = entry.name() else { continue };
@@ -197,7 +217,16 @@ fn stage_manifests(repo: &Repository, root: Oid, dest: &Path) -> Result<()> {
                     && total <= 32 * 1024 * 1024,
                 "Git manifest exceeds acquisition limits"
             );
-            let dir = dest.join(format!("{:x}", path.clone().finalize()));
+            let staged = format!("{:x}", path.clone().finalize());
+            let dir = dest.join(&staged);
+            if collect_paths && let Ok(prefix) = std::str::from_utf8(&prefix) {
+                path_bytes = path_bytes.saturating_add(prefix.len() + name.len());
+                ensure!(
+                    path_bytes <= 32 * 1024 * 1024,
+                    "Git paths exceed CI annotation limit"
+                );
+                paths.insert(format!("{staged}/{name}"), format!("{prefix}{name}"));
+            }
             std::fs::create_dir_all(&dir)?;
             std::fs::File::create_new(dir.join(name))?
                 .write_all(repo.find_blob(entry.id())?.content())?;
@@ -207,5 +236,5 @@ fn stage_manifests(repo: &Repository, root: Oid, dest: &Path) -> Result<()> {
         files > 0,
         "Git commit contains no supported regular dependency manifests"
     );
-    Ok(())
+    Ok(paths)
 }

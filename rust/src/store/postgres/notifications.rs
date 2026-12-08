@@ -194,7 +194,8 @@ pub(super) async fn route_evaluation(
                  INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority)
                  SELECT occurrence.id, $1, ranks.value::bigint
                  FROM advisory_occurrences AS occurrence
-                 JOIN jsonb_each_text($2::text::jsonb) AS ranks ON ranks.key = occurrence.advisory_id
+                 JOIN jsonb_each($2::text::jsonb) AS packages ON packages.key = occurrence.advisory_id
+                 JOIN jsonb_each_text(packages.value) AS ranks ON ranks.key = occurrence.purl
                  WHERE occurrence.last_match_evaluation_id = $3 AND occurrence.state = 'observed'
                    AND ranks.value::bigint >= $4
                    AND NOT EXISTS (
@@ -256,7 +257,10 @@ mod tests {
             withdrawn: false,
         };
         let routes = toml::from_str("[team]\np1 = ['security']\np0 = ['pager']")?;
-        let rank = std::collections::BTreeMap::from([("FIXTURE-1", 1)]);
+        let rank = std::collections::BTreeMap::from([(
+            "FIXTURE-1",
+            std::collections::BTreeMap::from([(purl, 1)]),
+        )]);
         let routing = || RoutingEvidence {
             routes: &routes,
             priorities: &rank,

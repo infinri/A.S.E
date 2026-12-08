@@ -222,6 +222,25 @@ def qualify(binary, root, config, syft=None):
             watch = ["start", "--once", "--watch-organization", "github:team"]
             assert run(*watch)[0]["created"] == 1
             assert run(*watch)[0]["already_registered"] == 1
+            sync = ["sync-repositories", "github:team", "--owner", "routing", "--allow-source-lookup"]
+            routes["/orgs/team/repos?type=all&sort=full_name&per_page=100&page=1"] = encode(
+                [{"full_name": "team/example"}] + [{"full_name": f"team/repo-{i}"} for i in range(99)])
+            routes["/orgs/team/repos?type=all&sort=full_name&per_page=100&page=2"] = encode(
+                [{"full_name": "team/last"}])
+            pages = run(*sync)["pages"]
+            assert [p["created"] for p in pages] == [99, 1], pages
+            assert [p["already_registered"] for p in run(*sync)["pages"]] == [100, 1]
+            owners = {t["source"]: t["owner"] for t in run("targets")}
+            assert owners["github:team/last"] == "routing" and owners["github:team/example"] is None
+            gitlab = ["sync-repositories", "gitlab:team", "--owner", "routing",
+                      "--include-subgroups", "--allow-source-lookup"]
+            run(*gitlab, error="exact requested source")
+            env["ASE_SOURCE_SCOPE"] = "gitlab:team"
+            page = "/api/v4/groups/team/projects?include_subgroups=true&with_shared=false&order_by=id&sort=asc&per_page=100&page=1"
+            routes[page] = encode([{"path_with_namespace": "team/sub/project"}])
+            assert run(*gitlab)["pages"][0]["created"] == 1
+            routes[page] = encode([{"path_with_namespace": "team-foreign/project"}])
+            run(*gitlab, error="outside requested GitLab group")
             for source in ["github:team/example", "gitlab:team/example", "bitbucket:team/example",
                            "azure:team/project/example"]:
                 registered = run("add", source)

@@ -1,0 +1,769 @@
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::priority::Assessment;
+use crate::store::StoredScan;
+
+#[derive(Args)]
+pub struct Options {
+    /// Simulate a versioned business priority policy.
+    #[arg(long, requires = "context")]
+    risk_policy: Option<PathBuf>,
+    /// Replay the policy blob from this full Git commit SHA-1.
+    #[arg(long, requires = "risk_policy")]
+    policy_commit: Option<String>,
+    /// Local policy repository, defaults to the working directory.
+    #[arg(long, requires = "policy_commit")]
+    policy_repository: Option<PathBuf>,
+    /// Reviewed deployment evidence for this simulation.
+    #[arg(long, requires = "risk_policy")]
+    context: Option<PathBuf>,
+    /// Owner-verified CVE record for the CVE and mission in the context.
+    #[arg(long, requires = "context")]
+    ssvc_record: Option<PathBuf>,
+    /// Operator-supplied govulncheck JSON stream for the exact Go coordinates in context.
+    #[arg(long, requires = "context")]
+    govulncheck: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    version: String,
+    vex_publisher: Option<Publisher>,
+    rules: Vec<Rule>,
+}
+
+impl Policy {
+    fn uses_portfolio(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule.when.min_affected_projects.is_some())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    name: String,
+    priority: Urgency,
+    when: Conditions,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+enum Urgency {
+    P1,
+    P0,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Impact {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Deployment {
+    Development,
+    Test,
+    Staging,
+    Production,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+enum Decision {
+    Track,
+    #[serde(rename = "Track*")]
+    TrackStar,
+    Attend,
+    Act,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Conditions {
+    business_criticality: Option<Impact>,
+    deployment: Option<Deployment>,
+    internet_exposed: Option<bool>,
+    reachable: Option<bool>,
+    compensating_control_verified: Option<bool>,
+    remediation_available: Option<bool>,
+    min_affected_projects: Option<u64>,
+    ssvc: Option<Decision>,
+    publisher_reports_exploitable: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    business_criticality: Option<Impact>,
+    deployment: Option<Deployment>,
+    internet_exposed: Option<bool>,
+    reachable: Option<bool>,
+    compensating_control_verified: Option<bool>,
+    remediation_available: Option<bool>,
+    affected_projects: Option<u64>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    portfolio: Option<crate::store::exposure::ConfirmedExposure>,
+    #[serde(skip_serializing)]
+    signed_vex: Option<SignedVex>,
+    go_component: Option<GoComponent>,
+    cve: Option<String>,
+    mission: Option<Impact>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct GoComponent {
+    advisory: String,
+    module: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publisher {
+    public_key: String,
+    product_purl: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedVex {
+    document: String,
+    signature_hex: String,
+    inventory: Box<serde_json::value::RawValue>,
+    package_purl: String,
+}
+
+fn verify_vex(policy: &Policy, ctx: &Evidence, bundle: &SignedVex) -> Result<Value> {
+    let publisher = policy
+        .vex_publisher
+        .as_ref()
+        .context("signed VEX requires a policy publisher")?;
+    let advisory = ctx
+        .cve
+        .as_deref()
+        .filter(|id| crate::intelligence::is_cve(id))
+        .context("VEX policy requires an exact CVE")?;
+    let signature = &bundle.signature_hex;
+    ensure!(
+        signature.len() == 128 && signature.bytes().all(|b| b.is_ascii_hexdigit()),
+        "supply a 64-byte hexadecimal VEX signature"
+    );
+    let signature = (0..128)
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&signature[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()?;
+    let signer = crate::vex::authenticate(
+        bundle.document.as_bytes(),
+        &publisher.public_key,
+        &signature,
+    )?;
+    let inventory_raw = bundle.inventory.get().as_bytes();
+    let inventory = crate::parse_inventory(inventory_raw)?;
+    let evidence = crate::vex::evaluate(&inventory, bundle.document.as_bytes(), advisory)?;
+    let product: packageurl::PackageUrl<'_> = publisher.product_purl.parse()?;
+    let package: packageurl::PackageUrl<'_> = bundle.package_purl.parse()?;
+    ensure!(
+        product.version().is_some() && package.version().is_some(),
+        "policy requires versioned product and component package URLs"
+    );
+    let package_id = package.to_string();
+    let product_id = product.to_string();
+    let go_matches = ctx.go_component.as_ref().is_none_or(|g| {
+        let module = match package.namespace() {
+            Some(ns) => format!("{ns}/{}", package.name()),
+            None => package.name().to_owned(),
+        };
+        package.ty() == "golang"
+            && module == g.module
+            && package.version() == Some(g.version.as_str())
+    });
+    let mut states = std::collections::BTreeSet::new();
+    let mut unresolved = false;
+    for statement in evidence["statements"].as_array().into_iter().flatten() {
+        if !statement["rejected"].is_null() {
+            continue;
+        }
+        if statement["target_specified"] != true {
+            unresolved = true;
+        }
+        for affected in statement["affects"].as_array().into_iter().flatten() {
+            let reference = affected["ref"].as_str().unwrap_or_default();
+            let target = &evidence["package_references"][reference];
+            if target.is_null() {
+                unresolved = true;
+            }
+            if target != &package_id {
+                continue;
+            }
+            if affected["match"] == "package_identity_match" {
+                states.insert(
+                    statement["state"]
+                        .as_str()
+                        .context("missing matched VEX state")?,
+                );
+            } else {
+                unresolved = true;
+            }
+        }
+    }
+    let matched_product =
+        evidence["document_subject"] == product_id && evidence["selected_subject"] == product_id;
+    let state = if matched_product && go_matches && !unresolved && states.len() == 1 {
+        states.first().copied()
+    } else {
+        None
+    };
+    let exploitable = match state {
+        Some("exploitable") => Some(true),
+        Some("resolved" | "resolved_with_pedigree" | "not_affected" | "false_positive") => {
+            Some(false)
+        }
+        _ => None,
+    };
+    Ok(
+        json!({"signer_sha256":signer,"document_sha256":evidence["document_sha256"],
+        "inventory_sha256":format!("{:x}",Sha256::digest(inventory_raw)),"product_purl":product_id,"package_purl":package_id,
+        "matched_product":matched_product,"matched_go_context":go_matches,"states":states,"unresolved":unresolved,
+        "selected_state":state,"publisher_reports_exploitable":exploitable}),
+    )
+}
+
+fn evaluate(
+    policy: &Policy,
+    evidence: &Evidence,
+    baseline: &Assessment,
+    ssvc: &Value,
+    vex: &Value,
+) -> Result<Value> {
+    ensure!(!policy.version.trim().is_empty(), "supply a policy version");
+    let decision: Option<Decision> = serde_json::from_value(ssvc["decision"].clone())?;
+    let mut urgency = match baseline.urgent_rank() {
+        Some(2) => Some(Urgency::P0),
+        Some(1) => Some(Urgency::P1),
+        _ => None,
+    };
+    let publisher_reports_exploitable = vex["publisher_reports_exploitable"].as_bool();
+    let mut pending = None;
+    let mut rules = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    for rule in &policy.rules {
+        ensure!(
+            !rule.name.trim().is_empty() && names.insert(&rule.name),
+            "rule names must be nonempty and unique"
+        );
+        let w = &rule.when;
+        let mut tests = Vec::new();
+        fn compare<T: PartialEq>(
+            tests: &mut Vec<(&'static str, Option<bool>)>,
+            field: &'static str,
+            expected: &Option<T>,
+            observed: &Option<T>,
+        ) {
+            if let Some(value) = expected {
+                tests.push((field, observed.as_ref().map(|actual| actual == value)));
+            }
+        }
+        compare(
+            &mut tests,
+            "business_criticality",
+            &w.business_criticality,
+            &evidence.business_criticality,
+        );
+        compare(
+            &mut tests,
+            "deployment",
+            &w.deployment,
+            &evidence.deployment,
+        );
+        compare(
+            &mut tests,
+            "internet_exposed",
+            &w.internet_exposed,
+            &evidence.internet_exposed,
+        );
+        compare(&mut tests, "reachable", &w.reachable, &evidence.reachable);
+        compare(
+            &mut tests,
+            "compensating_control_verified",
+            &w.compensating_control_verified,
+            &evidence.compensating_control_verified,
+        );
+        compare(
+            &mut tests,
+            "remediation_available",
+            &w.remediation_available,
+            &evidence.remediation_available,
+        );
+        compare(&mut tests, "ssvc", &w.ssvc, &decision);
+        compare(
+            &mut tests,
+            "publisher_reports_exploitable",
+            &w.publisher_reports_exploitable,
+            &publisher_reports_exploitable,
+        );
+        if let Some(minimum) = w.min_affected_projects {
+            tests.push((
+                "affected_projects",
+                match &evidence.portfolio {
+                    Some(count) => count.minimum.and_then(|n| (n >= minimum).then_some(true)),
+                    None => evidence.affected_projects.map(|n| n >= minimum),
+                },
+            ));
+        }
+        ensure!(!tests.is_empty(), "rule {} requires a condition", rule.name);
+        let status = if tests.iter().any(|(_, observed)| *observed == Some(false)) {
+            "unmatched"
+        } else if tests.iter().any(|(_, observed)| observed.is_none()) {
+            pending = pending.max(Some(rule.priority));
+            "unknown"
+        } else {
+            urgency = urgency.max(Some(rule.priority));
+            "matched"
+        };
+        rules.push(
+            json!({"name":rule.name,"status":status,"priority":rule.priority,
+            "when":w,"conditions":tests.into_iter().collect::<std::collections::BTreeMap<_,_>>() }),
+        );
+    }
+    let priority = match urgency {
+        Some(level) => json!(level),
+        None if pending.is_some() => json!("undetermined"),
+        None => serde_json::to_value(baseline)?["priority"].clone(),
+    };
+    Ok(
+        json!({"baseline":baseline,"policy_version":policy.version,"evidence":evidence,
+        "ssvc":ssvc,"rules":rules,"priority":priority,"possible_higher_policy_priority":pending.filter(|p| Some(*p) > urgency)}),
+    )
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Activation {
+    pub target: i64,
+    pub observation: i64,
+    pub advisory: String,
+    pub package_purl: Option<String>,
+    evidence: Option<PinnedEvidence>,
+    approved_by: String,
+    evidence_reference: String,
+    expires_at: String,
+    policy: String,
+    context: DeploymentFacts,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DeploymentFacts {
+    compensating_control_verified: Option<bool>,
+    remediation_available: Option<bool>,
+    business_criticality: Option<Impact>,
+    deployment: Option<Deployment>,
+    internet_exposed: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PinnedEvidence {
+    file: PathBuf,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderEvidence {
+    cve: Option<String>,
+    mission: Option<Impact>,
+    ssvc_record: Option<Box<serde_json::value::RawValue>>,
+    go_advisory: Option<String>,
+    govulncheck: Option<String>,
+    vex_document: Option<String>,
+    vex_signature_hex: Option<String>,
+}
+
+impl Activation {
+    pub(crate) fn uses_portfolio(&self) -> bool {
+        serde_json::from_str::<Policy>(&self.policy).is_ok_and(|p| p.uses_portfolio())
+    }
+
+    pub fn apply(
+        &self,
+        scan: &StoredScan,
+        now: i64,
+        advisory: &crate::providers::Advisory,
+        inventory: Option<&[u8]>,
+        portfolio: Option<&crate::store::exposure::ConfirmedExposure>,
+        baseline: &mut Assessment,
+    ) -> Value {
+        let digest = format!("{:x}", Sha256::digest(self.policy.as_bytes()));
+        let mut review = json!({"target":self.target,"observation":self.observation,"advisory":self.advisory,
+            "approved_by":self.approved_by,"evidence_reference":self.evidence_reference,"expires_at":self.expires_at,
+            "context":self.context,"policy_sha256":digest,"package_purl":self.package_purl,
+            "evidence_sha256":self.evidence.as_ref().map(|p| &p.sha256)});
+        review["binding_sha256"] = json!(format!("{:x}", Sha256::digest(review.to_string())));
+        let checked = || -> Result<Value> {
+            ensure!(
+                !self.approved_by.trim().is_empty() && !self.evidence_reference.trim().is_empty(),
+                "deployment review is incomplete"
+            );
+            let expires = chrono::DateTime::parse_from_rfc3339(&self.expires_at)
+                .context("invalid review expiry")?;
+            ensure!(expires.timestamp() > now, "deployment review expired");
+            ensure!(
+                self.observation == scan.provenance.id && scan.provenance.context == "deployed",
+                "deployed observation does not match review"
+            );
+            ensure!(
+                self.package_purl.is_some()
+                    || (self.context.compensating_control_verified.is_none()
+                        && self.context.remediation_available.is_none()),
+                "reviewed control and remediation facts require an exact package URL"
+            );
+            if let Some(purl) = &self.package_purl {
+                let selected =
+                    crate::parse_inventory(inventory.context("missing deployed inventory")?)?;
+                ensure!(
+                    selected
+                        .subject
+                        .iter()
+                        .chain(&selected.components)
+                        .any(|c| c.purl.as_ref() == Some(purl)),
+                    "package is absent from this deployed snapshot"
+                );
+            }
+            let mut context: Evidence =
+                serde_json::from_value(serde_json::to_value(&self.context)?)?;
+            let policy: Policy = serde_json::from_str(&self.policy)?;
+            if policy.uses_portfolio() {
+                context.portfolio = portfolio.cloned();
+            }
+            let Some(pinned) = &self.evidence else {
+                return evaluate(&policy, &context, baseline, &Value::Null, &Value::Null);
+            };
+            let purl = self
+                .package_purl
+                .as_deref()
+                .context("provider evidence needs an exact package URL")?;
+            let package: packageurl::PackageUrl<'_> = purl.parse()?;
+            let version = package.version().context("expected versioned package")?;
+            ensure!(
+                pinned.file.is_absolute(),
+                "evidence file requires an absolute operator path"
+            );
+            let bytes = crate::input::read_limited(&pinned.file, 512 * 1024).map_err(|_| {
+                anyhow::anyhow!("reviewed evidence file is unavailable or exceeds 512 KiB")
+            })?;
+            ensure!(
+                format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&pinned.sha256),
+                "reviewed evidence digest mismatch"
+            );
+            let bundle: ProviderEvidence = serde_json::from_slice(&bytes)?;
+            let identifies =
+                |id: &str| advisory.id == id || advisory.aliases.iter().any(|alias| alias == id);
+            if let Some(cve) = &bundle.cve {
+                ensure!(
+                    crate::intelligence::is_cve(cve) && identifies(cve),
+                    "provider CVE does not match this OSV advisory"
+                );
+                context.cve = Some(cve.clone());
+            }
+            context.mission = bundle.mission;
+            if bundle.govulncheck.is_some() {
+                let id = bundle
+                    .go_advisory
+                    .as_deref()
+                    .context("govulncheck requires the reviewed Go advisory")?;
+                ensure!(
+                    package.ty() == "golang"
+                        && identifies(id)
+                        && package.qualifiers().is_empty()
+                        && package.subpath().is_none(),
+                    "Go report does not identify this OSV advisory and Go package"
+                );
+                let module = package.namespace().map_or_else(
+                    || package.name().to_owned(),
+                    |ns| format!("{ns}/{}", package.name()),
+                );
+                context.go_component = Some(GoComponent {
+                    advisory: id.to_owned(),
+                    module,
+                    version: version.to_owned(),
+                });
+            }
+            if bundle.vex_document.is_some() || bundle.vex_signature_hex.is_some() {
+                let selected: Box<serde_json::value::RawValue> =
+                    serde_json::from_slice(inventory.context("missing deployed inventory")?)?;
+                context.signed_vex = Some(SignedVex {
+                    document: bundle.vex_document.context("missing VEX document")?,
+                    signature_hex: bundle.vex_signature_hex.context("missing VEX signature")?,
+                    inventory: selected,
+                    package_purl: purl.to_owned(),
+                });
+            }
+            assess_evidence(
+                &policy,
+                context,
+                bundle.ssvc_record.as_ref().map(|r| r.get().as_bytes()),
+                bundle.govulncheck.as_deref().map(str::as_bytes),
+                baseline,
+            )
+        };
+        match checked() {
+            Ok(decision) => {
+                baseline.apply_business_priority(decision["priority"].as_str());
+                json!({"status":"evaluated","review":review,"decision":decision})
+            }
+            Err(reason) => {
+                json!({"status":"unapplied","reason":reason.to_string(),"review":review})
+            }
+        }
+    }
+}
+
+fn committed_policy(repo: &Path, commit: &str, path: &Path) -> Result<Vec<u8>> {
+    ensure!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "supply a full policy commit SHA-1"
+    );
+    ensure!(
+        path.components().all(|c| matches!(c, Component::Normal(_))),
+        "supply a repository-relative policy path"
+    );
+    let repository = git2::Repository::open(repo)?;
+    let commit = repository.find_commit(git2::Oid::from_str(commit)?)?;
+    let entry = commit.tree()?.get_path(path)?;
+    ensure!(
+        matches!(entry.filemode(), 0o100644 | 0o100755),
+        "policy must be a regular Git blob"
+    );
+    let (size, _) = repository.odb()?.read_header(entry.id())?;
+    ensure!(size <= crate::MAX_SBOM_BYTES, "policy exceeds input limit");
+    Ok(repository.find_blob(entry.id())?.content().to_vec())
+}
+
+pub fn run(options: Options, baseline: Assessment) -> Result<()> {
+    let Some(policy) = options.risk_policy else {
+        return crate::print_json(&baseline);
+    };
+    let policy = match options.policy_commit.as_deref() {
+        Some(commit) => committed_policy(
+            options
+                .policy_repository
+                .as_deref()
+                .unwrap_or(Path::new(".")),
+            commit,
+            &policy,
+        )?,
+        None => crate::input::read_limited(&policy, crate::MAX_SBOM_BYTES)?,
+    };
+    let context = crate::input::read_limited(
+        &options.context.context("supply deployment context")?,
+        crate::MAX_SBOM_BYTES,
+    )?;
+    let record = options
+        .ssvc_record
+        .map(|path| crate::input::read_limited(&path, crate::MAX_SBOM_BYTES))
+        .transpose()?;
+    let go_report = options
+        .govulncheck
+        .map(|path| crate::input::read_limited(&path, crate::MAX_SBOM_BYTES))
+        .transpose()?;
+    let mut report = simulate(
+        &policy,
+        &context,
+        record.as_deref(),
+        go_report.as_deref(),
+        baseline,
+    )?;
+    if let Some(commit) = options.policy_commit {
+        report["policy_commit"] = json!(commit.to_ascii_lowercase());
+    }
+    crate::print_json(&report)
+}
+
+pub(crate) fn simulate(
+    policy: &[u8],
+    context: &[u8],
+    record: Option<&[u8]>,
+    go_report: Option<&[u8]>,
+    baseline: Assessment,
+) -> Result<Value> {
+    let mut report = assess_evidence(
+        &serde_json::from_slice(policy)?,
+        serde_json::from_slice(context)?,
+        record,
+        go_report,
+        &baseline,
+    )?;
+    report["policy_sha256"] = json!(format!("{:x}", Sha256::digest(policy)));
+    report["context_sha256"] = json!(format!("{:x}", Sha256::digest(context)));
+    Ok(report)
+}
+
+fn assess_evidence(
+    policy: &Policy,
+    mut evidence: Evidence,
+    record: Option<&[u8]>,
+    go_report: Option<&[u8]>,
+    baseline: &Assessment,
+) -> Result<Value> {
+    let mut reachability = Value::Null;
+    if let Some(raw) = go_report {
+        ensure!(
+            evidence.reachable.is_none(),
+            "supply a provider report or an operator reachability assertion"
+        );
+        let component = evidence
+            .go_component
+            .as_ref()
+            .context("govulncheck requires context.go_component")?;
+        reachability = crate::reachability::evaluate(
+            raw,
+            &component.advisory,
+            &component.module,
+            &component.version,
+        )?;
+        let same_advisory = evidence.cve.as_deref().is_none_or(|cve| {
+            component.advisory == cve
+                || reachability["aliases"]
+                    .as_array()
+                    .is_some_and(|aliases| aliases.iter().any(|id| id == cve))
+        });
+        if !same_advisory {
+            reachability["risk_context_match"] = json!("unconfirmed_cve_alias");
+        } else if reachability["reachability"] == "provider_reported_called" {
+            evidence.reachable = Some(true);
+        }
+    }
+    let ssvc = if let Some(bytes) = record {
+        let mission = serde_json::to_value(&evidence.mission)?;
+        crate::ssvc::evaluate_bytes(
+            bytes,
+            evidence
+                .cve
+                .as_deref()
+                .context("SSVC record requires context.cve")?,
+            mission.as_str(),
+        )?
+    } else {
+        Value::Null
+    };
+    let vex = evidence
+        .signed_vex
+        .as_ref()
+        .map(|bundle| verify_vex(policy, &evidence, bundle))
+        .transpose()?
+        .unwrap_or(Value::Null);
+    let mut report = evaluate(policy, &evidence, baseline, &ssvc, &vex)?;
+    report["publisher_vex"] = vex;
+    report["reachability_report"] = reachability;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Advisory;
+    use crate::store::Provenance;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn deployment_requires_provider_confirmed_cve_and_signed_product_for_ssvc_and_vex() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("review.json");
+        let cve = "CVE-2024-12345";
+        let package = "pkg:cargo/dep@1";
+        let product = "pkg:cargo/service@3";
+        let inventory = json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+            "metadata":{"component":{"type":"application","name":"service","bom-ref":"service","purl":product}},
+            "components":[{"type":"library","name":"dep","bom-ref":"dep","purl":package}]});
+        let mut vex = inventory.clone();
+        vex["vulnerabilities"] =
+            json!([{"id":cve,"analysis":{"state":"exploitable"},"affects":[{"ref":"dep"}]}]);
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[91; 32]).unwrap();
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let record = json!({"dataType":"CVE_RECORD","dataVersion":"5.1","cveMetadata":{"cveId":cve,"state":"PUBLISHED"},
+            "containers":{"adp":[{"providerMetadata":{"orgId":"134c704f-9b21-4f2e-91b3-4a467353bcc0"},"metrics":[{
+                "other":{"type":"ssvc","content":{"id":cve,"role":"CISA Coordinator","version":"2.0.3","timestamp":"2024-08-01T00:00:00Z",
+                "options":[{"Exploitation":"none"},{"Automatable":"no"},{"Technical Impact":"total"}]}}}]}]}});
+        let bundle = json!({"cve":cve,"mission":"high","ssvc_record":record,"vex_document":vex.to_string(),
+            "vex_signature_hex":hex(signer.sign(vex.to_string().as_bytes()).as_ref())});
+        let bytes = serde_json::to_vec(&bundle)?;
+        std::fs::write(&path, &bytes)?;
+        let policy = json!({"version":"live-verified","vex_publisher":{"product_purl":product,"public_key":hex(signer.public_key().as_ref())},
+            "rules":[{"name":"verified publisher and mission","priority":"p0","when":{"publisher_reports_exploitable":true,"ssvc":"Track*"}}]});
+        let activation: Activation = serde_json::from_value(
+            json!({"target":12,"observation":32,"advisory":"OSV-1",
+            "approved_by":"team","evidence_reference":"review/45","package_purl":package,
+            "evidence":{"file":path,"sha256":format!("{:x}",Sha256::digest(&bytes))},"expires_at":"2100-01-01T00:00:00Z",
+            "policy":policy.to_string(),"context":{}}),
+        )?;
+        let scan = StoredScan {
+            id: 1,
+            snapshot_id: 4,
+            provider: "OSV".into(),
+            report: vec![],
+            completed_at: "".into(),
+            current_inventory: true,
+            current_provenance: true,
+            provenance: Provenance {
+                id: 32,
+                origin: "import".into(),
+                context: "deployed".into(),
+                first_recorded_at: "".into(),
+            },
+        };
+        let mut advisory = Advisory {
+            id: "OSV-1".into(),
+            aliases: vec![cve.into()],
+            modified: "".into(),
+            withdrawn: None,
+            severity: vec![],
+        };
+        let run = |a: &Advisory, i: &Value| -> Result<_> {
+            let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
+            let decision = activation.apply(
+                &scan,
+                1,
+                a,
+                Some(&serde_json::to_vec(i)?),
+                None,
+                &mut baseline,
+            );
+            Ok((decision, baseline.urgent_rank()))
+        };
+        let (result, rank) = run(&advisory, &inventory)?;
+        assert_eq!(rank, Some(2));
+        assert_eq!(result["decision"]["ssvc"]["decision"], "Track*");
+        assert_eq!(
+            result["decision"]["publisher_vex"]["selected_state"],
+            "exploitable"
+        );
+        let mut different_product = inventory.clone();
+        different_product["metadata"]["component"]["purl"] = json!("pkg:cargo/service@4");
+        assert_eq!(run(&advisory, &different_product)?.1, None);
+        advisory.aliases.clear();
+        let (decision, rank) = run(&advisory, &inventory)?;
+        assert_eq!(rank, None);
+        assert_eq!(decision["status"], "unapplied");
+        assert!(
+            decision["reason"]
+                .as_str()
+                .unwrap()
+                .contains("OSV advisory")
+        );
+        Ok(())
+    }
+}

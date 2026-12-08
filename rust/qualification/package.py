@@ -19,6 +19,12 @@ def prepare(binary, output, root=None, notices=()):
                   "windows":"register-worker.ps1"}.get(system)
     if supervisor:
         files.append((root / "rust/packaging" / supervisor, supervisor))
+    exporter = root / "bin/ase-export-evidence"
+    extras = [root / "SECURITY.md", exporter, root / "rust/integrations/oauth2-proxy.yaml",
+              root / "rust/integrations/oauth2-proxy-operator.yaml"]
+    if system == "linux":
+        extras.extend(sorted((root / "rust/integrations/systemd").glob("*.service")))
+    files.extend((p, p.relative_to(root).as_posix()) for p in extras if p.is_file())
     files.extend(notices)
     machine = platform.machine().lower()
     name = f"ase-{system}-{machine}"
@@ -29,7 +35,7 @@ def prepare(binary, output, root=None, notices=()):
             for path, member in files:
                 entry = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
                 entry.create_system = 3
-                entry.external_attr = (0o100755 if path == binary else 0o100644) << 16
+                entry.external_attr = (0o100755 if path in (binary, exporter) else 0o100644) << 16
                 entry.compress_type = zipfile.ZIP_DEFLATED
                 with path.open("rb") as source, package.open(entry, "w") as target:
                     shutil.copyfileobj(source, target)
@@ -39,7 +45,7 @@ def prepare(binary, output, root=None, notices=()):
             with tarfile.open(mode="w", fileobj=compressed) as package:
                 for path, member in files:
                     entry = tarfile.TarInfo(member)
-                    entry.mode = 0o755 if path == binary else 0o644
+                    entry.mode = 0o755 if path in (binary, exporter) else 0o644
                     entry.size = path.stat().st_size
                     with path.open("rb") as source:
                         package.addfile(entry, source)

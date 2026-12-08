@@ -1,8 +1,9 @@
 "use strict";
+let role = "";
 const el = id => document.getElementById(id);
 let token = "", generation = 0, profileSettings = null;
 async function api(path, options = {}) {
-  const response = await fetch("/api/" + path, {...options, headers: {...options.headers, Authorization: "Bearer " + token}});
+  const response = await fetch("/api/" + path, {...options, headers: {...options.headers, ...(token ? {Authorization: "Bearer " + token} : {})}});
   if (options.allowMissing && response.status === 404) return null;
   if (response.status === 401) throw new Error("Access denied. Reconnect with the operator token.");
   if (!response.ok) throw new Error("Request failed (HTTP " + response.status + ").");
@@ -123,16 +124,19 @@ function dependencyGraph(container, target, snapshot, current) {
   button(panel, "Explore dependency graph", () => draw({}));
 }
 async function detail() {
+  el("inventoryPolicyResult").textContent = "";
   const current = ++generation, target = el("target").value, container = el("detail");
   container.replaceChildren();
-  el("importForm").hidden = !target; el("importNote").hidden = !target;
+  el("inventoryPolicyControls").hidden = true;
+  el("importForm").hidden = el("importNote").hidden = !target || role !== "operator";
   el("sbom").value = "";
   if (!target) return;
   el("status").textContent = "Loading target…";
   try {
-    const [life, schedule, inventory] = await Promise.all([api("targets/" + target + "/lifecycle"), api("targets/" + target + "/schedule"), api("targets/" + target + "/inventory", {allowMissing:true})]);
+    const [life, schedule, inventory] = await Promise.all([api("targets/" + target + "/lifecycle"), role === "project_auditor" ? null : api("targets/" + target + "/schedule"), api("targets/" + target + "/inventory", {allowMissing:true})]);
     if (current !== generation) return;
     if (inventory) {
+      el("inventoryPolicyControls").hidden = role !== "operator";
       const components = inventory.inventory.components;
       const inventoryView = document.createElement("section"); container.append(inventoryView);
       function inventoryPage(offset) {
@@ -161,7 +165,24 @@ async function detail() {
     function findingsPage(page) {
       const rows = page.occurrences.map(row => {
         const action = document.createElement("span");
-        button(action, row.remediation_status || "View history", () => showHistory(row));
+        if (role !== "project_auditor") button(action, row.remediation_status || "View history", () => showHistory(row));
+        if (role !== "project_auditor") button(action, "Exposure across targets", async () => {
+          async function page(after) {
+            const query = new URLSearchParams({advisory: row.advisory_id, after});
+            const report = await api("exposure?" + query);
+            if (current !== generation) return;
+            evidence(history, "Exposure for " + row.advisory_id, report);
+            if (report.next_after) button(history, "More exposure", async control => {
+              await page(report.next_after); control.remove();
+            });
+          }
+          await page(0);
+        });
+        if (row.purl) button(action, "Plan update", async () => {
+          const query = new URLSearchParams({advisory: row.advisory_id, purl: row.purl});
+          const plan = await api("targets/" + target + "/remediation-plan?" + query);
+          if (current === generation) evidence(history, "Dependency update plan", plan);
+        });
         const exceptions = document.createElement("span");
         async function showExceptions(after = 0) {
           const data = await api("targets/" + target + "/exceptions/" + row.id + "?after=" + after);
@@ -171,9 +192,9 @@ async function detail() {
             await showExceptions(data.next_after); control.remove();
           });
         }
-        button(exceptions, row.active_exception_id ? "Active exception" : "Exception history", async control => {
+        if (role !== "project_auditor") button(exceptions, row.active_exception_id ? "Active exception" : "Exception history", async control => {
           await showExceptions(); control.remove();
-          if (current === generation) exceptionForm(exceptions, row, target);
+          if (current === generation && role === "operator") exceptionForm(exceptions, row, target);
         });
         return [row.advisory_id,row.purl,row.provider,row.state,action,exceptions];
       });
@@ -191,10 +212,22 @@ async function detail() {
       control.remove();
     });
     const assessed = life.evaluation?.report?.advisories;
-    if (Array.isArray(assessed)) table(container, "Evaluated risk", ["Advisory","Priority","Reason"],
-      assessed.map(row => [row.display_id,row.assessment?.priority,row.assessment?.reason]));
+    if (Array.isArray(assessed)) table(container, "Evaluated risk", ["Advisory","Scope","Priority","Reason"],
+      assessed.flatMap(row => [
+        [row.display_id, "Target", row.assessment?.priority, row.assessment?.reason],
+        ...Object.entries(row.package_policies || {}).map(([purl, policy]) =>
+          [row.display_id, purl, policy.assessment.priority, policy.assessment.reason])
+      ]));
     evidence(container, "Latest evaluation and risk evidence", life.evaluation);
-    evidence(container, "Schedule", schedule);
+    async function policyHistory(after, control) {
+      const report = await api("targets/" + target + "/risk-history?after=" + after);
+      if (current !== generation) return;
+      evidence(history, "Business policy decisions", report.evaluations);
+      control.remove();
+      if (report.next_after) button(history, "More policy decisions", next => policyHistory(report.next_after, next));
+    }
+    button(container, "View business policy history", control => policyHistory(0, control));
+    if (role !== "project_auditor") evidence(container, "Schedule", schedule);
     const controls = el("targetControls").content.cloneNode(true);
     const assignment = controls.querySelector(".assignment"), settings = controls.querySelector(".schedule");
     assignment.elements.owner.value = el("target").selectedOptions[0].dataset.owner;
@@ -217,8 +250,8 @@ async function detail() {
         finally { submit.disabled = false; }
       });
     }
-    container.append(controls);
-    if (schedule?.enabled) {
+    if (role === "operator") container.append(controls);
+    if (schedule?.enabled && role === "operator") {
       const pause = document.createElement("button");
       pause.textContent = "Pause schedule";
       pause.addEventListener("click", async () => {
@@ -228,13 +261,13 @@ async function detail() {
       });
       container.append(pause);
     }
-    if (life.evaluation) {
+    if (life.evaluation && role !== "project_auditor") {
       const deliveryPath = "evaluations/" + life.evaluation.id + "/deliveries";
       const [deliveries, destinations] = await Promise.all([api(deliveryPath), api("destinations")]);
       if (current !== generation) return;
       table(container, "Notification delivery", ["Destination","State","Attempts","Last outcome"],
         deliveries.map(row => [row.destination,row.state,row.attempts,row.last_outcome]));
-      if (destinations.length) {
+      if (destinations.length && role === "operator") {
         const label = document.createElement("label"), select = document.createElement("select");
         label.textContent = "Notification destination";
         for (const destination of destinations) select.add(new Option(destination));
@@ -294,30 +327,74 @@ el("routeForm").elements.remove.addEventListener("click", () => {
   if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[]});
 });
 
+el("inventoryPolicyForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const current = generation, form = event.currentTarget, control = form.querySelector("button");
+  const file = form.elements.policy.files[0], target = el("target").value;
+  if (!file || !target) return;
+  if (file.size > 1024 * 1024) { el("status").textContent = "Policy exceeds 1 MiB."; return; }
+  control.disabled = true;
+  try {
+    const body = JSON.stringify({policy: await file.text(), as_of:form.elements.asOf.value, gate:form.elements.scope.value});
+    const report = await api("targets/" + target + "/inventory-policy", {method:"POST", headers:{"Content-Type":"application/json"}, body});
+    if (current === generation) el("inventoryPolicyResult").textContent = JSON.stringify(report, null, 2);
+  } catch (error) { if (current === generation) el("status").textContent = error.message; }
+  finally { control.disabled = false; }
+});
 async function refresh(selected) {
   const current = ++generation;
   el("status").textContent = "Loading monitoring data…";
   el("detail").replaceChildren(); el("health").replaceChildren(); el("target").replaceChildren();
   try {
-    const [health, targets, settings] = await Promise.all([api("health"), api("targets"), api("profile")]);
+    const session = await api("session");
+    if (current !== generation) return;
+    role = session.role;
+    const limited = role === "project_auditor";
+    const [health, targets, settings] = await Promise.all([
+      limited ? null : api("health"),
+      limited ? session.targets.map(id => ({id, name:"Target " + id})) : api("targets"),
+      role === "operator" ? api("profile") : null
+    ]);
     if (current !== generation) return;
     el("workspace").hidden = false; el("login").hidden = true;
+    el("health").previousElementSibling.hidden = limited;
+    el("inventoryPolicyControls").hidden = true;
+    el("registerForm").closest("details").hidden = role !== "operator";
+    el("riskForm").closest("details").hidden = role !== "operator";
     showProfile(settings);
-    evidence(el("health"), health.checks_passed ? "Checks passed" : "Checks need attention", health);
+    if (health) {
+      evidence(el("health"), health.checks_passed ? "Checks passed" : "Checks need attention", health);
+      button(el("health"), "Export access grants", async control => {
+        const grants = await api("access");
+        if (!control.isConnected) return;
+        evidence(el("health"), "Project and team access", grants);
+        control.remove();
+      });
+    }
     for (const target of targets) {
       const option = new Option(target.name, target.id);
       option.dataset.owner = target.owner ?? "";
       el("target").add(option);
     }
     if (selected != null) el("target").value = String(selected);
-    el("importForm").hidden = !targets.length; el("importNote").hidden = !targets.length;
+    if (targets.length && !el("target").value) el("target").selectedIndex = 0;
+    el("importForm").hidden = el("importNote").hidden = !targets.length || role !== "operator";
     if (targets.length) await detail(); else el("status").textContent = "No targets registered.";
   } catch (error) { if (current === generation) el("status").textContent = error.message; }
+}
+const gatewaySession = new URLSearchParams(location.search).get("sso") === "1";
+if (gatewaySession) {
+  el("login").hidden = true;
+  refresh();
 }
 el("login").addEventListener("submit", event => {event.preventDefault(); token = el("token").value; el("token").value = ""; refresh();});
 el("refresh").addEventListener("click", () => refresh(el("target").value || undefined));
 el("target").addEventListener("change", detail);
-el("disconnect").addEventListener("click", () => {token = ""; generation++; showProfile(null); el("routeForm").reset(); el("registerForm").reset(); el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
+el("disconnect").addEventListener("click", () => {el("inventoryPolicyForm").reset(); el("inventoryPolicyResult").textContent = "";
+if (gatewaySession) {
+  location.assign("/oauth2/sign_out?rd=/oauth2/sign_in");
+  return;
+} token = ""; generation++; showProfile(null); el("routeForm").reset(); el("registerForm").reset(); el("riskForm").reset(); el("riskResult").textContent = ""; el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
 
 el("importForm").addEventListener("submit", async event => {
   event.preventDefault();
@@ -341,5 +418,32 @@ el("registerForm").addEventListener("submit", async event => {
     const target = await api("targets", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)});
     if (token === sessionToken && el("target").value === previousTarget) { form.reset(); await refresh(target.id); }
   } catch (error) { if (token === sessionToken) el("status").textContent = error.message; }
+  finally { control.disabled = false; }
+});
+
+el("riskForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget, current = generation, control = form.querySelector("button");
+  const result = el("riskResult");
+  result.textContent = "";
+  control.disabled = true;
+  try {
+    const fields = {signals: form.elements.signals.value};
+    for (const name of ["policy", "context", "ssvc_record", "govulncheck"]) {
+      const file = form.elements[name].files[0];
+      if (file) {
+        if (file.size > 512 * 1024) throw new Error("Simulation exceeds the 512 KiB request limit.");
+        const raw = await file.text();
+        fields[name] = name === "govulncheck" ? JSON.stringify(raw) : raw;
+      }
+    }
+    const body = Object.entries(fields).map(([name, raw]) => {
+      JSON.parse(raw);
+      return JSON.stringify(name) + ":" + raw.trim();
+    });
+    if (current !== generation) return;
+    const report = await api("risk/simulate", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{" + body.join(",") + "}"});
+    if (current === generation) result.textContent = JSON.stringify(report, null, 2);
+  } catch (error) { if (current === generation) el("status").textContent = error.message; }
   finally { control.disabled = false; }
 });

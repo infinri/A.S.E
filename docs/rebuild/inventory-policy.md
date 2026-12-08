@@ -39,3 +39,31 @@ python3 rust/qualification/inventory_policy.py /path/to/ase --config test-monito
 ```
 
 Local qualification passed on SQLite and TLS server profiles for PostgreSQL 18, MySQL 8.0.44 and MariaDB 11.4.14. A second server run created a separate SELECT-only account on each initialized database and successfully evaluated an existing target through that account. The SQLite fixture also verified that requesting a missing database leaves the path absent.
+
+## Enforce a policy in CI
+
+Add `--gate license`, `--gate lifecycle` or `--gate combined` to require a passing decision for every inventoried component and subject. The command emits the complete report before returning a failing exit status for blocked decisions. A license gate requires `allowed`. A lifecycle gate requires `before_reported_end`. A combined gate requires both. Missing evidence, ambiguous decisions and an empty inventory block the selected gate. Without a gate the command retains its simulation behavior.
+
+```sh
+ase --config monitor.toml inventory-policy --target 1 --policy team-policy.json \
+  --as-of 2026-12-08 --gate combined > inventory-policy-result.json
+```
+
+In the dashboard, select an inventoried target and open **Inventory policy**. Choose the same file, evaluation date and scope. Operators can also POST to `/api/targets/{id}/inventory-policy` with `policy` containing the original policy file text, `as_of` and optional `gate`. The API returns the decision, including `gate.passed`, with a successful HTTP response for a completed evaluation. Invalid policies return HTTP 422.
+
+## Import a reviewed product cycle
+
+Download the official v1 product document through your approved network path. Review the product, release cycle and exact versioned inventory PURL together. Supply the UTC date of that review. The importer checks the product slug and release-cycle name, retains the provider document SHA-256 and generation time, and uses the cycle's explicit `eolFrom` date. It reads the saved file offline. A missing cycle or undated end produces an unknown result with an empty lifecycle list. A product mismatch or ambiguous cycle fails the import. The mapping between the reviewed package and product is the operator's assertion.
+
+```sh
+curl --fail --silent --show-error https://endoflife.date/api/v1/products/python/ -o python-product.json
+ase lifecycle-evidence --document python-product.json --product python --cycle 3.11 \
+  --purl 'pkg:generic/cpython@3.11.18' --reviewed-on 2026-12-08 > reviewed-cycle.json
+jq -e --slurpfile review reviewed-cycle.json \
+  'if $review[0].status == "dated_end" then .lifecycle = ((.lifecycle // []) + $review[0].lifecycle) else error("dated lifecycle evidence required") end' \
+  team-policy.json > reviewed-policy.json
+```
+
+On December 8, 2026 the saved Python product document had SHA-256 `f03ba349cdcb6d6d3956b11416530cd6aede4524125561179253c18020a98322` and generation time 18:01:34 UTC. Cycle 3.11 reported an end date of October 31, 2027. Only the explicitly reviewed selector receives that evidence. A product's vendor support contract, extended support and distribution backports may differ. [endoflife.date API](https://endoflife.date/docs/api/v1/) · [Python product](https://endoflife.date/python)
+
+Run `python3 rust/qualification/inventory_policy.py /path/to/ase --api` to check operator API parity with the CLI and the read-only auditor boundary using a temporary local database.

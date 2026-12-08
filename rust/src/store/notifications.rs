@@ -323,7 +323,8 @@ pub(super) async fn route_evaluation(
             "INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority)
              SELECT occurrence.id, ?, ranks.value
              FROM advisory_occurrences AS occurrence
-             JOIN json_each(?) AS ranks ON ranks.key = occurrence.advisory_id
+             JOIN json_each(?) AS packages ON packages.key = occurrence.advisory_id
+             JOIN json_each(packages.value) AS ranks ON ranks.key = occurrence.purl
              WHERE occurrence.last_match_evaluation_id = ? AND occurrence.state = 'observed'
                AND ranks.value >= ?
                AND NOT EXISTS (

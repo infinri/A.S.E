@@ -34,7 +34,7 @@ pub struct EvaluationEvidence<'a> {
 
 pub struct RoutingEvidence<'a> {
     pub routes: &'a NotificationRoutes,
-    pub priorities: &'a BTreeMap<&'a str, i64>,
+    pub priorities: &'a BTreeMap<&'a str, BTreeMap<&'a str, i64>>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -677,7 +677,10 @@ mod tests {
             }
             store.schedule_evaluation(target, 300, now, None).await?;
             let lease = store.claim_due_evaluation(now, false).await?.unwrap();
-            let priorities = rank.map(|rank| ("ADV-1", rank)).into_iter().collect();
+            let priorities = rank
+                .map(|rank| ("ADV-1", BTreeMap::from([("pkg:npm/example@1.0.0", rank)])))
+                .into_iter()
+                .collect();
             let matches = [OccurrenceUpdate {
                 purl: "pkg:npm/example@1.0.0",
                 advisory_id: "ADV-1",
@@ -801,7 +804,8 @@ mod tests {
         let store = Store::open(&path).await?;
         let target = store.add_target("app", "test", Some("platform")).await?.id;
         let routes = toml::from_str::<NotificationRoutes>("[platform]\np1 = [\"security\"]")?;
-        let priorities = BTreeMap::from([("FIXTURE-1", 1)]);
+        let priorities =
+            BTreeMap::from([("FIXTURE-1", BTreeMap::from([("pkg:npm/example@1.0.0", 1)]))]);
         let matches = [OccurrenceUpdate {
             purl: "pkg:npm/example@1.0.0",
             advisory_id: "FIXTURE-1",

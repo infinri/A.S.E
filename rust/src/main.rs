@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod artifact;
+mod ci;
 mod config;
 mod correlation;
 mod discovery;
@@ -17,19 +19,25 @@ mod inventory;
 mod inventory_policy;
 mod notify;
 mod onboarding;
+mod operator_gateway;
 mod osv;
 mod priority;
 mod profile;
+mod project_access;
 mod provider_install;
 mod provider_setup;
 mod providers;
+mod reachability;
 mod remediation;
+mod remediation_plan;
+mod risk_policy;
 mod runtime;
 mod scan;
 mod schedule;
 mod spdx;
 mod ssvc;
 mod store;
+mod ticket;
 mod vex;
 
 use std::io::{self, Write};
@@ -86,14 +94,136 @@ impl ScanProvider {
     }
 }
 
+#[derive(clap::Args)]
+struct DiscoverArgs {
+    /// Override the target's registered local source.
+    path: Option<PathBuf>,
+    /// Kind of explicit path. Defaults to directory.
+    #[arg(long, value_enum, requires = "path")]
+    source_kind: Option<SourceKind>,
+    #[arg(long)]
+    target: i64,
+    /// Override the configured Syft executable.
+    #[arg(long, requires = "syft_sha256")]
+    syft: Option<PathBuf>,
+    /// Expected SHA-256 of the extracted Syft executable.
+    #[arg(long, requires = "syft")]
+    syft_sha256: Option<String>,
+    /// Fetch the registered source inventory, optionally allowing passive generation with verified Syft.
+    #[arg(long, conflicts_with_all = ["path", "syft"])]
+    allow_source_lookup: bool,
+    /// Approve running the verified provider with local user permissions and this trusted source.
+    #[arg(long, visible_alias = "trusted-directory")]
+    trusted_source: bool,
+}
+
+#[derive(clap::Args)]
+struct PrioritizeArgs {
+    #[arg(long, conflicts_with = "vector")]
+    cvss: Option<f64>,
+    #[arg(long)]
+    vector: Option<String>,
+    #[arg(long)]
+    epss: Option<f64>,
+    #[arg(long)]
+    kev: Option<bool>,
+    #[arg(long)]
+    ransomware: Option<bool>,
+    #[arg(long)]
+    installed: Option<bool>,
+    #[command(flatten)]
+    simulation: risk_policy::Options,
+}
+
+#[derive(clap::Args)]
+struct SourcesArgs {
+    source: String,
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
+    page: u32,
+    /// Continue an OCI registry tag listing after this tag.
+    #[arg(long)]
+    after_tag: Option<String>,
+    /// Resolve an OCI image tag to an immutable registration source.
+    #[arg(long, conflicts_with_all = ["after_tag", "page"])]
+    resolve_digest: bool,
+    /// Send the organization or repository name to its metadata service.
+    #[arg(long)]
+    allow_source_lookup: bool,
+}
+
+#[derive(clap::Args)]
+struct ScanArgs {
+    #[arg(long)]
+    target: i64,
+    #[arg(long, value_enum, default_value = "osv")]
+    provider: ScanProvider,
+    /// Authorize sending package names and versions to OSV.
+    #[arg(long)]
+    allow_provider_upload: bool,
+    /// Absolute path to a verified Grype executable.
+    #[arg(long, requires = "grype_sha256")]
+    grype: Option<PathBuf>,
+    /// Expected SHA-256 of the extracted Grype executable.
+    #[arg(long, requires = "grype")]
+    grype_sha256: Option<String>,
+    /// Absolute path to a trusted, preseeded Grype schema 6 cache.
+    #[arg(long)]
+    grype_db_cache: Option<PathBuf>,
+    /// Approve running Grype against the selected local inventory and cache.
+    #[arg(long)]
+    trusted_provider_data: bool,
+}
+
 #[derive(Subcommand)]
 enum Command {
+    /// Compare dependency findings between immutable Git commits using offline providers.
+    Ci(ci::Options),
+    /// Preview or apply a verified remediation label to a bound GitHub issue.
+    SyncTicket(ticket::Options),
+    /// Verify a signed SLSA v1 build attestation for a local artifact.
+    VerifyProvenance(artifact::ProvenanceOptions),
+    /// Verify artifact bytes against a Sigstore-authenticated publisher checksum manifest.
+    VerifyArtifact(artifact::Options),
+    /// Inspect Go reachability evidence in a saved govulncheck JSON stream.
+    Reachability(reachability::Options),
     /// Simulate the CISA Coordinator decision from a saved public CVE record.
     Ssvc(ssvc::Options),
     /// Inspect CycloneDX VEX claims for an advisory against the selected inventory.
     Vex(vex::Options),
+    /// Read historical OSV priorities and approved business policy decisions for a target.
+    RiskHistory {
+        #[arg(long)]
+        target: i64,
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
+    /// Export cross-target exposure and remediation deadlines for an exact advisory.
+    Exposure(store::exposure::Query),
+    /// Export a self-hosted Renovate configuration for one reviewed finding.
+    RenovateConfig {
+        #[arg(long)]
+        target: i64,
+        #[command(flatten)]
+        selection: remediation_plan::Selection,
+        /// Permit PR orchestration for this exact reviewed scan. Default is a full dry run.
+        #[arg(long)]
+        approve_scan: Option<i64>,
+        /// Request this repository reviewer (repeatable, GitHub teams use team:slug).
+        #[arg(long)]
+        reviewer: Vec<String>,
+    },
+    /// Plan a dependency update from the selected Grype finding.
+    RemediationPlan {
+        #[arg(long)]
+        target: i64,
+        #[command(flatten)]
+        selection: remediation_plan::Selection,
+    },
     /// Evaluate local license rules and dated lifecycle evidence for the selected inventory.
     InventoryPolicy {
+        /// Fail when selected policy evidence denies a component or remains unknown.
+        #[arg(long, value_enum)]
+        gate: Option<inventory_policy::Gate>,
         #[arg(long)]
         target: i64,
         #[arg(long)]
@@ -101,6 +231,8 @@ enum Command {
         #[arg(long)]
         as_of: chrono::NaiveDate,
     },
+    /// Import a reviewed endoflife.date product cycle for an exact package version.
+    LifecycleEvidence(inventory_policy::LifecycleInput),
     /// Copy a consistent inventory and monitoring snapshot into an empty configured database.
     MigrateDatabase {
         /// Database profile for the destination. Keep destination workers stopped during cutover.
@@ -170,21 +302,21 @@ enum Command {
         #[arg(long)]
         owner: Option<String>,
     },
-    /// List a page of organization repositories or container image tags.
-    Sources {
-        source: String,
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=10000))]
-        page: u32,
-        /// Continue an OCI registry tag listing after this tag.
+    /// Register visible repositories from every page of a hosted organization catalog.
+    SyncRepositories {
+        organization: String,
+        /// Assign this owner to newly registered targets.
         #[arg(long)]
-        after_tag: Option<String>,
-        /// Resolve an OCI image tag to an immutable registration source.
-        #[arg(long, conflicts_with_all = ["after_tag", "page"])]
-        resolve_digest: bool,
-        /// Send the organization or repository name to its metadata service.
+        owner: String,
+        /// Include GitLab projects under nested groups.
         #[arg(long)]
+        include_subgroups: bool,
+        /// Authorize read-only catalog requests for this organization.
+        #[arg(long, required = true)]
         allow_source_lookup: bool,
     },
+    /// List a page of organization repositories or container image tags.
+    Sources(SourcesArgs),
     /// Reassign a target to the owner used for notification routing.
     AssignOwner {
         #[arg(long)]
@@ -204,27 +336,7 @@ enum Command {
         context: InventoryContext,
     },
     /// Discover packages in a trusted local directory or OCI image archive.
-    Discover {
-        /// Override the target's registered local source.
-        path: Option<PathBuf>,
-        /// Kind of explicit path. Defaults to directory.
-        #[arg(long, value_enum, requires = "path")]
-        source_kind: Option<SourceKind>,
-        #[arg(long)]
-        target: i64,
-        /// Override the configured Syft executable.
-        #[arg(long, requires = "syft_sha256")]
-        syft: Option<PathBuf>,
-        /// Expected SHA-256 of the extracted Syft executable.
-        #[arg(long, requires = "syft")]
-        syft_sha256: Option<String>,
-        /// Fetch the registered source inventory, optionally allowing passive generation with verified Syft.
-        #[arg(long, conflicts_with_all = ["path", "syft"])]
-        allow_source_lookup: bool,
-        /// Approve running the verified provider with local user permissions and this trusted source.
-        #[arg(long, visible_alias = "trusted-directory")]
-        trusted_source: bool,
-    },
+    Discover(DiscoverArgs),
     /// Show the latest inventory for a target.
     Inventory {
         #[arg(long)]
@@ -325,42 +437,9 @@ enum Command {
         refresh_source: Option<String>,
     },
     /// Explain the urgent-priority policy using explicitly supplied evidence.
-    Prioritize {
-        #[arg(long, conflicts_with = "vector")]
-        cvss: Option<f64>,
-        #[arg(long)]
-        vector: Option<String>,
-        #[arg(long)]
-        epss: Option<f64>,
-        #[arg(long)]
-        kev: Option<bool>,
-        #[arg(long)]
-        ransomware: Option<bool>,
-        #[arg(long)]
-        installed: Option<bool>,
-    },
+    Prioritize(PrioritizeArgs),
     /// Match a stored inventory using a selected advisory provider.
-    Scan {
-        #[arg(long)]
-        target: i64,
-        #[arg(long, value_enum, default_value = "osv")]
-        provider: ScanProvider,
-        /// Authorize sending package names and versions to OSV.
-        #[arg(long)]
-        allow_provider_upload: bool,
-        /// Absolute path to a verified Grype executable.
-        #[arg(long, requires = "grype_sha256")]
-        grype: Option<PathBuf>,
-        /// Expected SHA-256 of the extracted Grype executable.
-        #[arg(long, requires = "grype")]
-        grype_sha256: Option<String>,
-        /// Absolute path to a trusted, preseeded Grype schema 6 cache.
-        #[arg(long)]
-        grype_db_cache: Option<PathBuf>,
-        /// Approve running Grype against the selected local inventory and cache.
-        #[arg(long)]
-        trusted_provider_data: bool,
-    },
+    Scan(ScanArgs),
 }
 
 async fn save_inventory(
@@ -398,14 +477,20 @@ fn print_json(value: &impl Serialize) -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     let mut command = match cli.command {
+        Command::VerifyProvenance(options) => return artifact::provenance(options).await,
+        Command::VerifyArtifact(options) => return artifact::run(options).await,
+        Command::Reachability(options) => return reachability::run(options),
+        Command::LifecycleEvidence(input) => {
+            return print_json(&inventory_policy::lifecycle_evidence(input)?);
+        }
         Command::Ssvc(options) => return ssvc::run(options),
-        Command::Sources {
+        Command::Sources(SourcesArgs {
             source,
             page,
             after_tag,
             resolve_digest,
             allow_source_lookup,
-        } => {
+        }) => {
             ensure!(
                 allow_source_lookup,
                 "authorize source metadata requests with --allow-source-lookup"
@@ -414,63 +499,65 @@ async fn run(cli: Cli) -> Result<()> {
                 return print_json(&discovery_sources::resolve_image(&source).await?);
             }
             return print_json(
-                &discovery_sources::catalog(&source, page, after_tag.as_deref()).await?,
+                &discovery_sources::catalog(&source, page, after_tag.as_deref(), false).await?,
             );
         }
-        Command::Prioritize {
+        Command::Prioritize(PrioritizeArgs {
             cvss,
             vector,
             epss,
             kev,
             ransomware,
             installed,
-        } => {
-            return print_json(&priority::assess(priority::Signals {
+            simulation,
+        }) => {
+            let baseline = priority::assess(priority::Signals {
                 cvss,
                 vector,
                 epss,
                 in_kev: kev,
                 ransomware,
                 installed,
-            })?);
+            })?;
+            return risk_policy::run(simulation, baseline);
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             provider: ScanProvider::Osv,
             allow_provider_upload: false,
             ..
-        } => {
+        }) => {
             bail!(
                 "OSV receives package names and versions; authorize this run with --allow-provider-upload"
             );
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             provider: ScanProvider::Grype,
             trusted_provider_data: false,
             ..
-        } => {
+        }) => {
             bail!(
                 "Grype reads the selected inventory and trusted local cache; authorize with --trusted-provider-data"
             );
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             provider: ScanProvider::Osv,
             grype,
             grype_sha256,
             grype_db_cache,
             trusted_provider_data,
             ..
-        } if grype.is_some()
+        }) if grype.is_some()
             || grype_sha256.is_some()
             || grype_db_cache.is_some()
             || trusted_provider_data =>
         {
             bail!("Grype options require --provider grype");
         }
-        Command::Discover {
+        Command::Discover(DiscoverArgs {
             trusted_source: false,
             allow_source_lookup: false,
             ..
-        } => {
+        }) => {
             bail!(
                 "Syft runs with local user permissions; authorize discovery with --trusted-source"
             );
@@ -555,6 +642,43 @@ async fn run(cli: Cli) -> Result<()> {
         .map(std::path::absolute)
         .transpose()?;
     let config = Config::load(profile.as_deref())?;
+    if let Command::SyncTicket(options) = command {
+        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
+        return print_json(&ticket::sync(&db, options).await?);
+    }
+    if let Command::SyncRepositories {
+        organization,
+        owner,
+        include_subgroups,
+        ..
+    } = command
+    {
+        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
+        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
+        let pages =
+            enrollment::refresh_organization(&db, &organization, Some(&owner), include_subgroups)
+                .await?;
+        return print_json(
+            &serde_json::json!({"organization":organization, "include_subgroups":include_subgroups,
+            "visibility":"repositories visible to catalog credentials", "owner_for_new_targets":owner, "pages":pages}),
+        );
+    }
+    if let Command::RenovateConfig {
+        target,
+        selection,
+        approve_scan,
+        reviewer,
+    } = command
+    {
+        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
+        return print_json(
+            &remediation_plan::renovate_config(&db, target, &selection, approve_scan, &reviewer)
+                .await?,
+        );
+    }
+    if let Command::Ci(options) = command {
+        return ci::run(options, &config.providers).await;
+    }
     if let Command::Graph { target, query } = command {
         let (snapshot, inventory) =
             store::read_inventory(&config, cli.database.as_deref(), target).await?;
@@ -566,7 +690,13 @@ async fn run(cli: Cli) -> Result<()> {
         let (snapshot, inventory) =
             store::read_inventory(&config, cli.database.as_deref(), options.target).await?;
         let raw = input::read_limited(&options.document, MAX_SBOM_BYTES)?;
-        let report = vex::evaluate(&inventory, &raw, &options.advisory)?;
+        let mut report = vex::evaluate(&inventory, &raw, &options.advisory)?;
+        if let (Some(key), Some(path)) = (&options.trusted_key, &options.signature) {
+            let signature = input::read_limited(path, 64)?;
+            let fingerprint = vex::authenticate(&raw, key, &signature)?;
+            report["authority"] = serde_json::json!("operator_pinned_ed25519");
+            report["public_key_sha256"] = serde_json::json!(fingerprint);
+        }
         return print_json(&serde_json::json!({"snapshot":snapshot, "evidence":report}));
     }
     if let Command::Add {
@@ -582,6 +712,7 @@ async fn run(cli: Cli) -> Result<()> {
         *monitor_local = onboarding::offer_monitor(source)?;
     }
     if let Command::InventoryPolicy {
+        gate,
         target,
         policy,
         as_of,
@@ -589,9 +720,14 @@ async fn run(cli: Cli) -> Result<()> {
     {
         let (snapshot, inventory) =
             store::read_inventory(&config, cli.database.as_deref(), target).await?;
-        return print_json(&inventory_policy::evaluate(
-            &snapshot, &inventory, &policy, as_of,
-        )?);
+        let bytes = input::read_limited(&policy, 1024 * 1024)?;
+        let report = inventory_policy::evaluate(&snapshot, &inventory, &bytes, as_of, gate)?;
+        print_json(&report)?;
+        ensure!(
+            gate.is_none() || report["gate"]["passed"] == true,
+            "inventory policy gate blocked"
+        );
+        return Ok(());
     }
     if let Command::MigrateDatabase {
         to_config,
@@ -650,7 +786,7 @@ async fn run(cli: Cli) -> Result<()> {
                 .await?;
         }
     }
-    if let Command::Discover {
+    if let Command::Discover(DiscoverArgs {
         path,
         source_kind,
         target,
@@ -658,7 +794,7 @@ async fn run(cli: Cli) -> Result<()> {
         syft_sha256,
         allow_source_lookup,
         trusted_source,
-    } = command
+    }) = command
     {
         let sqlite;
         let postgres;
@@ -722,8 +858,11 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::RunDue { .. }
             | Command::Exception { .. }
             | Command::Findings { .. }
+            | Command::RiskHistory { .. }
+            | Command::Exposure(_)
+            | Command::RemediationPlan { .. }
             | Command::Correlate { .. }
-            | Command::Scan { .. }
+            | Command::Scan(_)
             | Command::Evaluate { .. }
             | Command::Lifecycle { .. } => {
                 let store = MysqlInventory::open(&mysql.url_env, mysql.tls_ca.as_deref()).await?;
@@ -742,8 +881,11 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::RunDue { .. }
             | Command::Exception { .. }
             | Command::Findings { .. }
+            | Command::RiskHistory { .. }
+            | Command::Exposure(_)
+            | Command::RemediationPlan { .. }
             | Command::Correlate { .. }
-            | Command::Scan { .. }
+            | Command::Scan(_)
             | Command::Evaluate { .. }
             | Command::Lifecycle { .. } => {
                 let store =
@@ -755,7 +897,7 @@ async fn run(cli: Cli) -> Result<()> {
     }
     let store = Store::open(path).await?;
     match command {
-        Command::Prioritize { .. } | Command::Provider { .. } => {
+        Command::Prioritize(_) | Command::Provider { .. } => {
             unreachable!("handled before opening storage")
         }
         Command::Init { .. } => {
@@ -847,6 +989,15 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
         Command::Exception { command } => {
             print_json(&store::exceptions::execute(store, command).await?)
         }
+        Command::RiskHistory { target, after } => {
+            print_json(&store.risk_history(target, after).await?)
+        }
+        Command::Exposure(query) => print_json(
+            &store::exposure::report(store, &query, config.remediation_sla.as_ref()).await?,
+        ),
+        Command::RemediationPlan { target, selection } => {
+            print_json(&remediation_plan::build(store, target, &selection).await?)
+        }
         Command::Correlate { target } => print_json(&correlation::correlate(store, target).await?),
         Command::Findings { target, provider } => {
             let Some(scan) = store
@@ -877,23 +1028,23 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             provider: ScanProvider::Grype,
             ..
         } => print_json(&grype_remediation::evaluate(store, target).await?),
-        Command::Evaluate { target, .. } => {
-            print_json(&evaluation::evaluate(store, target, &Osv, None, None).await?)
-        }
+        Command::Evaluate { target, .. } => print_json(
+            &evaluation::evaluate(store, target, &Osv, None, &config.business_risk, None).await?,
+        ),
         Command::Lifecycle {
             target,
             after,
             limit,
             report,
         } => print_json(&evaluation::lifecycle(store, target, after, limit, report).await?),
-        Command::Scan {
+        Command::Scan(ScanArgs {
             target,
             provider: ScanProvider::Grype,
             grype,
             grype_sha256,
             grype_db_cache,
             ..
-        } => {
+        }) => {
             let (grype, grype_sha256) = config.providers.executable(
                 LocalProvider::Grype,
                 grype.as_deref(),
@@ -904,11 +1055,11 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             let report = scan::grype_report(store, &snapshot, grype, grype_sha256, cache).await?;
             persist_scan(store, &snapshot, grype::NAME, report).await
         }
-        Command::Scan {
+        Command::Scan(ScanArgs {
             target,
             provider: ScanProvider::Osv,
             ..
-        } => {
+        }) => {
             let outcome = scan::match_osv(store, target, &Osv, None).await?;
             match outcome.scan_id {
                 Some(id) => {
@@ -1206,9 +1357,13 @@ async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<
     }
 }
 
+fn main() -> ExitCode {
+    execute(Cli::parse())
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+async fn execute(cli: Cli) -> ExitCode {
+    match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ase: {error:#}");

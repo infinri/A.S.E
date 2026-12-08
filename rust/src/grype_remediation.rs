@@ -100,7 +100,7 @@ fn direct_match(finding: &Finding, (distro, release): (&str, &str)) -> Option<Pa
     .then_some(purl)
 }
 
-fn rollback_selector(finding: &Finding) -> Option<String> {
+pub(crate) fn direct_application_selector(finding: &Finding) -> Option<String> {
     let artifact = &finding.artifact;
     let advisory = &finding.vulnerability;
     let purl = artifact.purl.as_deref()?.parse::<PackageUrl>().ok()?;
@@ -174,7 +174,7 @@ pub(crate) async fn evaluate_scan(
         .findings
         .iter()
         .filter_map(|finding| {
-            let canonical = rollback_selector(finding)?;
+            let canonical = direct_application_selector(finding)?;
             Some((
                 *selectors.get(canonical.as_str())?,
                 finding.vulnerability.id.as_str(),
@@ -475,19 +475,19 @@ mod tests {
             "vulnerability":{"id":"GHSA-jfh8-c2jp-5v3q","namespace":"github:language:java","severity":"Critical","fix":{"state":"fixed"}},
             "match_types":["exact-direct-match"],"direct_package_name":"org.apache.logging.log4j:log4j-core"
         }))?;
-        assert!(rollback_selector(&finding).is_some());
+        assert!(direct_application_selector(&finding).is_some());
         finding.direct_package_name = Some("other.group:log4j-core".into());
-        assert!(rollback_selector(&finding).is_none());
+        assert!(direct_application_selector(&finding).is_none());
         finding.direct_package_name = None;
-        assert!(rollback_selector(&finding).is_none());
+        assert!(direct_application_selector(&finding).is_none());
         finding.artifact = serde_json::from_value(
             json!({"name":"flask","type":"python","version":"0.12.2","purl":"pkg:pypi/flask@0.12.2"}),
         )?;
-        assert!(rollback_selector(&finding).is_none());
+        assert!(direct_application_selector(&finding).is_none());
         finding.vulnerability.namespace = "github:language:python".into();
-        assert!(rollback_selector(&finding).is_some());
+        assert!(direct_application_selector(&finding).is_some());
         finding.match_types.insert("cpe-match".into());
-        assert!(rollback_selector(&finding).is_none());
+        assert!(direct_application_selector(&finding).is_none());
         Ok(())
     }
 
