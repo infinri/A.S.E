@@ -20,7 +20,7 @@ After reviewing the files, the host administrator can enable the two instances, 
 
 The instance operator configures target owners and service accounts. Each account receives a separate token and explicit target grants. The instance auditor can export cross-target evidence. A project auditor can only read the target resources listed in its grants. Use a separate project account for automated evidence collection and rotate credentials at the organization gateway or in the service environment. [Credential configuration](../../SECURITY.md)
 
-The controlled fixture below uses two live loopback APIs, distinct databases and credentials. It tests colliding target IDs, cross-organization requests, worker schedule enumeration and evidence exports. It runs as one test user. Host filesystem isolation requires the separate OS identities above.
+The controlled fixture below uses two live loopback APIs, distinct databases and credentials. It tests colliding target IDs, cross-organization requests, worker schedule enumeration and evidence exports. Its default mode runs as one test user. A Linux container trial with networking disabled, one CPU and 2 GiB of memory also ran the two organizations under distinct unprivileged UIDs. The south process could read neither the north profile nor its database. The same fixture can reproduce the filesystem checks with `--separate-users` inside a disposable Linux container running as root.
 
 ```sh
 python3 rust/qualification/organizations.py /absolute/path/to/ase
@@ -47,3 +47,19 @@ Instance operators and auditors can review the effective access matrix at
 `GET /api/audit?after=0` and advisory evidence via
 `GET /api/exposure?advisory=GHSA-m5pq-gvj9-9vr8&sla_days=7`.
 Include the organization, timestamp and page cursors when collecting evidence.
+
+## Collect and verify an evidence bundle
+
+Use the repository's Python 3 collector with a project-scoped read credential in `ASE_EVIDENCE_TOKEN`. The output ZIP contains the selected inventory, every lifecycle and business-risk history page, and a manifest recording each source endpoint, retrieval time, byte count and SHA-256 digest.
+
+```sh
+python3 bin/ase-export-evidence collect --origin http://127.0.0.1:8080 \
+  --target 3 --output payments-target-3.zip
+python3 bin/ase-export-evidence verify payments-target-3.zip
+```
+
+Verification runs offline and requires no token. Add `--organization-wide` during collection to include instance-wide project grants and all mutation audit pages. This requires an instance auditor or operator credential. Use the instance's verified HTTPS origin for remote collection. The collector disables redirects and environment proxies. Store exported inventory, account grants and audit records in an access-controlled directory.
+
+The manifest records the interval covered by separate live API reads. Concurrent changes may appear between pages. For a point-in-time database snapshot use the database backup workflow. Member hashes enable offline integrity checks. Authenticate the ZIP separately through an approved signing or transfer channel when provenance is required.
+
+Collection requires a selected inventory and fails if any required page is missing, authorization fails, a cursor is invalid, or limits exceed 64 MiB per response, 2 GiB of evidence or 10,000 members. It publishes the completed archive using a same-directory hard link and requires a new output filename on a filesystem supporting hard links. Reproduce the scoped, denied and paginated export fixture with `python3 rust/qualification/evidence_export.py /absolute/path/to/ase`.

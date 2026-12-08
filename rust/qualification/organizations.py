@@ -1,11 +1,11 @@
 """Verify process-per-organization isolation with two disposable loopback instances."""
 
+import argparse
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess
-import sys
 import tempfile
 from contextlib import ExitStack
 from urllib.error import HTTPError
@@ -24,29 +24,46 @@ def request(url, token, path, data=None):
         return error.code, error.read()
 
 
-def qualify(binary):
+def qualify(binary, separate_users):
     with tempfile.TemporaryDirectory() as temp, ExitStack() as cleanup:
         organizations = []
-        for name in ("north", "south"):
+        if separate_users:
+            if os.geteuid() != 0:
+                raise ValueError("--separate-users requires a disposable Linux container running as root")
+            os.chmod(temp, 0o711)
+        for index, name in enumerate(("north", "south")):
             directory = Path(temp, name)
             directory.mkdir(mode=0o700)
+            identity = {}
+            if separate_users:
+                uid = 45001 + index
+                os.chown(directory, uid, uid)
+                identity = {"user": uid, "group": uid, "extra_groups": []}
             profile = directory / "monitor.toml"
             operator, auditor = secrets.token_urlsafe(40), secrets.token_urlsafe(40)
             env = {key: value for key, value in os.environ.items() if not key.startswith("ASE_")}
             env.update(ASE_API_TOKEN=operator, ASE_AUDITOR_TOKEN=auditor)
             command = [binary, "--config", profile]
             def run(*args):
-                return json.loads(subprocess.check_output(command + list(args), env=env, cwd=directory))
+                return json.loads(subprocess.check_output(command + list(args), env=env, cwd=directory, **identity))
             subprocess.run([binary, "init", "--setup", profile], cwd=directory, env=env,
-                           check=True, stdout=subprocess.DEVNULL)
+                           check=True, stdout=subprocess.DEVNULL, **identity)
             assert run("add", "openssl", "--version", "3.0", "--owner", name)["id"] == 1
             server = subprocess.Popen(command + ["serve", "--port", "0"], cwd=directory, env=env,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, **identity)
             cleanup.callback(server.wait)
             cleanup.callback(server.terminate)
             url = server.stderr.readline().strip().removeprefix("A.S.E. dashboard listening at ")
             assert url.startswith("http://127.0.0.1:")
             organizations.append((name, url, operator, auditor))
+            if separate_users and index:
+                other = Path(temp, "north")
+                for path in (other / "monitor.toml", other / "ase.db"):
+                    denied = subprocess.run(["cat", path], capture_output=True, cwd=directory, **identity)
+                    assert denied.returncode and not denied.stdout
+                forbidden = subprocess.run([binary, "--config", other / "monitor.toml", "targets"],
+                                           env=env, cwd=directory, capture_output=True, **identity)
+                assert forbidden.returncode and not forbidden.stdout
         for index, (name, url, operator, auditor) in enumerate(organizations):
             _, _, other_operator, other_auditor = organizations[1-index]
             status, data = request(url, auditor, "targets")
@@ -66,4 +83,8 @@ def qualify(binary):
 
 
 if __name__ == "__main__":
-    qualify(str(Path(sys.argv[1]).resolve()))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--separate-users", action="store_true")
+    args = parser.parse_args()
+    qualify(str(args.binary.resolve()), args.separate_users)
