@@ -211,6 +211,10 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
         "baseline fix evidence differs from the reviewed plan"
     );
     let inventory = crate::inventory::parse_cyclonedx(&head.inventory)?;
+    let registry_name =
+        |name: &str| crate::remediation_plan::registry_name(affected.ty(), name).into_owned();
+    let package_name = registry_name(affected.name());
+    let artifact_name = registry_name(&finding.artifact.name);
     let mut versions = BTreeSet::new();
     let mut ambiguous = false;
     for component in &inventory.components {
@@ -220,7 +224,7 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
             .and_then(|s| s.parse::<packageurl::PackageUrl>().ok());
         if let Some(purl) = parsed {
             if purl.ty() == affected.ty()
-                && purl.name() == affected.name()
+                && registry_name(purl.name()) == package_name
                 && purl.namespace() == affected.namespace()
             {
                 if purl.qualifiers() != affected.qualifiers()
@@ -230,13 +234,15 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
                 }
                 versions.insert(purl.version().unwrap_or_default().to_owned());
             }
-        } else if component.name == finding.artifact.name || component.name == affected.name() {
+        } else if [artifact_name.as_str(), package_name.as_str()]
+            .contains(&registry_name(&component.name).as_str())
+        {
             ambiguous = true;
         }
     }
     let still_reported = head.report.findings.iter().any(|f| {
         f.vulnerability.id == plan.advisory
-            && f.artifact.name == finding.artifact.name
+            && registry_name(&f.artifact.name) == artifact_name
             && f.artifact.package_type == finding.artifact.package_type
     });
     let passed = !ambiguous
@@ -366,6 +372,38 @@ mod tests {
         }
         plan["fixed_version"] = json!("1.5.6");
         assert!(verify_remediation(&base, &head, &serde_json::to_vec(&plan).unwrap()).is_err());
+    }
+
+    #[test]
+    fn reviewed_fix_blocks_residual_versions_under_equivalent_registry_names() {
+        for (ty, kind, language, name, alternate) in [
+            ("nuget", "dotnet", "dotnet", "Example.Core", "example.core"),
+            ("pypi", "python", "python", "example.core", "example-core"),
+        ] {
+            let versioned = |name: &str, version| format!("pkg:{ty}/{name}@{version}");
+            let mut base = snapshot("1.0.0");
+            let finding = &mut base.report.findings[0];
+            finding.artifact.name = name.into();
+            finding.artifact.package_type = kind.into();
+            finding.artifact.purl = Some(versioned(name, "1.0.0"));
+            finding.vulnerability.id = "GHSA-m5pq-gvj9-9vr8".into();
+            finding.vulnerability.namespace = format!("github:language:{language}");
+            finding.vulnerability.fix.state = "fixed".into();
+            finding.vulnerability.fix.versions = Some(vec!["1.0.1".into()]);
+            let (fixed, rule) = crate::remediation_plan::renovate_rule(finding).unwrap();
+            let plan = serde_json::to_vec(&json!({"advisory":finding.vulnerability.id,
+                "purl":finding.artifact.purl, "status":"candidate_for_review",
+                "renovate_package_rule":rule, "fixed_version":fixed}))
+            .unwrap();
+            let mut head = snapshot("1.0.1");
+            head.report.findings.clear();
+            head.inventory = serde_json::to_vec(&json!({"bomFormat":"CycloneDX","specVersion":"1.6",
+                "version":1,"components":[{"type":"library","name":name,"version":"1.0.1","purl":versioned(name,"1.0.1")},
+                {"type":"library","name":alternate,"version":"1.0.0","purl":versioned(alternate,"1.0.0")}]})).unwrap();
+            let receipt = verify_remediation(&base, &head, &plan).unwrap();
+            assert_eq!(receipt["observedVersions"], json!(["1.0.0", "1.0.1"]));
+            assert_eq!(receipt["passed"], false);
+        }
     }
 
     #[test]

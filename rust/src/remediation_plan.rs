@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{borrow::Cow, time::SystemTime};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -139,6 +139,20 @@ pub async fn renovate_config(
     Ok(config)
 }
 
+pub(crate) fn registry_name<'a>(ecosystem: &str, name: &'a str) -> Cow<'a, str> {
+    match ecosystem {
+        "nuget" => name.to_ascii_lowercase().into(),
+        "pypi" => name
+            .split(['-', '_', '.'])
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase()
+            .into(),
+        _ => name.into(),
+    }
+}
+
 pub(crate) fn renovate_rule(finding: &grype::Finding) -> Option<(&str, Value)> {
     let selector = grype_remediation::direct_application_selector(finding)?;
     let purl = selector.parse::<packageurl::PackageUrl>().ok()?;
@@ -211,6 +225,16 @@ pub(crate) fn renovate_rule(finding: &grype::Finding) -> Option<(&str, Value)> {
     let exact = |s: &str| format!("/^{prefix}{}$/", s.replace('.', r"\."));
     rule["matchCurrentVersion"] = json!(exact(current));
     rule["allowedVersions"] = json!(exact(fixed));
+    if purl.ty() == "pypi"
+        && !(name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    {
+        return None;
+    }
+    let name = registry_name(purl.ty(), name);
     let flags = if purl.ty() == "nuget" { "i" } else { "" };
     rule["matchPackageNames"] = json!([format!("/^{}$/{flags}", name.replace('.', r"\."))]);
     if matches!(purl.ty(), "maven" | "golang" | "nuget" | "pypi") {
@@ -299,7 +323,8 @@ mod tests {
                 rule["matchPackageNames"],
                 json!([format!(
                     "/^{}$/{}",
-                    coordinate.replace('.', r"\."),
+                    registry_name(if language == "dotnet" { "nuget" } else { "" }, coordinate)
+                        .replace('.', r"\."),
                     if language == "dotnet" { "i" } else { "" }
                 )])
             );

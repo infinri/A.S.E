@@ -731,3 +731,5 @@ The following classifications apply to the current documented V2/V3 work order. 
 | Proposed scope exclusion requiring approval | None proposed | All unverified owner and engineering items remain open. |
 
 Master `4a058511d19cf7e3a82731e4c67da2824f538db5` passed the combined PR 35 native matrix on Ubuntu x86-64 and ARM64, Intel and Apple silicon macOS, and Windows x86-64. The general workflow also passed. These runs qualify the merged baseline. [Native job results](https://github.com/infinri/A.S.E/actions/runs/48185920571) · [General CI](https://github.com/infinri/A.S.E/actions/runs/48185920663)
+
+The Linux development guide was rehearsed with the pinned offline provider archives and a preseeded catalog. Standalone SQLite registered a directory and declared infrastructure, ran the local schedule, found the labelled regex 1.5.4 advisory, planned 1.5.5 and verified a restore. A fresh MariaDB 11.4.14 instance using verified TLS passed setup, both provider identity checks, the same labelled scan and exact plan, and a verified transfer to an empty SQLite recovery profile. The restored plan matched the original.
