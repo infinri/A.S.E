@@ -376,3 +376,5 @@ global-config validation. A local Cargo resolver trial on the same labelled
 regex pair rejected the exact 1.5.4 constraint without modifying its lockfile,
 then resolved 1.5.5 inside a compatible `~1.5.4` constraint. The repository's
 actual constraints and CI remain part of each review.
+The generated rule uses Renovate's `in-range-only` strategy. An out-of-range
+fix requires a separate manifest change approved by the repository owner.

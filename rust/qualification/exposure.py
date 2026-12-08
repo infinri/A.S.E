@@ -94,6 +94,7 @@ def qualify(binary, profiles):
             config_args = ["renovate-config", *plan_args[1:], PURL, "--reviewer", "team:engineering"]
             preview = run(profile, *config_args)
             assert preview["dryRun"] == "full" and preview["repositories"] == ["fixture/regex1"]
+            assert preview["packageRules"][1]["rangeStrategy"] == "in-range-only"
             assert preview["reviewers"] == ["team:engineering"]
             assert preview["packageRules"][0]["enabled"] is False
             assert preview["packageRules"][1]["dependencyDashboardApproval"] is True

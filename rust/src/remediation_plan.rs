@@ -165,7 +165,7 @@ fn renovate_rule(finding: &grype::Finding) -> Option<Value> {
         json!({"matchManagers":[manager],"matchDatasources":[datasource],
         "matchPackageNames":[name],"matchCurrentVersion":format!("={current}"),
         "allowedVersions":format!("={fixed}"),"dependencyDashboardApproval":true,
-        "rangeStrategy":"update-lockfile","automerge":false}),
+        "rangeStrategy":"in-range-only","automerge":false}),
     )
 }
 
@@ -185,6 +185,7 @@ mod tests {
         assert_eq!(rule["matchCurrentVersion"], "=1.5.4");
         assert_eq!(rule["allowedVersions"], "=1.5.5");
         assert_eq!(rule["automerge"], false);
+        assert_eq!(rule["rangeStrategy"], "in-range-only");
         assert_eq!(rule["dependencyDashboardApproval"], true);
         finding.vulnerability.fix.versions = Some(vec!["1.5.4".into()]);
         assert!(renovate_rule(&finding).is_none());
