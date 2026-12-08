@@ -295,6 +295,8 @@ fn syft_command(executable: &Path, temp: &Path, kind: SourceKind, path: &Path) -
         SourceKind::Directory => "dir:",
         SourceKind::OciArchive => "oci-archive:",
     });
+    #[cfg(windows)]
+    let path = dunce::simplified(path);
     source.push(path);
     let mut command = isolated_command(executable, temp);
     command

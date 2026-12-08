@@ -220,7 +220,7 @@ pub async fn scan_cyclonedx(
         .arg(source)
         .args(["--output", "json", "--quiet", "--config"])
         .arg(working.join("grype.yaml"))
-        .env("GRYPE_DB_CACHE_DIR", &cache);
+        .env("GRYPE_DB_CACHE_DIR", cache_argument(&cache)?);
     let output = run_bounded(&mut command, SCAN_TIMEOUT, "grype").await?;
     parse_report(&output, &cache, inventory_components)
 }
@@ -247,7 +247,7 @@ pub(crate) async fn catalog_matches(
     command
         .args(["db", "status", "-o", "json", "--config"])
         .arg(temp.path().join("grype.yaml"))
-        .env("GRYPE_DB_CACHE_DIR", &cache);
+        .env("GRYPE_DB_CACHE_DIR", cache_argument(&cache)?);
     let raw = run_bounded(&mut command, SCAN_TIMEOUT, "grype db status").await?;
     let status: DatabaseStatus =
         serde_json::from_slice(&raw).context("invalid Grype catalog status")?;
@@ -255,6 +255,17 @@ pub(crate) async fn catalog_matches(
         && status.built == expected.built
         && status.schema_version == expected.schema_version
         && status.path.canonicalize()? == cache.join("6/vulnerability.db").canonicalize()?)
+}
+
+pub(crate) fn cache_argument(cache: &Path) -> Result<&Path> {
+    // Grype interpolates this filesystem path into a SQLite file URI.
+    #[cfg(windows)]
+    let cache = dunce::simplified(cache);
+    ensure!(
+        !cache.as_os_str().as_encoded_bytes().contains(&b'?'),
+        "Grype requires a cache path representable without a question mark; select a short local cache directory"
+    );
+    Ok(cache)
 }
 
 pub(crate) fn resolve_cache(path: &Path) -> Result<PathBuf> {
@@ -501,6 +512,16 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uses_the_same_drive_directory_without_sqlite_uri_metacharacters() {
+        let canonical = Path::new(r"\\?\C:\ase\catalog");
+        assert_eq!(
+            cache_argument(canonical).unwrap(),
+            Path::new(r"C:\ase\catalog")
+        );
     }
 
     #[test]

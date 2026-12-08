@@ -246,7 +246,7 @@ async fn initialize_cache(settings: &Value, cache: &Path) -> Result<()> {
     )?;
     let mut cmd = discovery::isolated_command(&staged, work.path());
     cmd.args(["db", "update"])
-        .env("GRYPE_DB_CACHE_DIR", cache)
+        .env("GRYPE_DB_CACHE_DIR", grype::cache_argument(cache)?)
         .env("GRYPE_CHECK_FOR_APP_UPDATE", "false");
     discovery::run_bounded(&mut cmd, Duration::from_secs(600), "grype").await?;
     Ok(())

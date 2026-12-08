@@ -46,3 +46,6 @@ path = "rust/tests/cli.rs"
 
 [profile.release]
 strip = "symbols"
+
+[target."cfg(windows)".dependencies]
+dunce = "1.0.5"

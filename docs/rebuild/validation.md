@@ -513,3 +513,13 @@ The Windows provider subprocess now receives its OS system directory and
 private per-run application data directories. Its search path stays empty,
 and the operator's profile, credentials and proxy variables stay outside
 the child environment.
+
+The Windows rerun completed provider installation, catalog initialization,
+provider verification and target registration. Its first scheduled
+assessment then failed. The pinned Grype SQLite adapter interpolates its
+database path into a file URI. A Windows verbatim drive path contains a
+question mark, which the driver interprets as the query delimiter. A.S.E.
+now gives Grype the equivalent ordinary drive path after validating the
+canonical cache. The qualification checks both path forms against the
+same catalog and includes the worker receipt on failure.
+[Grype SQLite adapter](https://github.com/anchore/grype/blob/v0.122.0/grype/db/internal/gormadapter/open.go#L154)

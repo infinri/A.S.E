@@ -47,7 +47,8 @@ def qualify(binary, root, offline):
         result = subprocess.run([binary, *args], cwd=root, env=env, capture_output=True,
                                 text=True, timeout=900)
         if (result.returncode == 0) != success:
-            raise RuntimeError(f"{args[0]} returned {result.returncode}: {result.stderr}")
+            detail = result.stdout if args[0] == "start" else ""
+            raise RuntimeError(f"{args[0]} returned {result.returncode}: {result.stderr} {detail}")
         return json.loads(result.stdout) if result.stdout.strip() else None
 
     setup = ["init", "--setup", profile, "--enable-local-worker", *offline]
@@ -62,6 +63,21 @@ def qualify(binary, root, offline):
     assert profile.read_bytes() == original
     for provider in ("syft", "grype"):
         run("provider", "verify", provider)
+    if platform.system() == "Windows":
+        cache = root / "ase-grype-cache"
+        if cache.is_dir():
+            executable, = (root / "ase-providers").glob("grype*.exe")
+            for label, path in (("drive", str(cache)), ("verbatim", "\\\\?\\" + str(cache))):
+                probe_env = {"SystemRoot": os.environ["SystemRoot"], "WINDIR": os.environ["SystemRoot"],
+                             "APPDATA": str(root), "LOCALAPPDATA": str(root), "USERPROFILE": str(root),
+                             "TEMP": str(root), "TMP": str(root), "PATH": "",
+                             "GRYPE_DB_AUTO_UPDATE": "false", "GRYPE_CHECK_FOR_APP_UPDATE": "false",
+                             "GRYPE_DB_CACHE_DIR": path}
+                probe = subprocess.run([executable, "db", "status", "-o", "json"], cwd=root,
+                                       env=probe_env, capture_output=True, timeout=120)
+                print(f"Windows catalog status {label}: exit={probe.returncode}", flush=True)
+                if label == "drive" and probe.returncode:
+                    raise RuntimeError("Grype rejected the initialized cache via its drive path")
     project = root / "project"
     project.mkdir()
     (project / "package-lock.json").write_text(json.dumps({
