@@ -105,6 +105,22 @@ def qualify_git(root, tls, token, env, run):
         inventory = run("inventory", "--target", tid)
         assert inventory["subject"]["version"] == second
         assert any(c["purl"] == "pkg:npm/is-number@6.0.0" for c in inventory["components"])
+        git("rm", "--quiet", "application/package-lock.json")
+        (project / "pom.xml").write_text(
+            '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+            '<groupId>org.example.fixture</groupId><artifactId>demo</artifactId><version>1.0.0</version>'
+            '<dependencies><dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId>'
+            '<version>2.17.1</version></dependency></dependencies></project>'
+        )
+        git("add", "application/pom.xml")
+        git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Maven-only fixture")
+        run(*cmd, "--trusted-source")
+        inventory = run("inventory", "--target", tid)
+        assert inventory["subject"]["version"] == git("rev-parse", "HEAD").decode().strip()
+        purls = {component["purl"] for component in inventory["components"]}
+        assert "pkg:maven/org.apache.logging.log4j/log4j-core@2.17.1" in purls, purls
+        assert not any(purl and purl.startswith("pkg:npm/") for purl in purls)
         broken = True
         run(*cmd, "--trusted-source", error="")
         assert run("inventory", "--target", tid)["snapshot"]["id"] == inventory["snapshot"]["id"]

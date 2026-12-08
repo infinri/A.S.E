@@ -13,7 +13,7 @@ Each trial used a fresh Ubuntu 24.04 container, an empty state directory, one pi
 
 All eight runs finished with zero OOM kills. The common affected IDs were CVE-2023-29197, CVE-2026-48998, CVE-2026-49214, CVE-2026-55766 and CVE-2026-59882. The PHP OSV feed hydrated five advisories, logged five installed-range matches and wrote its first-run state and heartbeat. Its priority filter produced zero alertable findings. Rust persisted the inventory, scan and one evaluation report covering all five advisories. Their priority was undetermined with unknown deployment context. The Syft lockfile evidence component had no PURL, and the Rust report recorded one queried package plus this explicit coverage gap. Rust also fetched CISA KEV and FIRST EPSS for the five CVEs. The outbound package query in both arms contained only the public fixture name and version.
 
-State bytes measure the PHP state file or SQLite file, excluding logs and exported reports. The different state contents, enrichment policies and discovery implementations limit attribution. These trials cover a fresh one-package assessment. The separate PHP + Dependency-Track stack, large portfolios, provider installation, steady-state polling and delivery latency require their own evidence.
+State bytes measure the PHP state file or SQLite file, excluding logs and exported reports. The different state contents, enrichment policies and discovery implementations limit attribution. These trials cover a fresh one-package assessment. The separate PHP + Dependency-Track stack is measured below. Large portfolios, provider installation, steady-state polling and delivery latency require their own evidence.
 
 ## Reproduction
 
@@ -87,4 +87,33 @@ Compare the CVE sets in each pair with the following commands. Check `OSV: poll 
 ```bash
 jq -r 'select(.message=="Installed package matches vulnerable range") | .context.cve' "$PHP_OUT/stderr.jsonl" | sort -u
 jq -r '.report.advisories[].cves[]' "$RUST_OUT/eval.json" | sort -u
+```
+
+## Historical PHP with Dependency-Track
+
+On December 8, 2026, the historical PHP integration at `210efb58d05f1451cbf885b453831ca999ac54b3` uploaded two one-package Composer lockfiles through `bin/ase-sync` into a fresh Dependency-Track 5.0.0 installation. Both components appeared in their respective projects. After the two analysis tokens completed, Dependency-Track reported the synthetic internal advisory `ASE-FIXTURE-0001` on `guzzlehttp/psr7@2.4.4` and zero findings on `2.12.3`. The seed used a PURL including the exact affected version. The PHP alert command read both projects, processed the finding and completed with zero delivery or mapping failures. Its priority filter sent zero notifications.
+
+| Milestone | Wall ms from start, two runs | Aggregate cgroup CPU µs | Aggregate peak bytes | OOM kills |
+| --- | ---: | ---: | ---: | ---: |
+| API and frontend ready | 29,897 / 18,857 | 28,000,281 / 16,587,257 | 542,089,216 / 568,078,336 | 0 / 0 |
+| Provisioning, two uploads, analysis, alert polling complete | 51,298 / 35,039 | 45,758,797 / 28,308,892 | 611,160,064 / 629,301,248 | 0 / 0 |
+
+The workload took 13,084 and 10,706 ms after database initialization, API readiness and test credential provisioning. The measuring process polled the local API. All four containers shared CPU 0 under one systemd cgroup slice with zero swap. Memory caps were 1,536 MiB for the API, 320 MiB for PostgreSQL, 128 MiB for PHP and its loopback KEV responder, and 64 MiB for the frontend. These hard partitions total 2 GiB. The table uses the shared slice's actual high-water mark, including charged file cache. Docker image pulls, package installation and cleanup are outside the workload timing. Both runs returned the same results for these two projects. The repeat also checked the active cgroup CPU, memory and swap values for each service. A complete live feed mirror and large portfolio were outside this trial.
+
+All images came from the local Docker cache. The isolated network published no ports. The PHP runtime trusted a temporary certificate solely for its loopback synthetic empty KEV catalog. A fresh, scoped test API key authorized upload, project creation and read access. The harness removed its containers, anonymous volumes, network, fixture data and temporary credentials. No production destinations or credentials participated.
+
+| Service | Local Docker image digest |
+| --- | --- |
+| Dependency-Track API 5.0.0 | `sha256:462f57324cfb1f11ad9499514c34b5952a8e92c715ede586769de850ec6a5b60` |
+| Dependency-Track frontend 5.0.0 | `sha256:f950e5556276f520230da84557ffbecceabbde57fe8d0ff5e30591908948030e` |
+| PostgreSQL 18 Alpine | `sha256:96d56f7f57c6aacd1fcb908bc83b345ec5f83231ee486dd66a1baadce274db88` |
+| Ubuntu 24.04 for PHP 8.4.27 | `sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391` |
+
+To reproduce on Linux amd64 with Docker using systemd and cgroup v2, stage the PHP runtime in `rt` as in the standalone trial. Stage the historical PHP integration and its locked production dependencies in a separate directory. Use cached images matching the table. The runtime preparation also needs the host OpenSSL 3 executable and timezone database.
+
+```sh
+mkdir "$bench/dtrack-app"
+git archive 210efb58d05f1451cbf885b453831ca999ac54b3 src bin composer.json composer.lock | tar -xC "$bench/dtrack-app"
+COMPOSER_DISABLE_NETWORK=1 composer --working-dir="$bench/dtrack-app" install --no-dev --no-plugins --no-scripts --prefer-dist
+python3 rust/bench/dependency_track.py --app "$bench/dtrack-app" --php-runtime "$bench/rt"
 ```

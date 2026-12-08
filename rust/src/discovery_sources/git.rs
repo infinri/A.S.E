@@ -173,6 +173,7 @@ fn stage_manifests(repo: &Repository, root: Oid, dest: &Path) -> Result<()> {
                         | "npm-shrinkwrap.json"
                         | "yarn.lock"
                         | "pnpm-lock.yaml"
+                        | "pom.xml"
                         | "Cargo.lock"
                         | "composer.lock"
                         | "go.mod"

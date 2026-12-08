@@ -47,9 +47,7 @@ was absent at the documented fix. Other findings lack independently
 labelled truth. Detection in this trial belongs to Syft and Grype.
 A.S.E. additionally persisted inventory, provenance and evaluation and
 recovered a failed scheduled job. The standalone tools required no
-A.S.E. database or worker. The wall-time ranges overlap. Comparative
-evidence for the other engines, hosted products and the legacy
-Dependency-Track stack is still open. [Workload, times and comparison command](monitoring.md#recovery-memory-and-equivalent-provider-runs).
+A.S.E. database or worker. The wall-time ranges overlap. Hosted product comparisons and additional independent engines remain open. [Workload, times and comparison command](monitoring.md#recovery-memory-and-equivalent-provider-runs).
 
 ### Trivy 0.77.0 on the same Debian fixtures
 
@@ -114,8 +112,7 @@ mkdir /tmp/layout && tar xf /fixture.oci.tar -C /tmp/layout
 
 The [historical PHP comparison](legacy-benchmark.md) covers the original
 standalone advisory path on the same affected and fixed Composer inputs.
-The separately deployed PHP and Dependency-Track stack still requires
-its own aggregate resource trial.
+The [isolated historical PHP and Dependency-Track deployment](legacy-benchmark.md#historical-php-with-dependency-track) completed two uploads and finding assessment within a shared one-CPU, 2 GiB envelope.
 
 ### Public Rust lockfile
 
