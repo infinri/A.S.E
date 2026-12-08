@@ -66,6 +66,8 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | GET /api/health | Read the same operational checks as the CLI |
 | GET /api/targets | List registered targets |
 | POST /api/targets | Register a source with optional name, owner and declared technology version |
+| POST /api/targets/{id}/owner | Assign the target to the owner named in `{"owner":"operations"}`. Future evaluations use that owner's routing. CLI equivalent is `ase assign-owner --target ID --owner operations`. |
+| POST /api/targets/{id}/schedule | Enable or replace the recurring schedule. Supply `every_seconds` and the chosen CLI schedule booleans using underscores. Worker permissions and current-observation upload consent still apply. |
 | GET /api/destinations | List configured notification destination names |
 | GET /api/targets/{id}/correlation | Compare current saved provider evidence and report gaps |
 | GET /api/targets/{id}/exceptions/{occurrence}?after=0 | Read one occurrence’s exception history |
@@ -264,3 +266,45 @@ The task uses an interactive logon, limited privileges and one worker
 instance. It can retry three failures at one-minute intervals. Stop and
 disable it before cutover. Use a separately managed service identity
 for unattended operation when no user is logged in.
+
+### Manage provider permissions and notification routes
+
+Open **Provider permissions and notification routes** in the authenticated
+dashboard. The worker permission applies to previously configured local
+executables. Enabling it verifies their SHA-256 pins and the configured
+Grype cache. The worker rechecks pins before launching a provider.
+Run `ase provider install` and bind its verified output from the local CLI
+to change an executable. Configure credential references and approved
+destination hosts in the operator-owned profile.
+
+```sh
+ase --config monitor.toml profile show
+ase --config monitor.toml profile bind syft --executable "$SYFT_EXE" --sha256 "$SYFT_SHA256"
+ase --config monitor.toml profile bind grype --executable "$GRYPE_EXE" --sha256 "$GRYPE_SHA256" --db-cache "$GRYPE_CACHE"
+ase --config monitor.toml profile worker true
+ase --config monitor.toml profile route platform --p1 security --p0 oncall
+ase --config monitor.toml profile route platform
+```
+
+The first route command sends P0 and P1 findings to `security` and P0
+findings to `oncall`. The second removes the owner's route. Each destination
+must already exist in the selected profile. Changes apply to future
+evaluations. Queued delivery still requires explicit worker authorization.
+
+Authenticated `GET /api/profile` returns the revision, configured provider
+names, worker permission, routes and destination names. Submit the revision
+with a single `POST /api/profile` change. For example:
+
+```json
+{"revision":"<current revision>","change":{"action":"route","owner":"platform","p0":["oncall"],"p1":["security"]}}
+```
+
+Use `{"action":"worker","trusted":false}` to revoke profile-granted
+permission. Workers reload the profile at each batch boundary. A worker
+started with the explicit `--trusted-local-providers` option retains that
+command-line permission until restarted. Restart services when changing
+the database connection. An HTTP 409 requires reloading the profile before
+retrying an edit. Profile management requires an existing regular file
+in an operator-controlled directory. CLI and API writers lock the same
+profile and publish a validated replacement in that directory. Stop
+concurrent manual file edits while using managed writes.

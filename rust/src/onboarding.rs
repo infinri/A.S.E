@@ -269,36 +269,73 @@ pub struct Start {
     allow_advisory_lookup: bool,
     #[arg(long, requires = "allow_advisory_lookup")]
     allow_provider_upload: bool,
+    /// Register immediate project directories appearing under this root.
+    #[arg(long, conflicts_with = "watch_organization")]
+    watch_root: Option<PathBuf>,
+    /// Register projects appearing in this authorized hosted organization catalog.
+    #[arg(long)]
+    watch_organization: Option<String>,
     /// Deliver queued notifications only to these explicitly selected destinations.
     #[arg(long, value_name = "NAME")]
     deliver_to: Vec<String>,
 }
 
-pub async fn work(config: &Config, path: Option<&Path>, start: Start) -> Result<()> {
-    let permissions = crate::store::schedule::WorkerPermissions {
-        refresh_source: start.refresh_source.as_deref(),
-        trusted_local_providers: start.trusted_local_providers
-            || config.worker.trusted_local_providers,
-        allow_advisory_lookup: start.allow_advisory_lookup,
-        allow_provider_upload: start.allow_provider_upload,
-    };
+pub async fn work(
+    initial: &Config,
+    path: Option<&Path>,
+    profile: Option<&Path>,
+    start: Start,
+) -> Result<()> {
     ensure!(
-        permissions.trusted_local_providers
-            || permissions.allow_advisory_lookup
-            || permissions.refresh_source.is_some()
-            || !start.deliver_to.is_empty(),
+        start.trusted_local_providers
+            || initial.worker.trusted_local_providers
+            || start.allow_advisory_lookup
+            || start.refresh_source.is_some()
+            || !start.deliver_to.is_empty()
+            || start.watch_root.is_some()
+            || start.watch_organization.is_some(),
         "enable local providers, advisory lookups, or an explicit notification destination for this worker"
     );
-    ensure!(
-        start
-            .deliver_to
-            .iter()
-            .all(|name| config.notifications.contains_key(name)),
-        "unknown notification destination"
-    );
-    let db = Database::open(config, path).await?;
+    let db = Database::open(initial, path).await?;
+    let root = start
+        .watch_root
+        .as_ref()
+        .map(std::fs::canonicalize)
+        .transpose()?;
     loop {
+        let loaded = profile.map(|path| Config::load(Some(path))).transpose()?;
+        let config = loaded.as_ref().unwrap_or(initial);
+        config.check_database(initial)?;
+        let permissions = crate::store::schedule::WorkerPermissions {
+            refresh_source: start.refresh_source.as_deref(),
+            trusted_local_providers: start.trusted_local_providers
+                || config.worker.trusted_local_providers,
+            allow_advisory_lookup: start.allow_advisory_lookup,
+            allow_provider_upload: start.allow_provider_upload,
+        };
+        ensure!(
+            start
+                .deliver_to
+                .iter()
+                .all(|name| config.notifications.contains_key(name)),
+            "unknown notification destination"
+        );
         let mut clean = true;
+        if root.is_some() || start.watch_organization.is_some() {
+            let result = crate::enrollment::refresh(
+                &db,
+                root.as_deref(),
+                start.watch_organization.as_deref(),
+            )
+            .await;
+            match result {
+                Ok(receipts) => crate::print_json(&receipts)?,
+                Err(error) => {
+                    eprintln!("Source enrollment failed: {error}");
+                    clean = false;
+                }
+            }
+        }
         if permissions.trusted_local_providers
             || permissions.allow_advisory_lookup
             || permissions.refresh_source.is_some()
@@ -306,7 +343,7 @@ pub async fn work(config: &Config, path: Option<&Path>, start: Start) -> Result<
             let jobs =
                 crate::schedule::run_due(db.advisory(), 4, &permissions, &crate::Osv, config)
                     .await?;
-            clean = jobs.clean();
+            clean &= jobs.clean();
             crate::print_json(&jobs)?;
         }
         if !start.deliver_to.is_empty() {

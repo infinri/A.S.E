@@ -2,7 +2,7 @@ use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderValue, StatusCode, header},
@@ -24,6 +24,7 @@ use crate::{
 struct App {
     db: Database,
     config: Config,
+    profile: Option<PathBuf>,
     database_path: Option<PathBuf>,
     token_hash: [u8; 32],
     requests: Semaphore,
@@ -36,7 +37,7 @@ fn stored(_: anyhow::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-async fn authorize(State(app): State<Shared>, request: Request, next: Next) -> Response {
+async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) -> Response {
     let token = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -48,11 +49,62 @@ async fn authorize(State(app): State<Shared>, request: Request, next: Next) -> R
     let Ok(_permit) = app.requests.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
+    let config = match current_config(&app) {
+        Ok(config) => config,
+        Err(status) => return status.into_response(),
+    };
+    request.extensions_mut().insert(Arc::new(config));
     next.run(request).await
 }
 
-async fn health(State(app): State<Shared>) -> Json<doctor::Report> {
-    Json(doctor::inspect(&app.config, app.database_path.as_deref()).await)
+fn current_config(app: &App) -> Result<Config, StatusCode> {
+    let config = Config::load(app.profile.as_deref()).map_err(stored)?;
+    config
+        .check_database(&app.config)
+        .map_err(|_| StatusCode::CONFLICT)?;
+    Ok(config)
+}
+
+async fn health(
+    State(app): State<Shared>,
+    Extension(config): Extension<Arc<Config>>,
+) -> Result<Json<doctor::Report>, StatusCode> {
+    Ok(Json(
+        doctor::inspect(&config, app.database_path.as_deref()).await,
+    ))
+}
+
+async fn profile(State(app): State<Shared>) -> ApiResult {
+    let Some(path) = app.profile.as_deref() else {
+        return Ok(Json(Value::Null));
+    };
+    Ok(Json(
+        crate::profile::show(path, Some(&app.config)).map_err(|_| StatusCode::CONFLICT)?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileChange {
+    revision: String,
+    change: crate::profile::Change,
+}
+
+async fn update_profile(State(app): State<Shared>, Json(input): Json<ProfileChange>) -> ApiResult {
+    let path = app.profile.clone().ok_or(StatusCode::CONFLICT)?;
+    let command = crate::profile::ProfileCommand::Manage(input.change);
+    let result = tokio::task::spawn_blocking(move || {
+        crate::profile::update(&path, Some(&input.revision), Some(&app.config), command)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(result.map_err(|error| {
+        if error.is::<crate::profile::Conflict>() {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+    })?))
 }
 
 async fn targets(State(app): State<Shared>) -> ApiResult {
@@ -83,6 +135,32 @@ async fn register(State(app): State<Shared>, Json(input): Json<Registration>) ->
     .await
     .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(Json(json!(target)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    owner: String,
+}
+
+async fn assign_owner(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Json(input): Json<Assignment>,
+) -> ApiResult {
+    if input.owner.trim().is_empty() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if !app
+        .db
+        .inventory()
+        .assign_owner(target, &input.owner)
+        .await
+        .map_err(stored)?
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(json!({"target":target, "owner":input.owner})))
 }
 
 async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
@@ -182,6 +260,46 @@ async fn schedule_offline(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleSettings {
+    every_seconds: u32,
+    #[serde(default)]
+    scan_grype: bool,
+    #[serde(default)]
+    refresh_inventory: bool,
+    #[serde(default)]
+    allow_source_lookup: bool,
+    #[serde(default)]
+    rematch: bool,
+    #[serde(default)]
+    allow_provider_upload: bool,
+    #[serde(default)]
+    allow_advisory_lookup: bool,
+}
+
+async fn set_schedule(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Json(settings): Json<ScheduleSettings>,
+) -> ApiResult {
+    let command = crate::ScheduleCommand::Set {
+        target,
+        every_seconds: settings.every_seconds,
+        scan_grype: settings.scan_grype,
+        refresh_inventory: settings.refresh_inventory,
+        allow_source_lookup: settings.allow_source_lookup,
+        rematch: settings.rematch,
+        allow_provider_upload: settings.allow_provider_upload,
+        allow_advisory_lookup: settings.allow_advisory_lookup,
+    };
+    Ok(Json(
+        crate::schedule::configure(app.db.advisory(), command)
+            .await
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
+    ))
+}
+
 async fn pause(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
     Ok(Json(
         crate::schedule::configure(app.db.advisory(), crate::ScheduleCommand::Pause { target })
@@ -198,13 +316,14 @@ struct Queue {
 
 async fn enqueue(
     State(app): State<Shared>,
+    Extension(config): Extension<Arc<Config>>,
     Path(evaluation): Path<i64>,
     Json(queue): Json<Queue>,
 ) -> ApiResult {
     Ok(Json(
         crate::notify::enqueue(
             app.db.advisory(),
-            &app.config.notifications,
+            &config.notifications,
             evaluation,
             queue.destinations,
         )
@@ -231,8 +350,8 @@ async fn correlation(State(app): State<Shared>, Path(target): Path<i64>) -> ApiR
     ))
 }
 
-async fn destinations(State(app): State<Shared>) -> Json<Vec<String>> {
-    Json(app.config.notifications.keys().cloned().collect())
+async fn destinations(Extension(config): Extension<Arc<Config>>) -> Json<Vec<String>> {
+    Json(config.notifications.keys().cloned().collect())
 }
 
 #[derive(Deserialize)]
@@ -325,7 +444,12 @@ async fn history(
     ))
 }
 
-pub async fn serve(config: Config, database_path: Option<PathBuf>, port: u16) -> Result<()> {
+pub async fn serve(
+    config: Config,
+    database_path: Option<PathBuf>,
+    profile_path: Option<PathBuf>,
+    port: u16,
+) -> Result<()> {
     let token = std::env::var("ASE_API_TOKEN")
         .context("set ASE_API_TOKEN to a random bearer token of at least 32 ASCII characters")?;
     ensure!(
@@ -336,12 +460,19 @@ pub async fn serve(config: Config, database_path: Option<PathBuf>, port: u16) ->
     let app = Arc::new(App {
         db,
         config,
+        profile: profile_path,
         database_path,
         token_hash: Sha256::digest(token.as_bytes()).into(),
         requests: Semaphore::new(8),
     });
     let api = Router::new()
         .route("/health", get(health))
+        .route(
+            "/profile",
+            get(profile)
+                .post(update_profile)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
         .route(
             "/targets",
             get(targets)
@@ -350,7 +481,11 @@ pub async fn serve(config: Config, database_path: Option<PathBuf>, port: u16) ->
         )
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
-        .route("/targets/{target}/schedule", get(schedule))
+        .route("/targets/{target}/owner", post(assign_owner))
+        .route(
+            "/targets/{target}/schedule",
+            get(schedule).post(set_schedule),
+        )
         .route("/targets/{target}/schedule/offline", post(schedule_offline))
         .route("/targets/{target}/schedule/pause", post(pause))
         .route("/destinations", get(destinations))

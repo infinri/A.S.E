@@ -9,6 +9,7 @@ import secrets
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 import ssl
 import subprocess
+import tarfile
 import tempfile
 from threading import Thread
 
@@ -22,7 +23,7 @@ def descriptor(media, raw):
             "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
 
 
-def qualify(binary, root, config):
+def qualify(binary, root, config, syft=None):
     ca = root / "ca.pem"
     key = root / "ca.key"
     cert = root / "server.pem"
@@ -135,6 +136,41 @@ def qualify(binary, root, config):
         run("discover", "--target", target, "--allow-source-lookup", error="307")
         assert "/unexpected-redirect" not in requests
         assert run("inventory", "--target", target)["components"][0]["name"] == "fixture"
+        if syft:
+            previous_config = config
+            fixture = root / "image"
+            subprocess.run(["python3", Path(__file__).resolve().parents[1] / "tests/fixtures/local_oci.py",
+                            fixture], check=True)
+            with tarfile.open(fixture / "fixture.oci.tar") as archive:
+                index = json.load(archive.extractfile("index.json"))
+                manifest_digest = index["manifests"][0]["digest"]
+                for member in archive:
+                    if member.name.startswith("blobs/sha256/"):
+                        digest = "sha256:" + member.name.rsplit("/", 1)[1]
+                        collection = "manifests" if digest == manifest_digest else "blobs"
+                        routes[f"{prefix}/{collection}/{digest}"] = archive.extractfile(member).read()
+            env["ASE_SOURCE_SCOPE"] = f"{catalog}@{manifest_digest}"
+            config = root / "local-image.toml"
+            config.write_text("[providers.syft]\nexecutable = " + json.dumps(str(syft)) +
+                              "\nsha256 = " + json.dumps(hashlib.sha256(syft.read_bytes()).hexdigest()))
+            tid = str(run("add", env["ASE_SOURCE_SCOPE"])["id"])
+            command = ["discover", "--target", tid, "--allow-source-lookup"]
+            before = len(requests)
+            run(*command, error="authorize")
+            assert requests[before:] == [f"{prefix}/referrers/{manifest_digest}"]
+            snapshot = run(*command, "--trusted-source")
+            assert snapshot["provenance"]["origin"] == "syft" and snapshot["provenance"]["context"] == "unknown"
+            assert "openssl" in [component["name"] for component in run("inventory", "--target", tid)["components"]]
+            run("schedule", "set", "--target", tid, "--every-seconds", "300", "--refresh-inventory", "--allow-source-lookup")
+            refreshed = run("start", "--once", "--refresh-source", env["ASE_SOURCE_SCOPE"], "--trusted-local-providers")
+            assert refreshed["attempts"][0]["status"] == "succeeded", refreshed
+            routes[f"{prefix}/manifests/{manifest_digest}"] = b"{}"
+            run(*command, "--trusted-source", error="digest mismatch")
+            assert run("inventory", "--target", tid)["snapshot"]["id"] == refreshed["attempts"][0]["refreshed_snapshot_id"]
+            print("Verified passive image-layer inventory, digest rejection, source consent and scheduled refresh.")
+            from private_git import qualify_git
+            qualify_git(root, tls, token, env, run)
+            config = previous_config
         # A local CONNECT fixture terminates TLS for the documented cloud API names.
         # It never connects to an upstream service.
         hosts = {"api.github.com", "gitlab.com", "api.bitbucket.org", "dev.azure.com"}
@@ -164,6 +200,9 @@ def qualify(binary, root, config):
             env.update(HTTPS_PROXY=f"http://127.0.0.1:{proxy.server_address[1]}", NO_PROXY="", no_proxy="")
             env["ASE_SOURCE_SCOPE"] = "github:team"
             assert run("sources", "github:team", "--allow-source-lookup")["sources"] == ["github:team/example"]
+            watch = ["start", "--once", "--watch-organization", "github:team"]
+            assert run(*watch)[0]["created"] == 1
+            assert run(*watch)[0]["already_registered"] == 1
             for source in ["github:team/example", "gitlab:team/example", "bitbucket:team/example",
                            "azure:team/project/example"]:
                 registered = run("add", source)
@@ -180,7 +219,9 @@ if __name__ == "__main__":
     args = argparse.ArgumentParser()
     args.add_argument("binary", type=Path)
     args.add_argument("--config", type=Path, help="a dedicated fresh database profile")
+    args.add_argument("--syft", type=Path, help="verified Syft executable for the no-SBOM image fixture")
     options = args.parse_args()
     binary = options.binary.resolve()
     with tempfile.TemporaryDirectory() as tmp:
-        qualify(binary, Path(tmp), options.config.resolve() if options.config else None)
+        qualify(binary, Path(tmp), options.config.resolve() if options.config else None,
+                options.syft.resolve() if options.syft else None)

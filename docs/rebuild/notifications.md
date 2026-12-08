@@ -206,3 +206,17 @@ and confirm the same delivery IDs. Preserve the webhook request key and
 SMTP Message-ID only in the private qualification record. Repeat the
 controlled retry and restart procedure above before marking hosted
 acceptance complete.
+
+## Reproduce local four-destination delivery
+
+Run on Linux with Docker and an A.S.E. binary compatible with the container. The process needs Python 3 and OpenSSL. The isolated container maps every receiver to loopback, creates a temporary test CA and generates a synthetic evaluation. The fixture checks the Slack response body, Teams Adaptive Card, SMTP envelope and Message-ID, and the generic webhook payload. It compares outbox states and receiver records across a 429 retry. It then kills a sender between receiver acceptance and acknowledgement, waits for the lease to expire, and checks the duplicate has the original idempotency key.
+
+```sh
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+  --add-host hooks.slack.com:127.0.0.1 --add-host teams.test:127.0.0.1 \
+  --add-host audit.test:127.0.0.1 --add-host smtp.test:127.0.0.1 \
+  -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/rust/qualification/notification_delivery.py:/fixture.py:ro" \
+  mcr.microsoft.com/playwright/python:v1.51.0-noble python3 /fixture.py /ase
+```
+
+All four synthetic receipts passed on Linux. Hosted acceptance still needs the Slack incoming webhook for a test channel, Teams workflow URL and hostname for a test channel, a verified SMTP relay account and access to the recipient inbox, and a controlled HTTPS endpoint with request logs and a configurable 429 response. Use the hosted procedure above and retain redacted receiver timestamps and delivery identifiers.

@@ -30,14 +30,22 @@ pub(crate) async fn register(
     let raw = read_limited(file, 4 * 1024 * 1024)?;
     let page: CatalogPage = serde_json::from_slice(&raw)
         .context("expected a catalog page containing a sources array of strings")?;
-    let submitted = page.sources.len();
+    register_page(store, page.sources, owner).await
+}
+
+pub(crate) async fn register_page(
+    store: InventoryDatabase<'_>,
+    entries: Vec<String>,
+    owner: Option<&str>,
+) -> Result<Receipt> {
+    let submitted = entries.len();
     ensure!(submitted <= 1000, "a batch supports at most 1000 sources");
     ensure!(
         owner.is_none_or(|s| !s.trim().is_empty()),
         "target owner cannot be blank"
     );
     let mut sources = BTreeSet::new();
-    for (index, source) in page.sources.iter().enumerate() {
+    for (index, source) in entries.iter().enumerate() {
         ensure!(
             source.trim() == source
                 && !source.chars().any(char::is_control)
@@ -60,6 +68,15 @@ pub(crate) async fn register(
         );
         sources.insert(canonical);
     }
+    register_sources(store, sources, submitted, owner).await
+}
+
+pub(crate) async fn register_sources(
+    store: InventoryDatabase<'_>,
+    sources: BTreeSet<String>,
+    submitted: usize,
+    owner: Option<&str>,
+) -> Result<Receipt> {
     let input = serde_json::to_string(&sources)?;
     let created = match store {
         InventoryDatabase::Sqlite(db) => {

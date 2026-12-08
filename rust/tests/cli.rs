@@ -214,8 +214,7 @@ fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
         false,
         "npm",
         "lodash",
-        "4.17.20",
-        "4.17.21",
+        ("4.17.20", "4.17.21", "4.17.20"),
         "GHSA-35jh-r3h4-6jhm",
     );
 }
@@ -227,8 +226,7 @@ fn live_osv_remediation_records_current_grype_cross_check() {
         true,
         "npm",
         "lodash",
-        "4.17.20",
-        "4.17.21",
+        ("4.17.20", "4.17.21", "4.17.20"),
         "GHSA-35jh-r3h4-6jhm",
     );
 }
@@ -240,8 +238,7 @@ fn live_rustsec_later_fix_and_grype_alias_rollback() {
         true,
         "cargo",
         "regex",
-        "1.5.4",
-        "1.5.6",
+        ("1.5.4", "1.5.6", "1.5.4"),
         "RUSTSEC-2022-0013",
     );
 }
@@ -249,7 +246,13 @@ fn live_rustsec_later_fix_and_grype_alias_rollback() {
 #[test]
 #[ignore = "requires public OSV and a verified local Grype executable and cache"]
 fn live_pysec_later_fix_and_grype_alias_rollback() {
-    exercise_osv_remediation(true, "pypi", "flask", "0.12.2", "3.1.0", "PYSEC-2018-66");
+    exercise_osv_remediation(
+        true,
+        "pypi",
+        "flask",
+        ("0.12.2", "3.1.0", "0.12.2"),
+        "PYSEC-2018-66",
+    );
 }
 
 #[test]
@@ -286,16 +289,33 @@ fn live_application_grype_rollback_matrix() {
             "GHSA-qppj-fm5r-hxr3",
         ),
     ] {
-        exercise_osv_remediation(true, ecosystem, name, affected, patched, advisory);
+        exercise_osv_remediation(
+            true,
+            ecosystem,
+            name,
+            (affected, patched, affected),
+            advisory,
+        );
     }
+}
+
+#[test]
+#[ignore = "requires public OSV and a verified local Grype executable and cache"]
+fn live_go_later_fix_and_different_affected_regression() {
+    exercise_osv_remediation(
+        true,
+        "golang",
+        "golang.org/x/net",
+        ("0.7.0", "0.18.0", "0.8.0"),
+        "GHSA-qppj-fm5r-hxr3",
+    );
 }
 
 fn exercise_osv_remediation(
     check_grype: bool,
     ecosystem: &str,
     name: &str,
-    affected: &str,
-    patched: &str,
+    (affected, patched, regression): (&str, &str, &str),
     advisory_id: &str,
 ) {
     let temporary = tempdir().unwrap();
@@ -416,7 +436,7 @@ fn exercise_osv_remediation(
         occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
         "resolved"
     );
-    deploy(affected);
+    deploy(regression);
     let latest = if check_grype {
         scan_grype();
         json_output(run(
@@ -1848,6 +1868,31 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
             .success()
     );
     assert_eq!(original, fs::read(dir.join("profile.toml")).unwrap());
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("profile.toml"))
+        .unwrap();
+    writeln!(file, "\n# Keep the operator's note\n[notifications.release]\nprovider='webhook'\nendpoint_env='ASE_UNUSED_TEST_DESTINATION'\nallowed_host='example.org'").unwrap();
+    drop(file);
+    let provider = dir.join("provider-fixture");
+    fs::write(&provider, b"pinned test fixture").unwrap();
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(b"pinned test fixture"));
+    json_output(run(
+        dir,
+        &[
+            "--config",
+            "profile.toml",
+            "profile",
+            "bind",
+            "syft",
+            "--executable",
+            provider.to_str().unwrap(),
+            "--sha256",
+            &digest,
+        ],
+    ));
     let target = json_output(run(
         dir,
         &["--config", "profile.toml", "add", "fixture:api"],
@@ -1879,6 +1924,74 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     assert_eq!(home.status(), 200);
     assert!(home.headers().contains_key("content-security-policy"));
     assert!(home.text().await.unwrap().contains("Monitoring dashboard"));
+    let settings = format!("{url}/api/profile");
+    let request = |input: Value| client.post(&settings).bearer_auth(token).json(&input);
+    let initial = json_output(run(dir, &["--config", "profile.toml", "profile", "show"]));
+    assert!(!initial.to_string().contains("ASE_UNUSED_TEST_DESTINATION"));
+    let invalid = json!({"action":"route","owner":"team","p0":[],"p1":["undefined"]});
+    let valid = json!({"action":"route","owner":"team","p0":["release"],"p1":[]});
+    let input = |change: Value| json!({"revision":initial["revision"], "change":change});
+    assert_eq!(request(input(invalid)).send().await.unwrap().status(), 422);
+    assert_eq!(
+        request(input(
+            json!({"action":"bind","provider":"syft","executable":"foreign"})
+        ))
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        422
+    );
+    let saved: Value = request(input(valid))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["routes"]["team"]["p0"], json!(["release"]));
+    let trust = json!({"action":"worker","trusted":true});
+    assert_eq!(
+        request(input(trust.clone())).send().await.unwrap().status(),
+        409
+    );
+    let toggled: Value = request(json!({"revision":saved["revision"],"change":trust}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(toggled["trusted"], true);
+    let paused = json_output(run(
+        dir,
+        &["--config", "profile.toml", "profile", "worker", "false"],
+    ));
+    assert_eq!(paused["trusted"], false);
+    let cleared = json_output(run(
+        dir,
+        &["--config", "profile.toml", "profile", "route", "team"],
+    ));
+    assert!(cleared["routes"].get("team").is_none());
+    let current: Value = client
+        .get(&settings)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(current, cleared);
+    assert!(
+        fs::read_to_string(dir.join("profile.toml"))
+            .unwrap()
+            .contains("# Keep the operator's note")
+    );
     let registration = format!("{url}/api/targets");
     let declaration = json!({"source":"openssl","version":"3.0","owner":"platform"});
     assert_eq!(
@@ -1905,6 +2018,39 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .unwrap();
     assert_eq!(registered["owner"], "platform");
     let registered_id = registered["id"].as_i64().unwrap();
+    let owner_url = format!("{registration}/{registered_id}/owner");
+    for (owner, expected) in [(" ", 422), ("operations", 200), ("operations", 200)] {
+        let response = client
+            .post(&owner_url)
+            .bearer_auth(token)
+            .json(&json!({"owner":owner}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let schedule_url = format!("{registration}/{registered_id}/schedule");
+    for (options, expected) in [
+        (json!({"every_seconds":299,"scan_grype":true}), 422),
+        (
+            json!({"every_seconds":3600,"scan_grype":true,"allow_provider_upload":true}),
+            422,
+        ),
+        (
+            json!({"every_seconds":3600,"scan_grype":true,"allow_source_lookup":true}),
+            422,
+        ),
+        (json!({"every_seconds":3600,"scan_grype":true}), 200),
+    ] {
+        let response = client
+            .post(&schedule_url)
+            .bearer_auth(token)
+            .json(&options)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
     let declared: Value = client
         .get(format!("{registration}/{registered_id}/inventory"))
         .bearer_auth(token)
@@ -1996,6 +2142,22 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["database"]["migration_ledger"], "current");
+    fs::write(
+        dir.join("profile.toml"),
+        "[database]\npath='different.db'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .get(&registration)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert!(!dir.join("different.db").exists());
 }
 
 #[test]

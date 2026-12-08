@@ -201,3 +201,6 @@ and a candidate archive. Both signatures verified and a modified archive
 was rejected. Production distribution still needs an authorized publisher
 identity, key custody and rotation procedure. The rehearsal published
 nothing.
+
+For the production candidate build, build inventory, owner signature and
+verified upgrade procedure, see [native releases](release.md).

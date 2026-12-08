@@ -32,12 +32,12 @@ notify again while their existing exceptions and delivery history retain
 their ordinary behavior.
 
 This path verifies exact OSV `fixed` events from SEMVER and ECOSYSTEM
-ranges using the published package URL. For Cargo and npm SEMVER ranges and
+ranges using the published package URL. For Cargo, npm and Go SEMVER ranges and
 PyPI ECOSYSTEM ranges, A.S.E. also accepts later releases when the affected
 deployment falls in the published affected set and the new version reaches
 or exceeds every published fix boundary. Every range for that package must
 have one ordered introduced/fixed pair. Listed affected versions block
-verification, including versions equivalent under ecosystem ordering. Rust's
+verification, including versions equivalent under ecosystem ordering. This veto also applies to exact fixed events when the advisory has other ranges that cannot be ordered. Rust's
 `semver` and `pep440_rs` libraries provide version precedence. Ambiguous
 package identity, open-ended ranges, unsupported range events and downstream
 Python local versions disable the later-version proof.
@@ -70,15 +70,15 @@ remediation transaction records `grype_check_scan_id` in history and rejects a d
 when that report was superseded. After a rollback, scan the deployed inventory
 with Grype and run `evaluate --provider grype`. A guarded OSV episode reopens
 when a newer Grype scan reports an exact direct GitHub Advisory Database
-match for the original versioned package URL and the same CVE/GHSA or an
+match for an installed version of the same package and the same CVE/GHSA or an
 alias recorded in its affected OSV evaluation. A.S.E. checks the Grype
 artifact type, language namespace, package name and version for npm, Cargo,
 PyPI, Maven, Go modules, NuGet, Composer and RubyGems. Maven also requires
 the exact group and artifact coordinates in the provider’s search evidence. The history
 links the Grype evaluation to that episode. Verifying another guarded fix
-after a reopening requires fresh OSV and Grype scans. A CPE match, missing
-package identity, or rollback to a different version cannot reopen a
-guarded episode through this cross-provider path.
+after a reopening requires fresh OSV and Grype scans and the same
+`--require-grype-check` option. A CPE match or missing package identity
+leaves the episode unchanged.
 
 Use the [pinned provider fixture setup](validation.md#offline-distro-advisory-provider)
 for the live checks on public package identifiers. The provider-specific evidence
@@ -90,6 +90,7 @@ cargo test --locked remediation
 cargo test --locked --test cli live_osv_remediation_records_current_grype_cross_check -- --ignored
 cargo test --locked --test cli grype_alias_rollback -- --ignored --test-threads=1
 cargo test --locked --test cli live_application_grype_rollback_matrix -- --ignored
+cargo test --locked --test cli live_go_later_fix_and_different_affected_regression -- --ignored
 ```
 
 The RustSec fixture deploys regex 1.5.4, upgrades to 1.5.6 beyond the
@@ -112,6 +113,14 @@ rollback.
 | Composer symfony/http-foundation | 6.4.28 | 6.4.29 | GHSA-3rg7-wf37-54rm |
 | RubyGems rack | 2.2.2 | 2.2.8.1 | GHSA-22f2-v57c-j9cx |
 | Go golang.org/x/net | 0.7.0 | 0.17.0 | GHSA-qppj-fm5r-hxr3 |
+
+On December 8, the Go CLI fixture resolved golang.org/x/net 0.7.0 after
+deployment of 0.18.0, beyond the published 0.17.0 fix. Grype reopened
+the episode on deployment of 0.8.0. The full SQLite CLI contract passed
+in 23.35 seconds. Its transaction contract also rejected a missing or
+superseded Grype check on re-resolution on SQLite, PostgreSQL 17.12,
+18.1 and 18.4, MySQL 8.0.44 and 8.4.10, and MariaDB 11.4.14 and 11.8.9.
+[OSV advisory](https://osv.dev/vulnerability/GHSA-qppj-fm5r-hxr3)
 
 The npm fixture used the published OSV advisory for lodash and a
 verified Grype 0.122.0 cache. It passed stale-report rejection, verified
@@ -186,8 +195,8 @@ decision. Historic reports without the constraint still support exact fixes.
 A later direct Grype match for the same CVE and qualified package in a
 deployed system reopens the episode in the evaluation transaction. Grype
 evaluation and remediation use saved local evidence. Scheduled Grype
-reevaluation, risk enrichment, broader cross-provider lifecycle decisions, and
-verification for other distributions remain open.
+reevaluation uses the same provider evidence checks. Distribution and matcher
+combinations outside the documented contracts retain unknown coverage.
 
 ### Run the Debian deployment contract
 

@@ -84,7 +84,7 @@ pub(in crate::store::postgres) async fn reopen(
         scan,
         evaluation,
         evidence.grype_rollbacks,
-        "occurrence.purl, occurrence.advisory_id",
+        "history.package_key, occurrence.advisory_id",
         "$2",
         "$1",
         "$1"

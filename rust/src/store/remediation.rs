@@ -75,7 +75,8 @@ macro_rules! remediation_insert_sql {
                    SELECT 1 FROM advisory_remediations AS prior
                    JOIN advisory_evaluations AS reopened ON reopened.id = prior.reopened_evaluation_id
                    WHERE prior.occurrence_id = occurrence.id
-                     AND (reopened.scan_id >= scan.id OR reopened.scan_id >= verified.grype_scan_id)
+                     AND (reopened.scan_id >= scan.id OR reopened.scan_id >= verified.grype_scan_id
+                          OR (prior.grype_check_scan_id IS NOT NULL AND verified.grype_scan_id IS NULL))
                )
              ", $returning, "") };
 }
@@ -150,7 +151,7 @@ async fn history(
 }
 
 // The caller holds the target's evaluation transaction. Read immutable alias
-// evidence only for an episode whose original versioned selector has returned.
+// evidence only for a package with a current, direct Grype match.
 macro_rules! reopen_guarded {
     ($transaction:expr, $target:expr, $scan:expr, $evaluation:expr, $matches:expr,
      $columns:literal, $target_bind:literal, $scan_bind:literal, $evaluation_bind:literal) => {{
@@ -159,9 +160,13 @@ macro_rules! reopen_guarded {
             && !$matches.is_empty()
         {
             let mut positives =
-                std::collections::BTreeMap::<&str, std::collections::BTreeSet<&str>>::new();
+                std::collections::BTreeMap::<String, std::collections::BTreeSet<&str>>::new();
             for &(purl, advisory) in $matches {
-                positives.entry(purl).or_default().insert(advisory);
+                let package = purl.parse::<packageurl::PackageUrl>()?;
+                positives
+                    .entry(crate::remediation::package_key(&package))
+                    .or_default()
+                    .insert(advisory);
             }
             let episodes = sqlx::query_as::<_, (i64, String, String, i64)>(concat!(
                 "SELECT history.id, ",
@@ -188,8 +193,8 @@ macro_rules! reopen_guarded {
             .await?;
             let mut cached_evaluation = None;
             let mut aliases = std::collections::BTreeMap::new();
-            for (id, purl, advisory, affected) in episodes {
-                let Some(identities) = positives.get(purl.as_str()) else {
+            for (id, key, advisory, affected) in episodes {
+                let Some(identities) = positives.get(&key) else {
                     continue;
                 };
                 if !identities.contains(advisory.as_str()) {
@@ -231,7 +236,7 @@ pub(super) async fn reopen(
         scan,
         evaluation,
         evidence.grype_rollbacks,
-        "occurrence.purl, occurrence.advisory_id",
+        "history.package_key, occurrence.advisory_id",
         "?",
         "?",
         "?"
@@ -750,7 +755,17 @@ macro_rules! exercise_remediation {
                 true,
             ),
         ] {
-            let snapshot = create(&sbom, context).await?;
+            let regression_purl = if reopen { "pkg:npm/example@0.9.0" } else { purl };
+            let version = if reopen { "0.9.0" } else { version };
+            let deployed = if reopen {
+                serde_json::to_vec(&serde_json::json!({
+                    "bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+                    "components":[{"type":"library","name":"example","version":version,"purl":regression_purl}]
+                }))?
+            } else {
+                sbom.clone()
+            };
+            let snapshot = create(&deployed, context).await?;
             let now: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
             let raw = serde_json::to_vec(&serde_json::json!({
                 "status":"provider_report", "provider_report":{
@@ -760,7 +775,7 @@ macro_rules! exercise_remediation {
                     "findings":[{
                         "vulnerability":{"id":id,"namespace":"github:language:javascript","severity":"High",
                             "fix":{"state":"fixed","versions":["1.1.0"]}},
-                        "artifact":{"name":"example","version":version,"type":"npm","purl":purl},
+                        "artifact":{"name":"example","version":version,"type":"npm","purl":regression_purl},
                         "match_types":[match_type]
                     }]
                 }
@@ -799,6 +814,7 @@ macro_rules! exercise_remediation {
                 .await
                 .is_err()
         );
+        assert!(store.record_remediation(&candidate, &fixed_scan, &key, modified, proof, None).await.is_err());
         let fresh_check = advisory
             .record_scan(&fixed_again, crate::grype::NAME, b"{}")
             .await?;

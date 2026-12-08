@@ -49,7 +49,31 @@ pub async fn discover_directory(
     provider: &Path,
     expected_sha256: &str,
 ) -> Result<Vec<u8>> {
-    discover_local(SourceKind::Directory, directory, provider, expected_sha256).await
+    discover_local(
+        SourceKind::Directory,
+        directory,
+        provider,
+        expected_sha256,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn discover_git_manifests(
+    directory: &Path,
+    provider: &Path,
+    expected_sha256: &str,
+    repository: &str,
+    commit: &str,
+) -> Result<Vec<u8>> {
+    discover_local(
+        SourceKind::Directory,
+        directory,
+        provider,
+        expected_sha256,
+        Some((repository, commit)),
+    )
+    .await
 }
 
 /// Inventory an operator-trusted, local OCI archive. The input cap applies to
@@ -60,7 +84,14 @@ pub async fn discover_oci_archive(
     provider: &Path,
     expected_sha256: &str,
 ) -> Result<Vec<u8>> {
-    discover_local(SourceKind::OciArchive, archive, provider, expected_sha256).await
+    discover_local(
+        SourceKind::OciArchive,
+        archive,
+        provider,
+        expected_sha256,
+        None,
+    )
+    .await
 }
 
 #[derive(Clone, Copy, Default, clap::ValueEnum)]
@@ -144,6 +175,7 @@ async fn discover_local(
     source: &Path,
     provider: &Path,
     expected_sha256: &str,
+    git_identity: Option<(&str, &str)>,
 ) -> Result<Vec<u8>> {
     let source = source.to_path_buf();
     let provider = provider.to_path_buf();
@@ -173,8 +205,24 @@ async fn discover_local(
     })
     .await
     .context("preparing Syft discovery")??;
-    let mut command = syft_command(&executable, &working, kind, &source);
-    if matches!(kind, SourceKind::OciArchive) {
+    let input = if git_identity.is_some() {
+        Path::new(
+            source
+                .file_name()
+                .context("Git manifest directory has no name")?,
+        )
+    } else {
+        &source
+    };
+    let mut command = syft_command(&executable, &working, kind, input);
+    if let Some((repository, commit)) = git_identity {
+        command.current_dir(
+            source
+                .parent()
+                .context("Git manifest directory has no parent")?,
+        );
+        command.args(["--source-name", repository, "--source-version", commit]);
+    } else if matches!(kind, SourceKind::OciArchive) {
         command.args(["--source-name", "local-oci-archive"]);
     }
     run_bounded(&mut command, DISCOVERY_TIMEOUT, "syft").await

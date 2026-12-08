@@ -170,6 +170,15 @@ impl MysqlInventory {
         Ok(target)
     }
 
+    pub async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
+        let result = sqlx::query("UPDATE targets SET owner = ? WHERE id = ?")
+            .bind(owner)
+            .bind(target)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn list_targets(&self) -> Result<Vec<Target>> {
         sqlx::query_as(
             "SELECT id, name, source, owner,

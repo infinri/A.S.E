@@ -637,3 +637,24 @@ V2 remains open. V3 retains the original dependency and reachability,
 supply-chain, provenance, licensing, VEX/SSVC, risk, correlation,
 remediation PR, CI policy, RBAC, isolation, identity, approval, SLA,
 audit, compliance and restricted-network requirements.
+
+### V2 checkpoint on merged master f4af2651
+
+This table supersedes the remaining-work table above. Acceptance applies to the specific workflows and environments listed. The project retains all prior database migrations and database version qualifications.
+
+| Classification | Requirement and evidence |
+| --- | --- |
+| Completed and accepted | Passive, scoped private repository and single-platform registry acquisition, including missing published SBOM, immutable identification, source-specific scheduled refresh, and separate OSV upload consent. New root and hosted catalog entries can be enrolled without executing project code. [Discovery](discovery-sources.md) |
+| Completed and accepted | Evidence-backed resolution and reopening for the documented selectors, including Go and different deployed rollback versions with an existing cross-provider guard. Unproven ranges, missing deployment evidence and unsupported selectors remain unknown. [Remediation](remediation.md) |
+| Completed and accepted | Operator owner reassignment, interval and action settings, pause/re-enable, profile and route editing, pinned local provider management, and loopback authentication. Existing deliveries retain their stored destination. [Monitoring](monitoring.md) |
+| Completed and accepted | Local four-destination delivery, stable idempotency on 429, receiver acceptance before sender interruption and recovery after lease expiry. [Notification qualification](notifications.md#reproduce-local-four-destination-delivery) |
+| Completed and accepted | The twelve directed migration pairings and documented backup restores retain earlier evidence. A separate SQLite cutover transferred 8,192 additional targets with 128 MiB of snapshot bytes in 8.60 s and verified all 12 tables on round trip. Reproduce with `python3 rust/tests/fixtures/database_transfer.py target/debug/ase --scale`. |
+| Completed and accepted | Offline release preparation, locally verifiable signatures, checksums, compiler-derived CycloneDX inventory, notices, and two-revision signed upgrade and rollback on Linux. [Release procedure](release.md) |
+| Required validation | Run the change through the native candidate matrix, service supervision and signed upgrade rehearsal. Reconcile ecosystem-specific affected/patched fixtures, infrastructure identity and constrained large/cold scenarios against the original requirements. Retain per-platform and per-provider limits. |
+| External acceptance requiring owner action | Provide scoped read-only access to a private tenant and digest-pinned image with known inventory. Verify expected packages and captured identity. Supply four hosted notification destinations and receiver evidence as documented. Sign the accepted manifest using the owner's release identity. Paid comparisons require an authorized comparable deployment. |
+| Release-blocking implementation | Reassess any remaining functional gaps exposed by candidate qualification. |
+| Release-blocking security defect | No confirmed outstanding defect recorded at this checkpoint. |
+| Non-blocking improvement | Additional visual polish and catalog conveniences. |
+| Proposed scope exclusion requiring approval | None proposed. |
+
+V2 acceptance remains open. The existing V3 work order and external authorization boundaries remain in force.

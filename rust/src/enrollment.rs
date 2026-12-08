@@ -1,0 +1,85 @@
+use std::{collections::BTreeSet, path::Path};
+
+use anyhow::{Context, Result, ensure};
+
+use crate::{discovery, discovery_sources, runtime::Database, store::bulk};
+
+pub(crate) async fn refresh(
+    db: &Database,
+    root: Option<&Path>,
+    organization: Option<&str>,
+) -> Result<Vec<bulk::Receipt>> {
+    if let Some(root) = root {
+        ensure!(root.canonicalize()? == root, "watched root has moved");
+        let mut sources = BTreeSet::new();
+        for entry in root.read_dir()? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() || entry.file_name().to_string_lossy().starts_with('.')
+            {
+                continue;
+            }
+            let path = entry.path();
+            let manifests = [
+                "Cargo.toml",
+                "composer.json",
+                "package.json",
+                "go.mod",
+                "pyproject.toml",
+                "requirements.txt",
+                "pom.xml",
+                "build.gradle",
+                "Gemfile",
+                "Dockerfile",
+                ".git",
+            ];
+            if !manifests
+                .iter()
+                .any(|name| path.join(name).symlink_metadata().is_ok())
+            {
+                continue;
+            }
+            let source = discovery::registration_source(
+                path.to_str().context("project path must be UTF-8")?,
+                Some(discovery::SourceKind::Directory),
+            )?;
+            ensure!(
+                discovery::registered_source(&source).and_then(|(_, path)| path.parent())
+                    == Some(root),
+                "project moved outside watched root"
+            );
+            ensure!(source.len() <= 4096, "project path too long");
+            sources.insert(source);
+            ensure!(
+                sources.len() <= 1000,
+                "watch a narrower root with at most 1000 projects"
+            );
+        }
+        let count = sources.len();
+        return Ok(vec![
+            bulk::register_sources(db.inventory(), sources, count, None).await?,
+        ]);
+    }
+    let organization = organization.context("select a root or organization")?;
+    ensure!(
+        ["github:", "gitlab:", "bitbucket:", "azure:"]
+            .iter()
+            .any(|prefix| organization.starts_with(prefix)),
+        "select a hosted organization catalog"
+    );
+    let mut page = 1;
+    let mut receipts = Vec::new();
+    loop {
+        let data = discovery_sources::catalog(organization, page, None).await?;
+        let sources = serde_json::from_value(data["sources"].clone())?;
+        receipts.push(bulk::register_page(db.inventory(), sources, None).await?);
+        if data["next_page"].is_null() {
+            break;
+        }
+        page += 1;
+        ensure!(
+            page <= 10_000,
+            "organization catalog exceeds supported pagination"
+        );
+    }
+    Ok(receipts)
+}

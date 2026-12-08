@@ -87,7 +87,7 @@ pub(in crate::store::mysql) async fn reopen(
         scan,
         evaluation,
         evidence.grype_rollbacks,
-        "CONVERT(occurrence.purl USING utf8mb4), CONVERT(occurrence.advisory_id USING utf8mb4)",
+        "history.package_key, CONVERT(occurrence.advisory_id USING utf8mb4)",
         "?",
         "?",
         "?"
