@@ -2268,3 +2268,53 @@ async fn correlates_pinned_osv_and_grype_snapshots_offline() -> anyhow::Result<(
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn profile_updates_preserve_a_protected_windows_dacl() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    json_output(run(dir, &["init", "--setup", "profile.toml"]));
+    let profile = dir.join("profile.toml");
+    let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let acl = |script: &str| {
+        let output = Command::new(&powershell)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ])
+            .env("ASE_TEST_PROFILE", dunce::simplified(&profile))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    acl(r#"
+        $ErrorActionPreference='Stop'
+        $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl=[Security.AccessControl.FileSecurity]::new()
+        $acl.SetAccessRuleProtection($true,$false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+        [IO.File]::SetAccessControl($env:ASE_TEST_PROFILE,$acl)
+    "#);
+    json_output(run(
+        dir,
+        &["--config", "profile.toml", "profile", "worker", "false"],
+    ));
+    acl(r#"
+        $ErrorActionPreference='Stop'
+        $acl=[IO.File]::GetAccessControl($env:ASE_TEST_PROFILE)
+        $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+        $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+        if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IsInherited -or
+            $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or
+            $rules[0].FileSystemRights -ne 'FullControl') { throw 'Protected profile rules changed' }
+    "#);
+}

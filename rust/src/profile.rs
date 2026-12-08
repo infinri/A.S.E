@@ -215,26 +215,25 @@ fn preserve_access_rules(source: &Path, staged: &Path) -> Result<()> {
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
         .context("Windows system directory is unavailable")?;
-    let status = std::process::Command::new(root.join("System32/WindowsPowerShell/v1.0/powershell.exe"))
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-            concat!(
-                "$ErrorActionPreference='Stop'; ",
-                "$access=[System.Security.AccessControl.AccessControlSections]::Access; ",
-                "$expected=[IO.File]::GetAccessControl($env:ASE_PROFILE_SOURCE,$access).GetSecurityDescriptorSddlForm($access); ",
-                "$acl=[System.Security.AccessControl.FileSecurity]::new(); ",
-                "$acl.SetSecurityDescriptorSddlForm($expected,$access); ",
-                "[IO.File]::SetAccessControl($env:ASE_PROFILE_STAGE,$acl); ",
-                "if ([IO.File]::GetAccessControl($env:ASE_PROFILE_STAGE,$access).GetSecurityDescriptorSddlForm($access) -cne $expected) {exit 1}"
-            )])
-        .env_clear()
-        .env("SystemRoot", &root)
-        .env("WINDIR", &root)
-        .env("ASE_PROFILE_SOURCE", dunce::simplified(source))
-        .env("ASE_PROFILE_STAGE", dunce::simplified(staged))
-        .output()?;
+    let status =
+        std::process::Command::new(root.join("System32/WindowsPowerShell/v1.0/powershell.exe"))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                include_str!("profile_access.ps1"),
+            ])
+            .env_clear()
+            .env("SystemRoot", &root)
+            .env("WINDIR", &root)
+            .env("ASE_PROFILE_SOURCE", dunce::simplified(source))
+            .env("ASE_PROFILE_STAGE", dunce::simplified(staged))
+            .output()?;
     ensure!(
         status.status.success(),
-        "could not preserve Windows profile access rules"
+        "could not preserve Windows profile access rules: {}",
+        String::from_utf8_lossy(&status.stderr).trim()
     );
     Ok(())
 }
