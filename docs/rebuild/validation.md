@@ -501,3 +501,15 @@ import and concurrent import on the supported database families. See
 the [bulk contract](discovery-sources.md), [server backup drill](server-backup.md),
 [PostgreSQL performance trial](server-benchmark.md), and [verification of
 all 11 pinned upstream archives](provider-provenance.md).
+
+On merged master 2b5455b4, the retried macOS job and the Ubuntu and
+Windows jobs all passed formatting, strict Clippy, tests and the release
+build. GitHub attributed the first macOS cancellation to hosted runner
+acquisition. [Combined master matrix](https://github.com/infinri/A.S.E/actions/runs/48126834725/attempts/2).
+
+Windows passed the populated transfer and recovery contract before the
+new native installation test exposed a Grype catalog bootstrap failure.
+The Windows provider subprocess now receives its OS system directory and
+private per-run application data directories. Its search path stays empty,
+and the operator's profile, credentials and proxy variables stay outside
+the child environment.

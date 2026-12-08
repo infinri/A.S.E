@@ -14,6 +14,31 @@ import tempfile
 from package import prepare
 
 
+def windows_catalog_diagnostics(root):
+    candidates = list((root / "ase-providers").glob("grype*.exe"))
+    if len(candidates) != 1:
+        return
+    markers = ("unable to check", "unable to download", "unable to update",
+               "hydrate", "activate", "getaddrinfow", "socket", "x509", "tls",
+               "certificate", "access is denied", "sharing violation", "used by another process",
+               "file not found", "path specified", "timeout", "disk space", "unsupported",
+               "checksum", "appdata", "sqlite", "response code", "http status")
+    for use_system_root in (False, True):
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            env = dict.fromkeys(("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
+                                 "XDG_CONFIG_HOME", "LOCALAPPDATA", "APPDATA"), temp)
+            env.update(PATH="", GRYPE_DB_CACHE_DIR=str(Path(temp) / "cache"),
+                       GRYPE_CHECK_FOR_APP_UPDATE="false")
+            if use_system_root:
+                env.update(SystemRoot=os.environ["SystemRoot"], WINDIR=os.environ["SystemRoot"])
+            result = subprocess.run([candidates[0], "db", "list", "-o", "json"], cwd=temp, env=env,
+                                    capture_output=True, timeout=600)
+            message = result.stderr.decode(errors="replace").lower()
+            tags = [marker for marker in markers if marker in message]
+            print(f"Windows catalog probe system_root={use_system_root} "
+                  f"exit={result.returncode} diagnostics={tags}", flush=True)
+
+
 def qualify(binary, root, offline):
     profile = root / "monitor.toml"
     env = dict(os.environ, ASE_CONFIG=str(profile))
@@ -26,7 +51,12 @@ def qualify(binary, root, offline):
         return json.loads(result.stdout) if result.stdout.strip() else None
 
     setup = ["init", "--setup", profile, "--enable-local-worker", *offline]
-    run(*setup)
+    try:
+        run(*setup)
+    except RuntimeError:
+        if platform.system() == "Windows" and offline == ["--allow-download"]:
+            windows_catalog_diagnostics(root)
+        raise
     original = profile.read_bytes()
     run(*setup, success=False)
     assert profile.read_bytes() == original

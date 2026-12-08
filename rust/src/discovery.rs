@@ -322,6 +322,15 @@ pub(crate) fn isolated_command(executable: &Path, temp: &Path) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        command.env("APPDATA", temp).env("LOCALAPPDATA", temp);
+        if let Some(root) =
+            std::env::var_os("SystemRoot").filter(|root| Path::new(root).is_absolute())
+        {
+            command.env("SystemRoot", &root).env("WINDIR", root);
+        }
+    }
     command
 }
 
