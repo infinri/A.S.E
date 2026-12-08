@@ -8,11 +8,13 @@ mod discovery_sources;
 mod doctor;
 mod enrollment;
 mod evaluation;
+mod graph;
 mod grype;
 mod grype_remediation;
 mod input;
 mod intelligence;
 mod inventory;
+mod inventory_policy;
 mod notify;
 mod onboarding;
 mod osv;
@@ -26,7 +28,9 @@ mod runtime;
 mod scan;
 mod schedule;
 mod spdx;
+mod ssvc;
 mod store;
+mod vex;
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -84,6 +88,19 @@ impl ScanProvider {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Simulate the CISA Coordinator decision from a saved public CVE record.
+    Ssvc(ssvc::Options),
+    /// Inspect CycloneDX VEX claims for an advisory against the selected inventory.
+    Vex(vex::Options),
+    /// Evaluate local license rules and dated lifecycle evidence for the selected inventory.
+    InventoryPolicy {
+        #[arg(long)]
+        target: i64,
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        as_of: chrono::NaiveDate,
+    },
     /// Copy a consistent inventory and monitoring snapshot into an empty configured database.
     MigrateDatabase {
         /// Database profile for the destination. Keep destination workers stopped during cutover.
@@ -215,6 +232,13 @@ enum Command {
         /// Return the exact input instead of the normalized view.
         #[arg(long)]
         raw: bool,
+    },
+    /// Inspect declared package dependencies and reverse dependents in the selected inventory.
+    Graph {
+        #[arg(long)]
+        target: i64,
+        #[command(flatten)]
+        query: graph::Query,
     },
     /// Inspect local discovery availability and saved inventory eligibility for OSV.
     Coverage {
@@ -374,6 +398,7 @@ fn print_json(value: &impl Serialize) -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     let mut command = match cli.command {
+        Command::Ssvc(options) => return ssvc::run(options),
         Command::Sources {
             source,
             page,
@@ -530,6 +555,20 @@ async fn run(cli: Cli) -> Result<()> {
         .map(std::path::absolute)
         .transpose()?;
     let config = Config::load(profile.as_deref())?;
+    if let Command::Graph { target, query } = command {
+        let (snapshot, inventory) =
+            store::read_inventory(&config, cli.database.as_deref(), target).await?;
+        return print_json(
+            &serde_json::json!({"snapshot": snapshot, "graph": graph::analyze(&inventory, &query)?}),
+        );
+    }
+    if let Command::Vex(options) = command {
+        let (snapshot, inventory) =
+            store::read_inventory(&config, cli.database.as_deref(), options.target).await?;
+        let raw = input::read_limited(&options.document, MAX_SBOM_BYTES)?;
+        let report = vex::evaluate(&inventory, &raw, &options.advisory)?;
+        return print_json(&serde_json::json!({"snapshot":snapshot, "evidence":report}));
+    }
     if let Command::Add {
         source,
         version: None,
@@ -541,6 +580,18 @@ async fn run(cli: Cli) -> Result<()> {
         && config.worker.trusted_local_providers
     {
         *monitor_local = onboarding::offer_monitor(source)?;
+    }
+    if let Command::InventoryPolicy {
+        target,
+        policy,
+        as_of,
+    } = command
+    {
+        let (snapshot, inventory) =
+            store::read_inventory(&config, cli.database.as_deref(), target).await?;
+        return print_json(&inventory_policy::evaluate(
+            &snapshot, &inventory, &policy, as_of,
+        )?);
     }
     if let Command::MigrateDatabase {
         to_config,

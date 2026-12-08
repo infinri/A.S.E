@@ -179,6 +179,27 @@ async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiRes
     ))
 }
 
+async fn graph(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(query): Query<crate::graph::Query>,
+) -> ApiResult {
+    let db = app.db.advisory();
+    let snapshot = db
+        .current_snapshot(target)
+        .await
+        .map_err(stored)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let raw = db
+        .inventory_for_snapshot(snapshot.id)
+        .await
+        .map_err(stored)?;
+    let inventory = parse_inventory(&raw).map_err(stored)?;
+    let graph =
+        crate::graph::analyze(&inventory, &query).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    Ok(Json(json!({"snapshot": snapshot, "graph": graph})))
+}
+
 async fn import(State(app): State<Shared>, Path(target): Path<i64>, raw: Bytes) -> ApiResult {
     let inventory = parse_inventory(&raw).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let db = app.db.inventory();
@@ -479,6 +500,7 @@ pub async fn serve(
                 .post(register)
                 .layer(DefaultBodyLimit::max(8192)),
         )
+        .route("/targets/{target}/graph", get(graph))
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
         .route(

@@ -91,6 +91,8 @@ pub fn parse_spdx(raw: &[u8]) -> Result<Inventory> {
         subject,
         components,
         dependencies,
+        service_refs: HashSet::new(),
+        unmapped_dependencies: graph.unmapped,
     })
 }
 
@@ -178,6 +180,7 @@ fn described_elements(document: &SPDX) -> BTreeSet<&str> {
 
 #[derive(Default)]
 struct PackageGraph<'a> {
+    unmapped: usize,
     edges: BTreeMap<&'a str, BTreeSet<&'a str>>,
     parents: BTreeMap<&'a str, BTreeSet<&'a str>>,
     scopes: BTreeMap<&'a str, BTreeSet<&'static str>>,
@@ -224,6 +227,7 @@ fn package_graph<'a>(
             _ => continue,
         };
         if !is_package_endpoint(from) {
+            graph.unmapped += 1;
             continue;
         }
         if to == "NONE" {
@@ -233,6 +237,8 @@ fn package_graph<'a>(
             if let Some(scope) = scope {
                 graph.scopes.entry(to).or_default().insert(scope);
             }
+        } else {
+            graph.unmapped += 1;
         }
     }
     graph
@@ -308,6 +314,19 @@ fn normalize_package(
         .into(),
         group: None,
         scope,
+        licenses: [
+            ("spdx.licenseDeclared", &package.declared_license),
+            ("spdx.licenseConcluded", &package.concluded_license),
+        ]
+        .into_iter()
+        .filter_map(|(field, value)| {
+            Some(crate::inventory::LicenseEvidence {
+                field: field.into(),
+                value: value.as_ref()?.to_string(),
+                acknowledgement: None,
+            })
+        })
+        .collect(),
     }
 }
 

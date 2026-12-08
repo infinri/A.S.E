@@ -21,6 +21,10 @@ pub struct Inventory {
     pub subject: Option<Component>,
     pub components: Vec<Component>,
     pub dependencies: Option<Vec<Dependency>>,
+    #[serde(skip)]
+    pub(crate) service_refs: HashSet<String>,
+    #[serde(skip)]
+    pub(crate) unmapped_dependencies: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -43,6 +47,15 @@ pub struct Component {
     pub component_type: String,
     pub group: Option<String>,
     pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub licenses: Vec<LicenseEvidence>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LicenseEvidence {
+    pub field: String,
+    pub value: String,
+    pub acknowledgement: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -101,8 +114,9 @@ pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
             collect_component(component, None, &mut refs, &mut components)?;
         }
     }
+    let mut service_refs = HashSet::new();
     if let Some(services) = bom.services {
-        register_service_refs(services, &mut refs)?;
+        register_service_refs(services, &mut refs, &mut service_refs)?;
     }
     let dependencies = bom.dependencies.map(|dependencies| {
         dependencies
@@ -127,6 +141,8 @@ pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
         subject,
         components,
         dependencies,
+        service_refs,
+        unmapped_dependencies: 0,
     })
 }
 
@@ -155,6 +171,33 @@ fn collect_component(
         }
         Err(reason) => (None, Some(reason.to_owned())),
     };
+    use cyclonedx_bom::models::license::{LicenseChoice, LicenseIdentifier};
+    let licenses = input
+        .licenses
+        .into_iter()
+        .flat_map(|list| list.0)
+        .map(|entry| {
+            let (field, value, acknowledgement) = match entry {
+                LicenseChoice::Expression(expr) => (
+                    "cyclonedx.expression",
+                    expr.to_string(),
+                    expr.acknowledgement,
+                ),
+                LicenseChoice::License(license) => {
+                    let (field, value) = match license.license_identifier {
+                        LicenseIdentifier::SpdxId(id) => ("cyclonedx.id", id.to_string()),
+                        LicenseIdentifier::Name(name) => ("cyclonedx.name", name.to_string()),
+                    };
+                    (field, value, license.acknowledgement)
+                }
+            };
+            LicenseEvidence {
+                field: field.into(),
+                value,
+                acknowledgement: acknowledgement.map(|a| a.to_string()),
+            }
+        })
+        .collect();
     components.push(Component {
         name,
         version,
@@ -167,6 +210,7 @@ fn collect_component(
         component_type: input.component_type.to_string(),
         group: input.group.map(String::from),
         scope: input.scope.map(|value| value.to_string()),
+        licenses,
     });
     if let Some(children) = input.components {
         for child in children.0 {
@@ -211,11 +255,18 @@ fn register_ref(bom_ref: Option<&str>, refs: &mut HashSet<String>) -> Result<()>
     Ok(())
 }
 
-fn register_service_refs(services: Services, refs: &mut HashSet<String>) -> Result<()> {
+fn register_service_refs(
+    services: Services,
+    refs: &mut HashSet<String>,
+    service_refs: &mut HashSet<String>,
+) -> Result<()> {
     for service in services.0 {
         register_ref(service.bom_ref.as_deref(), refs)?;
+        if let Some(reference) = service.bom_ref {
+            service_refs.insert(reference);
+        }
         if let Some(children) = service.services {
-            register_service_refs(children, refs)?;
+            register_service_refs(children, refs, service_refs)?;
         }
     }
     Ok(())

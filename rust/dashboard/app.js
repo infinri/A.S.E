@@ -71,6 +71,57 @@ function exceptionForm(container, row, target) {
     finally { submit.disabled = false; }
   });
 }
+function dependencyGraph(container, target, snapshot, current) {
+  const panel = document.createElement("section");
+  container.append(panel);
+  let request = 0;
+  async function draw(parameters) {
+    const sequence = ++request;
+    const data = await api("targets/" + target + "/graph?" + new URLSearchParams(parameters));
+    if (current !== generation || sequence !== request) return;
+    panel.replaceChildren();
+    if (data.snapshot.id !== snapshot.id || data.snapshot.provenance.id !== snapshot.provenance.id) {
+      panel.textContent = "The selected inventory changed. Reload this target to inspect its graph.";
+      return;
+    }
+    const graph = data.graph, summary = graph.summary;
+    const heading = document.createElement("h3"); heading.textContent = "Dependency graph"; panel.append(heading);
+    const text = document.createElement("p");
+    text.textContent = summary.references + " references, " + summary.dependency_edges + " declared dependencies, " +
+      summary.cyclic_groups + " cycle groups. Runtime reachability is unknown.";
+    panel.append(text);
+    if (!summary.relationship_data_present || summary.unresolved_references || summary.components_without_reference ||
+        summary.missing_outgoing_declarations || summary.unmapped_dependency_relationships) {
+      const gaps = document.createElement("p");
+      gaps.textContent = (summary.relationship_data_present ? "" : "No normalized dependency records. ") +
+        summary.components_without_reference + " components lack references, " + summary.unresolved_references +
+        " references lack local definitions, " + summary.missing_outgoing_declarations +
+        " references lack outgoing declarations, " + summary.unmapped_dependency_relationships + " relationships could not be mapped.";
+      panel.append(gaps);
+    }
+    const direct = graph.nodes.map(() => []);
+    for (const [from,to] of graph.edges) direct[from].push(graph.nodes[to].reference);
+    const rows = graph.nodes.map((node,index) => {
+      const actions = document.createElement("span");
+      for (const direction of ["dependencies","dependents"]) {
+        button(actions, direction === "dependencies" ? "Dependencies" : "Dependents",
+          () => draw({root:node.reference,direction}));
+      }
+      const route = node.path?.map(index => graph.nodes[index].reference).join(" → ");
+      return [node.reference,node.name ?? node.kind,direct[index].join(", "),route ?? "",node.cycle_group ?? "",actions];
+    });
+    table(panel, parameters.root ? "Paths from " + parameters.root + " (" + parameters.direction + ")" : "References",
+      ["Reference","Component","Dependencies in view","Path","Cycle group","Explore"], rows);
+    if (graph.depth_limited || graph.node_limited || graph.edges_truncated) {
+      const limit = document.createElement("p");
+      limit.textContent = "The display reached a graph limit. Select another reference to continue exploring.";
+      panel.append(limit);
+    }
+    if (parameters.root || parameters.after) button(panel, "Graph overview", () => draw({}));
+    if (graph.next_after) button(panel, "Next references", () => draw({after:graph.next_after}));
+  }
+  button(panel, "Explore dependency graph", () => draw({}));
+}
 async function detail() {
   const current = ++generation, target = el("target").value, container = el("detail");
   container.replaceChildren();
@@ -92,6 +143,7 @@ async function detail() {
         if (offset + 50 < components.length) button(inventoryView, "Next components", () => inventoryPage(offset + 50));
       }
       inventoryPage(0);
+      dependencyGraph(container, target, inventory.snapshot, current);
     } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
     const findings = document.createElement("section"); container.append(findings);
     const history = document.createElement("section"); container.append(history);
