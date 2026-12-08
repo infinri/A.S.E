@@ -59,7 +59,7 @@ pub async fn verify<'a>(
         scan.current_inventory
             && scan.current_provenance
             && scan.provenance.context == "deployed"
-            && scan.provenance.id > candidate.affected_observation
+            && scan.provenance.id != candidate.affected_observation
             && scan.id > candidate.affected_scan,
         "scan a newer deployed inventory observation before verifying a fix"
     );

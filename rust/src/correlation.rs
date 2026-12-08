@@ -162,6 +162,18 @@ fn is_current(scan: &StoredScan, snapshot: Option<&Snapshot>) -> bool {
         })
 }
 
+pub(crate) fn affected_aliases(raw: &[u8], scan_id: i64) -> BTreeMap<String, BTreeSet<String>> {
+    serde_json::from_slice::<OsvEvaluation>(raw)
+        .ok()
+        .filter(|report| report.provider == Osv.name() && report.scan_id == scan_id)
+        .into_iter()
+        .flat_map(|report| report.advisories)
+        .map(|entry| entry.advisory)
+        .filter(|advisory| advisory.withdrawn.is_none())
+        .map(|advisory| (advisory.id, advisory.aliases))
+        .collect()
+}
+
 fn compare(
     osv: &OsvReport,
     grype: &GrypeReport,
@@ -285,6 +297,24 @@ mod tests {
     const UNSOURCED_ID: &str = "CVE-2026-10002";
     const GHSA: &str = "GHSA-35jh-r3h4-6jhm";
 
+    #[test]
+    fn rollback_aliases_require_the_original_osv_evaluation() -> Result<()> {
+        let mut evidence = json!({"provider":"OSV","scan_id":7,"advisories":[
+            {"advisory":{"id":GHSA,"aliases":[CVE],"withdrawn":null}},
+            {"advisory":{"id":EXACT_ID,"aliases":[UNSOURCED_ID],"withdrawn":"2026-12-01"}}
+        ]});
+        let report = serde_json::to_vec(&evidence)?;
+        assert_eq!(
+            affected_aliases(&report, 7),
+            BTreeMap::from([(GHSA.to_owned(), BTreeSet::from([CVE.to_owned()]))])
+        );
+        assert!(affected_aliases(&report, 8).is_empty());
+        evidence["provider"] = json!("grype");
+        assert!(affected_aliases(&serde_json::to_vec(&evidence)?, 7).is_empty());
+        assert!(affected_aliases(b"{}", 7).is_empty());
+        Ok(())
+    }
+
     fn osv_match(purl: &str, id: &str) -> Value {
         json!({"purl": purl, "id": id, "modified": "2026-12-01T00:00:00Z"})
     }
@@ -358,6 +388,7 @@ mod tests {
 
         let osv_scan = store.latest_scan(target, Some(Osv.name())).await?.unwrap();
         let evidence = EvaluationEvidence {
+            grype_rollbacks: &[],
             matches: &[],
             queried_purls: None,
             routing: None,

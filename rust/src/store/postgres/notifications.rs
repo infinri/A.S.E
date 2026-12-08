@@ -268,6 +268,7 @@ mod tests {
                 0,
                 b"{}",
                 EvaluationEvidence {
+                    grype_rollbacks: &[],
                     matches: std::slice::from_ref(&occurrence),
                     queried_purls: None,
                     routing: Some(routing()),

@@ -48,6 +48,7 @@ macro_rules! remediation_insert_sql {
                 (occurrence_id, package_key, affected_evaluation_id, fixed_scan_id, advisory_modified, fixed_purls, grype_check_scan_id)
              SELECT occurrence.id, ", $p1, ", occurrence.last_match_evaluation_id, scan.id, ", $p2, ", ", $p3, ", verified.grype_scan_id
              FROM advisory_occurrences AS occurrence
+             JOIN advisory_evaluations AS affected ON affected.id = occurrence.last_match_evaluation_id
              JOIN inventory_heads AS head ON head.target_id = occurrence.target_id
              JOIN inventory_snapshots AS snapshot
                ON ", $head, "
@@ -58,11 +59,11 @@ macro_rules! remediation_insert_sql {
              WHERE occurrence.target_id = ", $p9, " AND occurrence.id = ", $p4, " AND occurrence.last_match_evaluation_id = ", $p5, "
                AND occurrence.state <> 'withdrawn' AND occurrence.provider IN ('OSV', 'grype')
                AND scan.id = ", $p6, " AND scan.provider = occurrence.provider AND observation.context = 'deployed'
-               AND observation.id > ", $p7, " AND scan.id > ", $p8, "
+               AND observation.id <> ", $p7, " AND scan.id > ", $p8, "
                AND NOT EXISTS (SELECT 1 FROM provider_scans AS newer
                    WHERE newer.observation_id = observation.id AND newer.provider = scan.provider AND newer.id > scan.id)
                AND (verified.grype_scan_id IS NULL OR (
-                   occurrence.provider = 'OSV' AND verified.grype_scan_id = (
+                   occurrence.provider = 'OSV' AND verified.grype_scan_id > affected.scan_id AND verified.grype_scan_id = (
                        SELECT MAX(checked_scan.id) FROM provider_scans AS checked_scan
                        WHERE checked_scan.observation_id = scan.observation_id
                          AND checked_scan.snapshot_id = scan.snapshot_id AND checked_scan.provider = 'grype'
@@ -73,7 +74,8 @@ macro_rules! remediation_insert_sql {
                AND NOT EXISTS (
                    SELECT 1 FROM advisory_remediations AS prior
                    JOIN advisory_evaluations AS reopened ON reopened.id = prior.reopened_evaluation_id
-                   WHERE prior.occurrence_id = occurrence.id AND reopened.scan_id >= scan.id
+                   WHERE prior.occurrence_id = occurrence.id
+                     AND (reopened.scan_id >= scan.id OR reopened.scan_id >= verified.grype_scan_id)
                )
              ", $returning, "") };
 }
@@ -147,13 +149,94 @@ async fn history(
         .await?)
 }
 
+// The caller holds the target's evaluation transaction. Read immutable alias
+// evidence only for an episode whose original versioned selector has returned.
+macro_rules! reopen_guarded {
+    ($transaction:expr, $target:expr, $scan:expr, $evaluation:expr, $matches:expr,
+     $columns:literal, $target_bind:literal, $scan_bind:literal, $evaluation_bind:literal) => {{
+        if $scan.provider == crate::grype::NAME
+            && $scan.provenance.context == "deployed"
+            && !$matches.is_empty()
+        {
+            let mut positives =
+                std::collections::BTreeMap::<&str, std::collections::BTreeSet<&str>>::new();
+            for &(purl, advisory) in $matches {
+                positives.entry(purl).or_default().insert(advisory);
+            }
+            let episodes = sqlx::query_as::<_, (i64, String, String, i64)>(concat!(
+                "SELECT history.id, ",
+                $columns,
+                ", history.affected_evaluation_id
+                 FROM advisory_remediations AS history
+                 JOIN advisory_occurrences AS occurrence ON occurrence.id = history.occurrence_id
+                 JOIN provider_scans AS fixed ON fixed.id = history.fixed_scan_id
+                 JOIN provider_scans AS regression ON regression.id = ",
+                $scan_bind,
+                "
+                 WHERE occurrence.target_id = ",
+                $target_bind,
+                " AND occurrence.provider = 'OSV'
+                   AND occurrence.state <> 'withdrawn' AND history.grype_check_scan_id IS NOT NULL
+                   AND history.reopened_evaluation_id IS NULL
+                   AND regression.id > fixed.id AND regression.id > history.grype_check_scan_id
+                   AND regression.observation_id <> fixed.observation_id
+                 ORDER BY history.affected_evaluation_id"
+            ))
+            .bind($scan.id)
+            .bind($target)
+            .fetch_all(&mut **$transaction)
+            .await?;
+            let mut cached_evaluation = None;
+            let mut aliases = std::collections::BTreeMap::new();
+            for (id, purl, advisory, affected) in episodes {
+                let Some(identities) = positives.get(purl.as_str()) else {
+                    continue;
+                };
+                if !identities.contains(advisory.as_str()) {
+                    if cached_evaluation != Some(affected) {
+                        let (scan_id, report) = sqlx::query_as::<_, (i64, Vec<u8>)>(concat!(
+                            "SELECT scan_id, report FROM advisory_evaluations WHERE id = ",
+                            $evaluation_bind
+                        ))
+                        .bind(affected)
+                        .fetch_one(&mut **$transaction)
+                        .await?;
+                        aliases = crate::correlation::affected_aliases(&report, scan_id);
+                        cached_evaluation = Some(affected);
+                    }
+                    if !aliases
+                        .get(&advisory)
+                        .is_some_and(|known| identities.iter().any(|id| known.contains(*id)))
+                    {
+                        continue;
+                    }
+                }
+                reopen_episode($transaction, id, $evaluation, &[]).await?;
+            }
+        }
+    }};
+}
+pub(super) use reopen_guarded;
+
 pub(super) async fn reopen(
     transaction: &mut Transaction<'_, Sqlite>,
     target: i64,
     scan: &StoredScan,
     evaluation: i64,
-    matches: &[OccurrenceUpdate<'_>],
+    evidence: &crate::store::lifecycle::EvaluationEvidence<'_>,
 ) -> Result<()> {
+    crate::store::remediation::reopen_guarded!(
+        transaction,
+        target,
+        scan,
+        evaluation,
+        evidence.grype_rollbacks,
+        "occurrence.purl, occurrence.advisory_id",
+        "?",
+        "?",
+        "?"
+    );
+    let matches = evidence.matches;
     if !can_reopen(scan, matches) {
         return Ok(());
     }
@@ -496,6 +579,7 @@ macro_rules! exercise_remediation {
                     0,
                     b"{}",
                     EvaluationEvidence {
+                        grype_rollbacks: &[],
                         matches: &matches,
                         queried_purls: None,
                         routing: None,
@@ -584,6 +668,151 @@ macro_rules! exercise_remediation {
                 assert!(reopened.is_null());
             }
         }
+        let purl = matches[0].purl;
+        let sbom = serde_json::to_vec(&serde_json::json!({
+            "bomFormat":"CycloneDX", "specVersion":"1.6", "version":1,
+            "components":[{"type":"library","name":"example","version":"1.0.0","purl":purl}]
+        }))?;
+        let affected = create(&sbom, InventoryContext::Deployed).await?;
+        let observed = scan(advisory, &affected).await?;
+        let alias = "CVE-2026-10000";
+        let report = serde_json::to_vec(&serde_json::json!({
+            "provider":"OSV", "scan_id":observed.id, "advisories":[
+                {"advisory":{"id":"FIXTURE-1","aliases":[alias],"withdrawn":null}}
+            ]
+        }))?;
+        advisory
+            .record_evaluation(
+                target,
+                &observed,
+                0,
+                &report,
+                EvaluationEvidence {
+                    matches: &matches,
+                    grype_rollbacks: &[],
+                    queried_purls: None,
+                    routing: None,
+                },
+                None,
+            )
+            .await?;
+        let candidate = store.remediation_candidate(target, occurrence).await?;
+        let fixed = create(b"fixed", InventoryContext::Deployed).await?;
+        let fixed_scan = scan(advisory, &fixed).await?;
+        let checked = advisory
+            .record_scan(&fixed, crate::grype::NAME, b"{}")
+            .await?;
+        let guarded = store
+            .record_remediation(
+                &candidate,
+                &fixed_scan,
+                &key,
+                modified,
+                proof,
+                Some(checked),
+            )
+            .await?;
+
+        for (context, id, match_type, version, reopen) in [
+            (
+                InventoryContext::Declared,
+                alias,
+                "exact-direct-match",
+                "1.0.0",
+                false,
+            ),
+            (
+                InventoryContext::Deployed,
+                alias,
+                "cpe-match",
+                "1.0.0",
+                false,
+            ),
+            (
+                InventoryContext::Deployed,
+                "CVE-2026-10001",
+                "exact-direct-match",
+                "1.0.0",
+                false,
+            ),
+            (
+                InventoryContext::Deployed,
+                alias,
+                "exact-direct-match",
+                "1.0.1",
+                false,
+            ),
+            (
+                InventoryContext::Deployed,
+                alias,
+                "exact-direct-match",
+                "1.0.0",
+                true,
+            ),
+        ] {
+            let snapshot = create(&sbom, context).await?;
+            let now: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
+            let raw = serde_json::to_vec(&serde_json::json!({
+                "status":"provider_report", "provider_report":{
+                    "provider":"grype","provider_version":"test",
+                    "database":{"schema_version":"v6","built":now.to_rfc3339()},
+                    "coverage":{"inventory_components":1,"provider_matches":1,"provider_ignored_matches":0},
+                    "findings":[{
+                        "vulnerability":{"id":id,"namespace":"github:language:javascript","severity":"High",
+                            "fix":{"state":"fixed","versions":["1.1.0"]}},
+                        "artifact":{"name":"example","version":version,"type":"npm","purl":purl},
+                        "match_types":[match_type]
+                    }]
+                }
+            }))?;
+            advisory
+                .record_scan(&snapshot, crate::grype::NAME, &raw)
+                .await?;
+            let evaluation = crate::grype_remediation::evaluate(advisory, target).await?;
+            let rows = store
+                .remediation_history(target, occurrence, resolved)
+                .await?;
+            let episode = &rows["remediations"][0];
+            assert_eq!(episode["id"], guarded);
+            if reopen {
+                assert_eq!(
+                    episode["reopened_evaluation_id"],
+                    evaluation["evaluation_id"]
+                );
+            } else {
+                assert!(episode["reopened_evaluation_id"].is_null());
+            }
+        }
+        let candidate = store.remediation_candidate(target, occurrence).await?;
+        let fixed_again = create(b"fixed", InventoryContext::Deployed).await?;
+        let fixed_scan = scan(advisory, &fixed_again).await?;
+        assert!(
+            store
+                .record_remediation(
+                    &candidate,
+                    &fixed_scan,
+                    &key,
+                    modified,
+                    proof,
+                    Some(checked)
+                )
+                .await
+                .is_err()
+        );
+        let fresh_check = advisory
+            .record_scan(&fixed_again, crate::grype::NAME, b"{}")
+            .await?;
+        store
+            .record_remediation(
+                &candidate,
+                &fixed_scan,
+                &key,
+                modified,
+                proof,
+                Some(fresh_check),
+            )
+            .await?;
+
         assert!(
             store.remediation_history(target + 1, occurrence, 0).await?["remediations"]
                 .as_array()

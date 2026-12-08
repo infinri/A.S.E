@@ -379,6 +379,7 @@ mod tests {
         let routes = toml::from_str("[team]\np1 = ['security']\np0 = ['pager']")?;
         let rank = std::collections::BTreeMap::from([("FIXTURE-1", 1)]);
         let evidence = |priorities| EvaluationEvidence {
+            grype_rollbacks: &[],
             matches: std::slice::from_ref(&occurrence),
             queried_purls: None,
             routing: Some(RoutingEvidence {

@@ -205,6 +205,7 @@ mod tests {
             withdrawn: false,
         }];
         let evidence = || EvaluationEvidence {
+            grype_rollbacks: &[],
             matches: &matches,
             queried_purls: None,
             routing: None,
@@ -264,6 +265,7 @@ mod tests {
         assert_eq!(scan.id, new_scan);
         let queried = [purl.to_owned()];
         let absent = EvaluationEvidence {
+            grype_rollbacks: &[],
             matches: &[],
             queried_purls: Some(&queried),
             routing: None,

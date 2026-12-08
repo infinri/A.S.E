@@ -120,6 +120,30 @@ pub(crate) async fn evaluate(store: AdvisoryStore<'_>, target: i64) -> Result<Va
         .iter()
         .filter_map(|component| component.purl.as_deref())
         .collect();
+    let rollbacks: Vec<_> = report
+        .findings
+        .iter()
+        .filter_map(|finding| {
+            let artifact = &finding.artifact;
+            let advisory = &finding.vulnerability;
+            let purl = artifact.purl.as_deref()?.parse::<PackageUrl>().ok()?;
+            let canonical = purl.to_string();
+            let selector = selectors.get(canonical.as_str())?;
+            let name = match purl.namespace() {
+                Some(scope) => format!("{scope}/{}", purl.name()),
+                None => purl.name().to_string(),
+            };
+            (finding.match_types.len() == 1
+                && finding.match_types.contains("exact-direct-match")
+                && purl.ty() == "npm"
+                && artifact.package_type == "npm"
+                && artifact.name == name
+                && purl.version() == Some(artifact.version.as_str())
+                && advisory.namespace == "github:language:javascript"
+                && (is_cve(&advisory.id) || crate::evaluation::is_ghsa(&advisory.id)))
+            .then_some((*selector, advisory.id.as_str()))
+        })
+        .collect();
     let mut qualified = BTreeSet::new();
     let mut unmatched = 0;
     let release = debian_release(&report);
@@ -150,6 +174,7 @@ pub(crate) async fn evaluate(store: AdvisoryStore<'_>, target: i64) -> Result<Va
         "distro": report.distro,
         "tracked_matches": matches.len(),
         "untracked_matches": unmatched,
+        "npm_rollback_candidates": rollbacks.len(),
         "ignored_matches": report.coverage.provider_ignored_matches,
     });
     let id = store
@@ -159,6 +184,7 @@ pub(crate) async fn evaluate(store: AdvisoryStore<'_>, target: i64) -> Result<Va
             previous,
             &serde_json::to_vec(&evidence)?,
             EvaluationEvidence {
+                grype_rollbacks: &rollbacks,
                 matches: &matches,
                 // Grype scans create positive occurrences. Only explicit fix
                 // evidence advances an occurrence to resolved.
@@ -210,6 +236,61 @@ pub(crate) async fn verify(
     }))
 }
 
+fn valid_debian_version(raw: &str) -> bool {
+    static VERSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\A[0-9][A-Za-z0-9.+:~]*(?:-[A-Za-z0-9.+:~-]*[A-Za-z0-9.+~])?\z")
+            .expect("valid Debian version pattern")
+    });
+    if raw.len() > 256 {
+        return false;
+    }
+    let version = match raw.split_once(':') {
+        Some((epoch, rest))
+            if !epoch.is_empty()
+                && epoch.bytes().all(|byte| byte.is_ascii_digit())
+                && epoch.parse::<i32>().is_ok() =>
+        {
+            rest
+        }
+        Some(_) => return false,
+        None => raw,
+    };
+    if let Some((_, revision)) = version.rsplit_once('-')
+        && revision.contains(':')
+    {
+        return false;
+    }
+    VERSION.is_match(version)
+}
+
+fn confirms_fix(finding: &Finding, deployed: &str) -> bool {
+    let Some(versions) = finding.vulnerability.fix.versions.as_deref() else {
+        return false;
+    };
+    if versions.iter().any(|fixed| fixed == deployed) {
+        return true;
+    }
+    let [fixed] = versions else { return false };
+    let Some(bound) = finding
+        .direct_version_constraint
+        .as_deref()
+        .and_then(|constraint| constraint.strip_suffix(" (deb)"))
+        .and_then(|constraint| constraint.strip_prefix('<'))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    if bound != fixed {
+        return false;
+    }
+    let affected = finding.artifact.version.as_str();
+    [affected, fixed, deployed]
+        .into_iter()
+        .all(valid_debian_version)
+        && deb_version::compare_versions(affected, fixed).is_lt()
+        && deb_version::compare_versions(deployed, fixed).is_ge()
+}
+
 fn prove<'a>(
     candidate: &RemediationCandidate,
     affected: &GrypeReport,
@@ -244,13 +325,13 @@ fn prove<'a>(
             finding.vulnerability.id == candidate.advisory_id
                 && direct_match(finding, release).as_ref() == Some(&original)
         })
-        .map(|finding| &finding.vulnerability.fix)
         .collect();
     ensure!(
         !published.is_empty()
             && published
                 .iter()
-                .all(|fix| fix.state == "fixed" && fix.versions.is_some()),
+                .all(|finding| finding.vulnerability.fix.state == "fixed"
+                    && finding.vulnerability.fix.versions.is_some()),
         "the affected Debian advisory lacks a directly matched published fix"
     );
 
@@ -275,13 +356,11 @@ fn prove<'a>(
         ensure!(
             purl.version().is_some_and(|version| {
                 Some(version) != original.version()
-                    && published.iter().all(|fix| {
-                        fix.versions
-                            .as_ref()
-                            .is_some_and(|versions| versions.iter().any(|fixed| fixed == version))
-                    })
+                    && published
+                        .iter()
+                        .all(|finding| confirms_fix(finding, version))
             }),
-            "each deployed instance must be at an explicit Debian fixed version"
+            "each deployed instance must satisfy the published Debian fix evidence"
         );
         fixed_purls.insert(
             component
@@ -350,6 +429,52 @@ mod tests {
         parse_cyclonedx(&serde_json::to_vec(&json!({
             "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": components
         }))?)
+    }
+
+    #[test]
+    fn grype_proof_accepts_later_debian_revisions_only_with_a_matching_upper_bound() -> Result<()> {
+        let mut affected = report(true);
+        let mut candidate = RemediationCandidate::fixture();
+        candidate.purl = AFFECTED.into();
+        candidate.advisory_id = ADVISORY.into();
+        let fixed = report(false);
+        let now = DateTime::parse_from_rfc3339("2026-12-07T12:00:00Z")?.to_utc();
+        affected.findings[0].vulnerability.fix.versions = Some(vec!["1.1-1~deb12u2".into()]);
+        affected.findings[0].direct_version_constraint = Some("< 1.1-1~deb12u2 (deb)".into());
+        let check = |affected: &GrypeReport, version: &str| -> Result<()> {
+            let selector = FIXED.replace("@1.1?", &format!("@{version}?"));
+            prove(
+                &candidate,
+                affected,
+                &fixed,
+                &inventory(&[Some(&selector)])?,
+                now,
+            )?;
+            Ok(())
+        };
+        check(&affected, "1.1-1~deb12u10")?;
+        check(&affected, "1%3A1.0")?;
+        for version in ["1.1-1~deb12u1", "1.1-1~deb12u2~rc1", "unknown"] {
+            assert!(check(&affected, version).is_err());
+        }
+        affected.findings[0].vulnerability.fix.versions = Some(vec!["1a".into()]);
+        affected.findings[0].direct_version_constraint = Some("< 1a (deb)".into());
+        affected.findings[0].artifact.version = "0.9".into();
+        // dpkg orders 1a0~1 below 1a even though the numeric run is present.
+        assert!(confirms_fix(&affected.findings[0], "1a0"));
+        assert!(!confirms_fix(&affected.findings[0], "1a0~1"));
+        affected.findings[0].artifact.version = "1.0".into();
+        affected.findings[0].vulnerability.fix.versions = Some(vec!["1.1-1~deb12u2".into()]);
+        for constraint in [
+            None,
+            Some("<= 1.1-1~deb12u2 (deb)"),
+            Some("< 1.1 (deb)"),
+            Some("< 1.1-1~deb12u2 (rpm)"),
+        ] {
+            affected.findings[0].direct_version_constraint = constraint.map(str::to_string);
+            assert!(check(&affected, "1.2").is_err());
+        }
+        Ok(())
     }
 
     #[test]

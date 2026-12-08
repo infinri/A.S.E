@@ -32,9 +32,8 @@ notify again while their existing exceptions and delivery history retain
 their ordinary behavior.
 
 This path verifies exact OSV `fixed` events from SEMVER and ECOSYSTEM
-ranges using the published package URL. Confirmation for later versions
-without an exact event, records without a usable affected package URL,
-and cross-provider reopening remain open.
+ranges using the published package URL. Later OSV versions without an exact
+event and records without a usable affected package URL remain unverified.
 Use the same deployment scope in the affected and updated captures.
 [OSV schema](https://ossf.github.io/osv-schema/)
 
@@ -61,8 +60,14 @@ OSV's published fix and complete queried selectors remain the positive
 remediation proof. A successful cross-check reports
 `no_relevant_positive_match` with coverage recorded as `unknown`. The
 remediation transaction records `grype_check_scan_id` in history and rejects a decision
-when that report was superseded. Automated cross-provider reopening remains
-a separate acceptance requirement.
+when that report was superseded. After a rollback, scan the deployed inventory
+with Grype and run `evaluate --provider grype`. A guarded OSV episode reopens
+when a newer Grype scan reports an exact direct npm match from the GitHub
+JavaScript namespace for the original versioned package URL and the same
+CVE/GHSA or an alias recorded in its affected OSV evaluation. The history
+links the Grype evaluation to that episode. Verifying another guarded fix
+after a reopening requires fresh OSV and Grype scans. Reopening for other
+ecosystems and automatic scheduling of Grype scans remain open.
 
 Use the [pinned provider fixture setup](validation.md#offline-distro-advisory-provider)
 for the live check on a public npm package. The provider-specific evidence
@@ -127,18 +132,27 @@ ase --config ase.toml remediation-history --target 1 --occurrence 42
 ```
 
 Resolution requires the same qualified package in the newer deployed
-inventory, an exact published Debian fixed version for every deployed
-instance of that selector, zero ignored matches, and a fresh scan with no
+inventory, a verified version for every instance of that selector, zero
+ignored matches, and a fresh scan with no
 remaining match for the advisory and package. Unknown provenance, missing
 selectors, a stale catalog, package removal, and ambiguous identity leave
 the finding open. The Grype history records the provider and catalog build
 in the existing `advisory_modified` field alongside the affected evaluation,
 fixed scan and fixed package URLs.
 
+Each deployed version must match a published fix or satisfy a supported
+Debian version bound. For the latter, Grype must record a single direct match
+detail for the CVE with a Debian `< version` constraint and a single
+published fix at that boundary. A.S.E. compares the affected and deployed
+versions with the Rust `deb-version` library, including epochs, Debian
+revisions and tildes. Every matching advisory record must support the
+decision. Historic reports without the constraint still support exact fixes.
+[Debian version ordering](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version)
+
 A later direct Grype match for the same CVE and qualified package in a
 deployed system reopens the episode in the evaluation transaction. Grype
 evaluation and remediation use saved local evidence. Scheduled Grype
-reevaluation, risk enrichment, cross-provider lifecycle decisions, and
+reevaluation, risk enrichment, broader cross-provider lifecycle decisions, and
 verification for other distributions remain open.
 
 ### Run the Debian deployment contract
@@ -150,9 +164,15 @@ a declared rollback. It also checks that a corrupt cache preserves
 the last valid scan and that stale or repeated resolution fails.
 
 ```sh
-cargo test --locked grype_proof_requires_complete_deployed_package
+cargo test --locked grype_proof_
 cargo test --locked --test cli grype_matches_affected -- --ignored --test-threads=1
 ```
+
+To replay the later-version case, generate a second OCI archive with
+`rust/tests/fixtures/local_oci.py` and its `--openssl-version` option.
+Point `ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE` at that archive and set
+`ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION` to the version used to generate it.
+Run the same CLI contract against a fresh fixture database.
 
 For each dedicated verified-TLS server fixture, set
 `ASE_TEST_GRYPE_DB_DRIVER` to `postgresql`, `mysql`, or `mariadb` and
