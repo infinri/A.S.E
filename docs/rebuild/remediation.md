@@ -258,6 +258,7 @@ python3 rust/tests/fixtures/local_oci.py "$fixture_dir/later" --distro ubuntu-22
 export ASE_TEST_GRYPE_DISTRO=ubuntu-22.04
 export ASE_TEST_OCI_ARCHIVE="$fixture_dir/before/fixture.oci.tar"
 export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$fixture_dir/fixed/fixture.oci.tar"
+export ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION=3.0.2-0ubuntu1.7
 cargo test --locked --test cli grype_matches_affected -- --ignored
 export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$fixture_dir/later/fixture.oci.tar"
 export ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION=3.0.2-0ubuntu1.8
@@ -269,5 +270,23 @@ catalog verified CVE-2022-3602 on Linux SQLite. Both the exact Ubuntu
 fix (23.62 seconds) and the later Ubuntu revision (21.10 seconds) resolved
 the original occurrence, rejected stale and duplicate evidence, stayed
 resolved on a declared rollback, and reopened on a deployed rollback.
-Ubuntu-specific CLI replays on PostgreSQL, MySQL and both MariaDB versions
-remain required validation.
+
+For a server replay, set `ASE_TEST_GRYPE_DB_DRIVER` to `postgresql`,
+`mysql` or `mariadb`. Supply the corresponding `ASE_TEST_POSTGRES_URL`,
+`ASE_TEST_MYSQL_URL` or `ASE_TEST_MARIADB_URL` and its matching
+`*_CA_FILE`. Point the exact and later runs at separate fresh application
+databases so each exercises schema initialization and the full lifecycle.
+Use the two Ubuntu commands above on each profile.
+
+All fourteen server replays passed over verified TLS on December 8, 2026.
+Each duration covers the complete CLI contract on its own fresh database.
+
+| Database version | Exact fix | Later revision |
+| --- | ---: | ---: |
+| PostgreSQL 17.12 | 19.61s | 19.31s |
+| PostgreSQL 18.1 | 21.15s | 19.62s |
+| PostgreSQL 18.4 | 22.68s | 21.54s |
+| MySQL 8.0.44 | 21.82s | 20.75s |
+| MySQL 8.4.10 | 19.00s | 18.77s |
+| MariaDB 11.4.14 LTS | 21.68s | 20.43s |
+| MariaDB 11.8.9 | 18.84s | 18.49s |

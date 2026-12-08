@@ -1,0 +1,14 @@
+[Unit]
+Description=A.S.E. local monitoring worker
+
+[Service]
+Type=simple
+UMask=0077
+NoNewPrivileges=yes
+EnvironmentFile=-%h/.ase/worker.env
+ExecStart="%h/.local/bin/ase" --config "%h/.ase/monitor.toml" start
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=default.target

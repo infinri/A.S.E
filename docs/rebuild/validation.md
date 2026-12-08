@@ -465,3 +465,15 @@ worker was started.
 Use the [transfer fixture](database-transfer.md), [TLS source fixture](discovery-sources.md),
 [native qualification](local-providers.md), and [constrained comparative trial](monitoring.md)
 for reproduction.
+
+The browser also registered a new owned technology, selected it, scheduled
+hourly offline assessment and paused it. A dedicated transient Linux
+systemd user unit recovered from a forced worker termination with one
+restart and returned to active state. The unit was stopped after the
+trial. The packaged unit and the previous-binary restore contract are
+documented in the monitoring and provider guides.
+
+PR 32 initially surfaced a Windows-specific strict-Clippy failure in the
+interactive setup directory builder. Unix used the mutable binding to set
+0700 permissions. Windows compiled the binding without that operation.
+The corrected implementation creates the directory in each platform branch.

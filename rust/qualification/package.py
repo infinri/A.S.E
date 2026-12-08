@@ -13,6 +13,8 @@ def prepare(binary, output):
              (root / "README.md", "README.md")]
     files.extend((p, str(p.relative_to(root))) for p in sorted((root / "docs/rebuild").glob("*.md")))
     system = platform.system().lower()
+    if system == "linux":
+        files.append((root / "rust/packaging/ase-monitor.service", "ase-monitor.service"))
     machine = platform.machine().lower()
     name = f"ase-{system}-{machine}"
     output.mkdir(parents=True, exist_ok=True)

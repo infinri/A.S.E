@@ -195,3 +195,29 @@ Compare the persisted and standalone results with:
 python3 rust/bench/compare.py affected "$ASE_AFFECTED/report.json" "$NATIVE_AFFECTED/report.json"
 python3 rust/bench/compare.py fixed "$ASE_FIXED/report.json" "$NATIVE_FIXED/report.json"
 ```
+
+### Run the Linux worker under systemd
+
+The Linux preview archive includes ase-monitor.service for a single
+operator. Install the binary at ~/.local/bin/ase and use the user profile
+created by interactive setup. Confirm `ase start --once` works before
+enabling the service. The default invocation runs only the actions
+authorized in that profile. To supply environment references for a server
+database, create ~/.ase/worker.env with mode 0600. Keep it out of version
+control. Read-only local provider operation needs no credentials.
+
+```sh
+install -d "$HOME/.config/systemd/user"
+install -m 0644 ase-monitor.service "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now ase-monitor.service
+systemctl --user status ase-monitor.service
+journalctl --user -u ase-monitor.service
+```
+
+The unit restarts a failed foreground worker after 15 seconds. Leases and
+backoff remain in the application database. Use the distribution's
+user-manager configuration if the worker must survive logout. Before an
+upgrade or database cutover, stop the unit with
+`systemctl --user stop ase-monitor.service` and verify its inactive state.
+Use an explicit unit override for a custom profile or binary path.

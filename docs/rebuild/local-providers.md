@@ -153,3 +153,23 @@ persisted component, runs its first assessment, and checks that an idle
 restart leaves it alone. It also verifies that setup refuses to replace
 an existing profile. The Linux offline variant accepts
 `--offline-fixture DIR` containing syft.tgz, grype.tgz and cache/.
+
+### Upgrade and restore rehearsal
+
+Keep both executables and a database recovery point. Stop writers, take
+a SQLite online backup or verified native server backup, and retain the
+previous configuration, provider pins and catalog. Exercise the candidate
+against a restored copy before directing a worker to the production data.
+A rollback to the recovery point discards later writes on the copy. Plan
+how to reconcile any deliveries already accepted by external receivers.
+
+```sh
+python3 rust/qualification/upgrade.py /path/to/prior/ase /path/to/candidate/ase
+```
+
+On Linux amd64, the release executable from 2b5455b initialized a database
+and registered an owned declared inventory. The candidate read the same
+target, component and provenance and added a new target. The prior
+executable then reopened an integrity-checked pre-upgrade restore point.
+This covers the Rust preview-to-preview path. The historical PHP product,
+signed update channel and native server recovery retain separate gates.

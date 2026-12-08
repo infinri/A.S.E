@@ -88,14 +88,14 @@ pub fn offer_setup(options: &mut Setup, profile: &Path) -> Result<()> {
         ))?
     {
         let dir = profile.parent().context("profile requires a parent")?;
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
         if !dir.try_exists()? {
-            builder.create(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            }
+            #[cfg(not(unix))]
+            std::fs::create_dir(dir)?;
         }
         options.setup = Some(profile.to_owned());
         options.guided = true;
