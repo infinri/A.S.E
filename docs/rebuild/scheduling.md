@@ -21,6 +21,10 @@ Grype scans the selected CycloneDX inventory and evaluates its saved report. The
 
 Select just `--refresh-inventory` for inventory-only monitoring, or just `--scan-grype` for a target with an independently captured inventory. The worker leaves local jobs unclaimed until authorized with `--trusted-local-providers`. A foreground worker started with `ase start` also accepts the local authority explicitly enabled by the setup profile.
 
+## Remote inventory refresh
+
+Use `--refresh-inventory --allow-source-lookup` during schedule setup to select a registered hosted repository or a digest-pinned OCI referrer source. Pass `--refresh-source EXACT_REGISTERED_SOURCE` to `ase run-due` or `ase start`. Jobs with an additional Grype step require local provider authorization as well. The schedule uses the same lease, generation check and raw inventory persistence as local capture. A remote SBOM retains imported origin and declared context. Supply scoped bearer credentials and registry authorization as described in [repository and registry acquisition](discovery-sources.md#private-repository-and-oci-acquisition).
+
 ## OSV and combined schedules
 
 ```sh

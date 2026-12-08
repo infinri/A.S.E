@@ -7,6 +7,13 @@
 <section id="workspace" hidden><nav aria-label="Session"><button id="refresh">Refresh</button><button id="disconnect">Disconnect</button></nav>
 <h2>Operational health</h2><div id="health"></div>
 <h2>Monitoring targets</h2><label>Target <select id="target"></select></label>
+<details><summary>Register target</summary>
+<form id="registerForm">
+<label>Source or technology <input name="source" required></label>
+<label>Display name <input name="name"></label>
+<label>Owner <input name="owner"></label>
+<label>Declared technology version <input name="version"></label>
+<button>Register</button></form></details>
 <div id="detail"></div>
 <form id="importForm" hidden><label>Import a local CycloneDX or SPDX JSON file<input type="file" id="sbom" accept=".json,application/json" required></label><button>Import inventory</button></form>
 <p id="importNote" hidden>Import selects a new inventory with unknown deployment context for this target.</p></section>

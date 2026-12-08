@@ -27,3 +27,13 @@ jobs:
       - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.100.1 test --locked
       - run: cargo +1.100.1 build --release --locked
+      - name: Qualify native installation and monitoring
+        shell: bash
+        run: |
+          executable=target/release/ase
+          if [ "${RUNNER_OS}" = Windows ]; then executable="${executable}.exe"; fi
+          python3 rust/tests/fixtures/database_transfer.py "$executable"
+          python3 rust/qualification/native_install.py "$executable"
+      - name: Verify scoped private source acquisition against local TLS fixtures
+        if: runner.os == 'Linux'
+        run: python3 rust/qualification/private_registry.py target/release/ase

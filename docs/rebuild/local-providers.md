@@ -132,3 +132,24 @@ with the invoking account's OS permissions. For a one-off override, pass
 `--grype-db-cache` to select a different trusted cache for one scan. For regular
 upgrades, verify the new release, replace the configured path and pin together,
 and rerun `provider verify`.
+
+## Prepare and qualify a native preview archive
+
+Build with the pinned Rust toolchain. Packaging produces a host-specific
+ZIP on Windows or tar.gz on Unix and a companion SHA-256 file. Keep the
+checksum with the build evidence. Distribution signatures and trusted
+provenance require the release signing process.
+
+```sh
+cargo build --release --locked
+python3 rust/qualification/package.py target/release/ase dist
+python3 rust/qualification/native_install.py target/release/ase
+```
+
+On Windows pass target/release/ase.exe. The qualification command builds
+a temporary archive, verifies its checksum, unpacks it, provisions pinned
+providers and a current catalog, registers a local project, verifies the
+persisted component, runs its first assessment, and checks that an idle
+restart leaves it alone. It also verifies that setup refuses to replace
+an existing profile. The Linux offline variant accepts
+`--offline-fixture DIR` containing syft.tgz, grype.tgz and cache/.

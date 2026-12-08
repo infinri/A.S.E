@@ -18,7 +18,7 @@ pub(crate) static MIGRATOR: sqlx::migrate::Migrator =
     sqlx::migrate!("./rust/migrations/postgresql");
 
 pub struct PostgresInventory {
-    pool: PgPool,
+    pub(super) pool: PgPool,
 }
 
 impl PostgresInventory {

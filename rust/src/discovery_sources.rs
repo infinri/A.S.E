@@ -2,7 +2,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use oci_spec::distribution::Reference;
-use reqwest::{Client, Url};
+use reqwest::{
+    Client, Url,
+    header::{AUTHORIZATION, HeaderValue},
+};
+
+mod registry;
+mod repository;
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
@@ -131,13 +137,58 @@ pub(crate) fn declaration(product: &str, version: &str) -> Result<Vec<u8>> {
     }))?)
 }
 
-fn public_client() -> Result<Client> {
+fn source_client(source: &str) -> Result<Client> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(token) = std::env::var_os("ASE_SOURCE_BEARER_TOKEN") {
+        ensure!(
+            scope_matches(source),
+            "set ASE_SOURCE_SCOPE to the exact requested source before using its bearer token"
+        );
+        let token = token.to_str().context("source token must be ASCII")?;
+        ensure!(
+            !token.is_empty()
+                && token.len() <= 16384
+                && token.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid source bearer token"
+        );
+        let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+            .context("invalid source bearer token")?;
+        value.set_sensitive(true);
+        headers.insert(AUTHORIZATION, value);
+    }
+
     Ok(Client::builder()
+        .default_headers(headers)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
-        .user_agent("A.S.E. public source discovery")
+        .user_agent("A.S.E. source discovery")
         .build()?)
+}
+
+fn scope_matches(source: &str) -> bool {
+    std::env::var("ASE_SOURCE_SCOPE").is_ok_and(|s| s == source)
+}
+
+pub(crate) fn is_remote_source(source: &str) -> bool {
+    source.starts_with("github:") || source.starts_with("container:") || source.starts_with("git+")
+}
+
+pub(crate) fn validate_remote_inventory(source: &str) -> Result<()> {
+    if source.starts_with("git+") {
+        return repository::validate(source);
+    }
+    ensure!(
+        source.starts_with("github:") || source.starts_with("container:"),
+        "unsupported remote inventory source"
+    );
+    if let Some(image) = source.strip_prefix("container:") {
+        ensure!(
+            image.parse::<Reference>()?.digest().is_some(),
+            "register the image by digest before scheduling an SBOM refresh"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) async fn repository_inventory(source: &str) -> Result<Vec<u8>> {
@@ -146,15 +197,30 @@ pub(crate) async fn repository_inventory(source: &str) -> Result<Vec<u8>> {
         sbom: Box<RawValue>,
     }
     let registered = registered_remote(source)?
-        .context("register a public GitHub repository before fetching its SPDX inventory")?;
+        .context("register a GitHub repository or OCI image before fetching its SBOM")?;
+    let client = source_client(&registered)?;
+    if let Some(image) = registered.strip_prefix("container:") {
+        ensure!(
+            scope_matches(&registered),
+            "set ASE_SOURCE_SCOPE to the exact registered image before contacting its registry"
+        );
+        return registry::inventory(&client, image).await;
+    }
+    if registered.starts_with("git+") {
+        return repository::inventory(&client, &registered).await;
+    }
     let (owner, repo) = github_repository(&registered)?;
     let url = format!("https://api.github.com/repos/{owner}/{repo}/dependency-graph/sbom");
-    let export: Export = read_json(public_client()?.get(url), crate::MAX_SBOM_BYTES).await
-        .context("could not fetch the public GitHub dependency graph SBOM; check repository visibility and dependency graph availability")?;
+    let export: Export = read_json(client.get(url), crate::MAX_SBOM_BYTES).await
+        .context("could not fetch the GitHub dependency graph SBOM; check repository visibility and dependency graph availability")?;
     Ok(export.sbom.get().as_bytes().to_vec())
 }
 
-async fn bitbucket_catalog(workspace: &str, page: u32) -> Result<(Vec<String>, Option<u32>)> {
+async fn bitbucket_catalog(
+    client: &Client,
+    workspace: &str,
+    page: u32,
+) -> Result<(Vec<String>, Option<u32>)> {
     #[derive(Deserialize)]
     struct Repo {
         full_name: String,
@@ -167,7 +233,7 @@ async fn bitbucket_catalog(workspace: &str, page: u32) -> Result<(Vec<String>, O
     ensure!(segment(workspace), "expected bitbucket:WORKSPACE");
     let endpoint = format!("https://api.bitbucket.org/2.0/repositories/{workspace}");
     let url = format!("{endpoint}?pagelen={PAGE_SIZE}&fields=next,values.full_name&page={page}");
-    let repos: Repos = read_json(public_client()?.get(url), 4 * 1024 * 1024).await?;
+    let repos: Repos = read_json(client.get(url), 4 * 1024 * 1024).await?;
     ensure!(
         repos.values.len() <= PAGE_SIZE,
         "unexpected Bitbucket page size"
@@ -200,7 +266,7 @@ async fn bitbucket_catalog(workspace: &str, page: u32) -> Result<(Vec<String>, O
     Ok((sources, next_page))
 }
 
-async fn azure_catalog(scope: &str, page: u32) -> Result<Vec<String>> {
+async fn azure_catalog(client: &Client, scope: &str, page: u32) -> Result<Vec<String>> {
     #[derive(Deserialize)]
     struct Project {
         name: String,
@@ -239,7 +305,7 @@ async fn azure_catalog(scope: &str, page: u32) -> Result<Vec<String>> {
         path.extend(["_apis", "git", "repositories"]);
     }
     url.query_pairs_mut().append_pair("api-version", "7.1");
-    let repos: Repositories = read_json(public_client()?.get(url), 4 * 1024 * 1024).await?;
+    let repos: Repositories = read_json(client.get(url), 4 * 1024 * 1024).await?;
     ensure!(
         repos.count == repos.value.len(),
         "incomplete Azure DevOps repositories response"
@@ -258,17 +324,37 @@ async fn azure_catalog(scope: &str, page: u32) -> Result<Vec<String>> {
         .collect()
 }
 
-pub(crate) async fn catalog(source: &str, page: u32) -> Result<Value> {
+pub(crate) async fn resolve_image(source: &str) -> Result<Value> {
+    ensure!(
+        scope_matches(source),
+        "set ASE_SOURCE_SCOPE to the exact image tag before contacting its registry"
+    );
+    let image: Reference = source
+        .strip_prefix("container:")
+        .context("--resolve-digest requires a container image tag")?
+        .parse()?;
+    let identity = registry::resolve_tag(&source_client(source)?, &image).await?;
+    Ok(json!({"source": source, "sources": [format!("container:{identity}")]}))
+}
+
+pub(crate) async fn catalog(source: &str, page: u32, after_tag: Option<&str>) -> Result<Value> {
+    ensure!(
+        after_tag.is_none() || source.starts_with("container:"),
+        "--after-tag requires an OCI registry"
+    );
+    let client = source_client(source)?;
+    let authenticated = std::env::var_os("ASE_SOURCE_BEARER_TOKEN").is_some();
     if let Some(org) = source.strip_prefix("github:") {
         ensure!(segment(org), "expected github:ORGANIZATION");
+        let visibility = if authenticated { "all" } else { "public" };
         let url = format!(
-            "https://api.github.com/orgs/{org}/repos?type=public&sort=full_name&per_page={PAGE_SIZE}&page={page}"
+            "https://api.github.com/orgs/{org}/repos?type={visibility}&sort=full_name&per_page={PAGE_SIZE}&page={page}"
         );
         #[derive(Deserialize)]
         struct Repo {
             full_name: String,
         }
-        let repos: Vec<Repo> = read_json(public_client()?.get(url), 4 * 1024 * 1024).await?;
+        let repos: Vec<Repo> = read_json(client.get(url), 4 * 1024 * 1024).await?;
         ensure!(repos.len() <= PAGE_SIZE, "unexpected repository page size");
         let next_page = (repos.len() == PAGE_SIZE).then_some(page + 1);
         let mut sources = Vec::new();
@@ -286,11 +372,11 @@ pub(crate) async fn catalog(source: &str, page: u32) -> Result<Value> {
         );
     }
     if let Some(workspace) = source.strip_prefix("bitbucket:") {
-        let (sources, next_page) = bitbucket_catalog(workspace, page).await?;
+        let (sources, next_page) = bitbucket_catalog(&client, workspace, page).await?;
         return Ok(json!({"source":source, "page":page, "next_page":next_page, "sources":sources}));
     }
     if let Some(scope) = source.strip_prefix("azure:") {
-        let sources = azure_catalog(scope, page).await?;
+        let sources = azure_catalog(&client, scope, page).await?;
         return Ok(json!({"source":source, "page":page, "next_page":null, "sources":sources}));
     }
     if let Some(group) = source.strip_prefix("gitlab:") {
@@ -304,8 +390,10 @@ pub(crate) async fn catalog(source: &str, page: u32) -> Result<Value> {
             .pop_if_empty()
             .push(group)
             .push("projects");
+        if !authenticated {
+            url.query_pairs_mut().append_pair("visibility", "public");
+        }
         url.query_pairs_mut()
-            .append_pair("visibility", "public")
             .append_pair("with_shared", "false")
             .append_pair("order_by", "id")
             .append_pair("sort", "asc")
@@ -315,7 +403,7 @@ pub(crate) async fn catalog(source: &str, page: u32) -> Result<Value> {
         struct Project {
             path_with_namespace: String,
         }
-        let projects: Vec<Project> = read_json(public_client()?.get(url), 4 * 1024 * 1024).await?;
+        let projects: Vec<Project> = read_json(client.get(url), 4 * 1024 * 1024).await?;
         ensure!(projects.len() <= PAGE_SIZE, "unexpected project page size");
         let next_page = (projects.len() == PAGE_SIZE).then_some(page + 1);
         let mut sources = Vec::new();
@@ -336,10 +424,14 @@ pub(crate) async fn catalog(source: &str, page: u32) -> Result<Value> {
     }
     if let Some(image) = source.strip_prefix("container:") {
         let reference: Reference = image.parse().context("invalid OCI repository")?;
-        ensure!(
-            reference.registry() == "docker.io",
-            "tag enumeration supports Docker Hub repositories"
-        );
+        if reference.registry() != "docker.io" || authenticated || after_tag.is_some() {
+            ensure!(page == 1, "use --after-tag for OCI registry continuation");
+            ensure!(
+                scope_matches(source),
+                "set ASE_SOURCE_SCOPE to the exact registry catalog source before contacting its registry"
+            );
+            return registry::tags(&client, source, &reference, after_tag).await;
+        }
         let (namespace, repo) = reference
             .repository()
             .split_once('/')
@@ -361,7 +453,7 @@ pub(crate) async fn catalog(source: &str, page: u32) -> Result<Value> {
             name: String,
             digest: Option<String>,
         }
-        let tags: Tags = read_json(public_client()?.get(url), 4 * 1024 * 1024).await?;
+        let tags: Tags = read_json(client.get(url), 4 * 1024 * 1024).await?;
         ensure!(
             tags.results.len() <= PAGE_SIZE,
             "unexpected registry page size"

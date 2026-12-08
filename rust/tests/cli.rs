@@ -210,21 +210,109 @@ fn live_osv_distinguishes_fixed_version_and_keeps_snapshot_provenance() {
 #[test]
 #[ignore = "queries public OSV, KEV and EPSS endpoints for a public npm fixture"]
 fn live_osv_verifies_deployed_fix_and_reopens_after_rollback() {
-    exercise_osv_remediation(false);
+    exercise_osv_remediation(
+        false,
+        "npm",
+        "lodash",
+        "4.17.20",
+        "4.17.21",
+        "GHSA-35jh-r3h4-6jhm",
+    );
 }
 
 #[test]
 #[ignore = "requires public OSV and a verified local Grype executable and cache"]
 fn live_osv_remediation_records_current_grype_cross_check() {
-    exercise_osv_remediation(true);
+    exercise_osv_remediation(
+        true,
+        "npm",
+        "lodash",
+        "4.17.20",
+        "4.17.21",
+        "GHSA-35jh-r3h4-6jhm",
+    );
 }
 
-fn exercise_osv_remediation(check_grype: bool) {
+#[test]
+#[ignore = "requires public OSV and a verified local Grype executable and cache"]
+fn live_rustsec_later_fix_and_grype_alias_rollback() {
+    exercise_osv_remediation(
+        true,
+        "cargo",
+        "regex",
+        "1.5.4",
+        "1.5.6",
+        "RUSTSEC-2022-0013",
+    );
+}
+
+#[test]
+#[ignore = "requires public OSV and a verified local Grype executable and cache"]
+fn live_pysec_later_fix_and_grype_alias_rollback() {
+    exercise_osv_remediation(true, "pypi", "flask", "0.12.2", "3.1.0", "PYSEC-2018-66");
+}
+
+#[test]
+#[ignore = "requires public OSV and a verified local Grype executable and cache"]
+fn live_application_grype_rollback_matrix() {
+    for (ecosystem, name, affected, patched, advisory) in [
+        (
+            "maven",
+            "org.apache.logging.log4j/log4j-core",
+            "2.14.1",
+            "2.15.0",
+            "GHSA-jfh8-c2jp-5v3q",
+        ),
+        (
+            "nuget",
+            "Newtonsoft.Json",
+            "12.0.1",
+            "13.0.1",
+            "GHSA-5crp-9r3c-p9vr",
+        ),
+        (
+            "composer",
+            "symfony/http-foundation",
+            "6.4.28",
+            "6.4.29",
+            "GHSA-3rg7-wf37-54rm",
+        ),
+        ("gem", "rack", "2.2.2", "2.2.8.1", "GHSA-22f2-v57c-j9cx"),
+        (
+            "golang",
+            "golang.org/x/net",
+            "0.7.0",
+            "0.17.0",
+            "GHSA-qppj-fm5r-hxr3",
+        ),
+    ] {
+        exercise_osv_remediation(true, ecosystem, name, affected, patched, advisory);
+    }
+}
+
+fn exercise_osv_remediation(
+    check_grype: bool,
+    ecosystem: &str,
+    name: &str,
+    affected: &str,
+    patched: &str,
+    advisory_id: &str,
+) {
     let temporary = tempdir().unwrap();
     let dir = temporary.path();
     json_output(run(dir, &["add", "fixture:remediation"]));
     let deploy = |version| {
-        fs::write(dir.join("deployment.json"), sbom("npm", "lodash", version)).unwrap();
+        let mut document: Value = serde_json::from_slice(&sbom(ecosystem, name, version)).unwrap();
+        if ecosystem == "maven" {
+            let (group, name) = name.rsplit_once('/').unwrap();
+            document["components"][0]["name"] = json!(name);
+            document["components"][0]["group"] = json!(group);
+        }
+        fs::write(
+            dir.join("deployment.json"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
         json_output(run(
             dir,
             &[
@@ -265,7 +353,6 @@ fn exercise_osv_remediation(check_grype: bool) {
     };
     let evaluate = ["evaluate", "--target", "1", "--allow-advisory-lookup"];
     let lifecycle = ["lifecycle", "--target", "1"];
-    let advisory_id = "GHSA-35jh-r3h4-6jhm";
     let occurrence = |view: Value| {
         view["occurrences"]
             .as_array()
@@ -275,7 +362,7 @@ fn exercise_osv_remediation(check_grype: bool) {
             .unwrap()
             .clone()
     };
-    deploy("4.17.20");
+    deploy(affected);
     scan_osv();
     if check_grype {
         scan_grype();
@@ -293,7 +380,7 @@ fn exercise_osv_remediation(check_grype: bool) {
         .status
         .success()
     );
-    deploy("4.17.21");
+    deploy(patched);
     scan_osv();
     let mut verify = vec![
         "remediate",
@@ -321,12 +408,15 @@ fn exercise_osv_remediation(check_grype: bool) {
         );
         assert_eq!(resolution["grype_check"]["coverage"], "unknown");
     }
-    assert_eq!(resolution["fixed_purls"], json!(["pkg:npm/lodash@4.17.21"]));
+    assert_eq!(
+        resolution["fixed_purls"],
+        json!([format!("pkg:{ecosystem}/{name}@{patched}")])
+    );
     assert_eq!(
         occurrence(json_output(run(dir, &lifecycle)))["remediation_status"],
         "resolved"
     );
-    deploy("4.17.20");
+    deploy(affected);
     let latest = if check_grype {
         scan_grype();
         json_output(run(
@@ -699,8 +789,15 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     let cache = setting("ASE_TEST_GRYPE_CACHE");
     let affected = setting("ASE_TEST_OCI_ARCHIVE");
     let fixed = setting("ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE");
+    let distro = std::env::var("ASE_TEST_GRYPE_DISTRO").unwrap_or_else(|_| "debian-12".into());
+    let (distribution, release, advisory, default_fix) = match distro.as_str() {
+        "debian-12" => ("debian", "12", "CVE-2024-2511", "3.0.14-1~deb12u1"),
+        "ubuntu-22.04" => ("ubuntu", "22.04", "CVE-2022-3602", "3.0.2-0ubuntu1.7"),
+        _ => panic!("unsupported dpkg fixture"),
+    };
+    let namespace = format!("{distribution}:distro:{distribution}:{release}");
     let fixed_version = std::env::var("ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION")
-        .unwrap_or_else(|_| "3.0.14-1~deb12u1".into());
+        .unwrap_or_else(|_| default_fix.into());
     let mut config = json!({
         "providers": {
             "syft": { "executable": syft, "sha256": syft_sha },
@@ -727,7 +824,7 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     }
     fs::write(dir.join("ase.toml"), toml::to_string(&config).unwrap()).unwrap();
     let call = |args: &[&str]| run(dir, &[&["--config", "ase.toml"], args].concat());
-    let target = json_output(call(&["add", "demo:debian-12"]))["id"]
+    let target = json_output(call(&["add", &format!("demo:{distro}")]))["id"]
         .as_i64()
         .unwrap()
         .to_string();
@@ -791,8 +888,8 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
             .unwrap()
             .iter()
             .any(|finding| {
-                finding["vulnerability"]["id"] == "CVE-2024-2511"
-                    && finding["vulnerability"]["namespace"] == "debian:distro:debian:12"
+                finding["vulnerability"]["id"] == advisory
+                    && finding["vulnerability"]["namespace"] == namespace
                     && finding["artifact"]["name"] == "openssl"
             })
     };
@@ -802,14 +899,14 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     assert_eq!(first["report"]["snapshot_id"], first_snapshot["id"]);
     assert_eq!(
         first["report"]["provider_report"]["distro"]["version"],
-        "12"
+        release
     );
     let evaluated = evaluate();
     let original = lifecycle()["occurrences"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["advisory_id"] == "CVE-2024-2511")
+        .find(|row| row["advisory_id"] == advisory)
         .unwrap()["id"]
         .as_i64()
         .unwrap()
@@ -859,7 +956,7 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     assert_eq!(
         resolution["fixed_purls"],
         json!([format!(
-            "pkg:deb/debian/openssl@{fixed_version}?arch=amd64&distro=debian-12"
+            "pkg:deb/{distribution}/openssl@{fixed_version}?arch=amd64&distro={distro}"
         )])
     );
     assert!(!remediate().status.success());
@@ -1782,6 +1879,43 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     assert_eq!(home.status(), 200);
     assert!(home.headers().contains_key("content-security-policy"));
     assert!(home.text().await.unwrap().contains("Monitoring dashboard"));
+    let registration = format!("{url}/api/targets");
+    let declaration = json!({"source":"openssl","version":"3.0","owner":"platform"});
+    assert_eq!(
+        client
+            .post(&registration)
+            .json(&declaration)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let registered: Value = client
+        .post(&registration)
+        .bearer_auth(token)
+        .json(&declaration)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(registered["owner"], "platform");
+    let registered_id = registered["id"].as_i64().unwrap();
+    let declared: Value = client
+        .get(format!("{registration}/{registered_id}/inventory"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(declared["snapshot"]["provenance"]["context"], "declared");
+    assert_eq!(declared["inventory"]["components"][0]["version"], "3.0");
     let inv = format!("{url}/api/targets/{target}/inventory");
     assert_eq!(client.get(&inv).send().await.unwrap().status(), 401);
     assert_eq!(

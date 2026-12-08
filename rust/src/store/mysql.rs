@@ -20,7 +20,7 @@ pub(crate) fn migrator() -> sqlx::migrate::Migrator {
 }
 
 pub struct MysqlInventory {
-    pool: MySqlPool,
+    pub(super) pool: MySqlPool,
 }
 
 impl MysqlInventory {

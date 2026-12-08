@@ -65,6 +65,11 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | --- | --- |
 | GET /api/health | Read the same operational checks as the CLI |
 | GET /api/targets | List registered targets |
+| POST /api/targets | Register a source with optional name, owner and declared technology version |
+| GET /api/destinations | List configured notification destination names |
+| GET /api/targets/{id}/correlation | Compare current saved provider evidence and report gaps |
+| GET /api/targets/{id}/exceptions/{occurrence}?after=0 | Read one occurrence’s exception history |
+| POST /api/targets/{id}/schedule/offline | Set offline Grype assessment of the saved inventory with JSON `{"every_seconds":3600}` |
 | GET /api/targets/{id}/inventory | Read the selected normalized inventory and provenance |
 | POST /api/targets/{id}/inventory | Import raw CycloneDX or SPDX JSON, up to 16 MiB, with unknown deployment context |
 | GET /api/targets/{id}/lifecycle?after=0 | Read current evaluation, risk evidence and up to 100 occurrences. Use next_after for the next page |
@@ -75,8 +80,11 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | GET /api/evaluations/{id}/deliveries | Inspect persisted per-destination delivery outcomes |
 
 Importing changes the selected inventory. It does not invoke external
-providers. Registering a target, asserting deployment context, configuring
-schedules or sending notifications requires the corresponding CLI command.
+providers. Use the CLI to assert deployment context, configure external provider lookups,
+change routes or run delivery workers. The dashboard can register owned
+targets, inspect and paginate inventory and findings, configure an offline
+assessment schedule, inspect remediation and exception records and queue
+a named destination.
 This interface serves the local operator. Multi-user authentication, roles
 and tenant boundaries remain separate acceptance requirements.
 
@@ -137,3 +145,53 @@ completed at the configured ceiling. This sample covers a small,
 offline workload on a shared host. It leaves cold online installation,
 remote assessment, server databases, hosted delivery, large inventories
 and equivalent competitor workloads for further qualification.
+
+### Interactive setup
+
+In a new working directory, run `ase init` in a terminal. Accept the user
+profile at `~/.ase/monitor.toml`, select the database, approve the pinned
+downloads and enable the local worker. Run `ase add /path/to/projects` and
+confirm that the worker may read and scan that directory. Run `ase start`
+to process due work. Use `ase start --once` for one batch. Online OSV
+uploads and notification delivery require their own explicit permissions.
+An explicit database, explicit profile or ASE_CONFIG takes precedence.
+An existing working-directory ase.db retains its legacy behavior. For
+noninteractive setup use the options in the installation section above.
+
+### Recovery memory and equivalent provider runs
+
+Two runs per arm used the existing reference container, restricted cgroup,
+offline catalog, release executable from master 2b5455b and the same
+affected and fixed Debian OCI archives. The second run reversed fixture
+and arm order. Fresh containers shared the host page cache. The table
+gives both wall times in milliseconds. CPU allocation was identical, but
+host load and prior cache residency varied.
+
+| Fixture | Standalone Syft + Grype | A.S.E. inventory, scan and persist | A.S.E. recovery |
+| --- | --- | --- | --- |
+| Affected | 4,004 / 2,544 | 3,959 / 5,689 | 2,387 / 2,033 |
+| Fixed | 3,406 / 4,672 | 2,725 / 6,337 | 1,693 / 3,552 |
+
+The affected first run reached the cgroup limit in both arms. In A.S.E.
+recovery, the highest sampled sum of anonymous, file and kernel charges
+comprised 16,420,864 bytes anonymous, 2,125,877,248 file and 5,185,536
+kernel. Of the file charge, 2,121,277,440 bytes were inactive. The kernel
+reported direct reclaim and cumulative full memory stalls of about 257 ms.
+The preseeded catalog was 3,762,118,754 bytes. The data attributes this
+ceiling primarily to charged file pages with real reclaim overhead. It
+does not isolate the charge to a particular file. Every run completed
+without an OOM kill. A separate cold-host or large multi-target trial is
+still needed for sizing.
+
+To reproduce, run the Docker command above with one extra writable
+mount `-v "$RESULT:/evidence"` for an empty directory owned by the
+container user. For the standalone arm, also mount the verified Syft and
+Grype executables at /opt/syft and /opt/grype and pass `native` after
+/bench.sh. Use separate result directories for each fixture and arm. The
+script emits per-stage cgroup samples, PSI totals and the JSON report.
+Compare the persisted and standalone results with:
+
+```sh
+python3 rust/bench/compare.py affected "$ASE_AFFECTED/report.json" "$NATIVE_AFFECTED/report.json"
+python3 rust/bench/compare.py fixed "$ASE_FIXED/report.json" "$NATIVE_FIXED/report.json"
+```

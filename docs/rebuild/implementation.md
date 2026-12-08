@@ -603,3 +603,36 @@ and [source discovery](discovery-sources.md). The constrained Ubuntu
 SQLite workflow reached its 2 GiB ceiling during recovery with zero
 OOM kills. Larger deployments and other database profiles require their
 own measurements.
+
+### V2 acceptance after master 2b5455b
+
+This gate table supersedes earlier checkpoint lists. It keeps the V2
+requirements and the V3 entry decision separate. Each completed entry
+applies to the stated scope.
+
+| Requirement | Classification | Evidence or remaining acceptance condition |
+| --- | --- | --- |
+| Independent Rust runtime, local DB and no mandatory web runtime | Completed and accepted | Packaged native CLI, SQLite, embedded dashboard and opt-in external providers |
+| Local, hosted repository and OCI SBOM acquisition | Completed and accepted for the documented paths | Organization catalogs, scoped authentication, hosted SBOM APIs, digest-verified OCI referrers, provenance, scheduled refresh and explicit upload consent; [source contracts](discovery-sources.md) |
+| Universal discovery | Release-blocking implementation | Generic private Git acquisition beyond hosted SBOM APIs, inventory for registries without a supported referrer, bulk enrollment and discovery of new applications within monitored roots or organizations |
+| Technology and advisory coverage | Required validation | Expand affected/patched, unsupported and missing-evidence fixtures for every advertised technology, including infrastructure and monorepos; record provider-specific limits |
+| Remediation and correlation | Completed and accepted for qualified selectors | Deployed evidence, source-specific resolution and positive cross-provider rollback. Cargo/npm SemVer, PyPI PEP 440 and dpkg qualify specific later versions. [Proof rules and fixtures](remediation.md) |
+| Additional remediation semantics | Release-blocking implementation | Extend authoritative paths where provider metadata and ecosystem comparisons support proof; keep ambiguous ranges and unavailable deployed evidence open |
+| Database migration and application recovery | Completed and accepted for current application schema | All twelve directed backend pairs; populated snapshots, raw bytes, exceptions, schedules, outbox, watermarks and remediation preserved. Killed transfer, concurrent write, failure rollback, retry and drift checked. [Contracts](database-transfer.md) |
+| Database operations | Required validation | Engine-native backup and restore, service interruption during active delivery, large-volume transfers and deployment cutover at scale |
+| Guided install, local worker and packaging | Completed and accepted on Linux amd64 | Interactive fresh setup and per-target opt-in, pinned providers, catalog, first assessment, idle restart, checksummed native preview archive |
+| Production release and provider management | Release-blocking implementation | Supervised service lifecycle, signed upgrade and rollback, publisher attestation verification and packaging policy |
+| Native platform and provider qualification | Required validation | Run packaged workflow on each advertised OS and architecture; retain explicit Windows ARM64 Grype coverage gap |
+| Operational health and local operator UI | Completed and accepted for documented workflows | Authenticated target registration, inventory, findings, risk, correlation, remediation, exceptions, offline schedule and pause, notification queue and delivery state; [operations](monitoring.md) |
+| Remaining management UI | Release-blocking implementation | Owner reassignment, exception mutation, provider and route configuration, full scheduling controls and end-to-end acceptance for each |
+| Security and documentation | Required validation | Complete platform-specific permission checks, supply-chain and license audit, documented upgrade rehearsal and bounded failure testing on release candidates |
+| Constrained performance and competitive acceptance | Required validation | Debian offline comparative runs and file-cache pressure measured. Cold and large targets, server-database deployments, additional comparable products and representative operational scenarios remain open; [trial evidence](competitors.md) |
+| Hosted notification reliability | External validation requiring credentials or environments | Slack and Teams channel receipts, SMTP relay and inbox receipts and controlled HTTPS retry in approved test destinations; [procedure](notifications.md#hosted-delivery-acceptance) |
+| Private tenant and signing acceptance | External validation requiring credentials or environments | Live scoped enterprise accounts and authorized production signing identities |
+| Dashboard visual polish | Non-blocking improvement | Additional presentation work beyond the functional workflows |
+| Scope exclusions | Proposed scope exclusion requiring review | None proposed. A dependency or unavailable credential does not remove a gate. |
+
+V2 remains open. V3 retains the original dependency and reachability,
+supply-chain, provenance, licensing, VEX/SSVC, risk, correlation,
+remediation PR, CI policy, RBAC, isolation, identity, approval, SLA,
+audit, compliance and restricted-network requirements.

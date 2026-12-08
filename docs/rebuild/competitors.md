@@ -37,3 +37,16 @@ versions, expected findings, false positives, false negatives, unsupported
 targets, steps, prerequisite services, elapsed time and aggregate resource use.
 Credit matching performed by integrated engines to those engines. Feature
 availability by license or subscription is part of the trial record.
+
+### Debian OCI comparative trial
+
+Pinned standalone Syft 1.57.2 and Grype 0.122.0 and the A.S.E. local
+worker produced identical sets of (namespace, advisory ID, package URL)
+on both Debian fixtures. CVE-2024-2511 matched the affected OpenSSL and
+was absent at the documented fix. Other findings lack independently
+labelled truth. Detection in this trial belongs to Syft and Grype.
+A.S.E. additionally persisted inventory, provenance and evaluation and
+recovered a failed scheduled job. The standalone tools required no
+A.S.E. database or worker. The wall-time ranges overlap. Comparative
+evidence for the other engines, hosted products and the legacy
+Dependency-Track stack is still open. [Workload, times and comparison command](monitoring.md#recovery-memory-and-equivalent-provider-runs).

@@ -2,6 +2,7 @@ pub mod advisory;
 pub mod exceptions;
 pub mod lifecycle;
 pub mod notifications;
+pub mod portable;
 pub mod remediation;
 pub mod schedule;
 
@@ -62,6 +63,13 @@ pub enum InventoryOrigin {
 }
 
 impl InventoryOrigin {
+    fn refresh_context(self) -> InventoryContext {
+        match self {
+            Self::Import => InventoryContext::Declared,
+            Self::Syft => InventoryContext::Unknown,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Import => "import",

@@ -17,26 +17,31 @@ use crate::store::{
     remediation::RemediationCandidate,
 };
 
-pub(crate) fn debian_package_key(purl: &PackageUrl<'_>) -> Option<String> {
-    if purl.ty() != "deb"
-        || purl.namespace() != Some("debian")
-        || purl.subpath().is_some()
-        || purl.qualifiers().len() != 2
-    {
+fn supported_dpkg_release(distro: &str, release: &str) -> bool {
+    match distro {
+        "debian" => !release.is_empty() && release.bytes().all(|byte| byte.is_ascii_digit()),
+        "ubuntu" => release == "22.04",
+        _ => false,
+    }
+}
+
+pub(crate) fn dpkg_package_key(purl: &PackageUrl<'_>) -> Option<String> {
+    if purl.ty() != "deb" || purl.subpath().is_some() || purl.qualifiers().len() != 2 {
         return None;
     }
-    let release = purl.qualifiers().get("distro")?.strip_prefix("debian-")?;
+    let (distro, release) = purl.qualifiers().get("distro")?.split_once('-')?;
+    if purl.namespace() != Some(distro) || !supported_dpkg_release(distro, release) {
+        return None;
+    }
     let arch = purl.qualifiers().get("arch")?;
-    if release.is_empty()
-        || !release.bytes().all(|byte| byte.is_ascii_digit())
-        || arch.is_empty()
+    if arch.is_empty()
         || !arch
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
         return None;
     }
-    Some(format!("debian:{release}:{arch}:{}", purl.name()))
+    Some(format!("{distro}:{release}:{arch}:{}", purl.name()))
 }
 
 #[derive(Deserialize)]
@@ -69,20 +74,17 @@ pub(crate) fn require_current_catalog(report: &GrypeReport, now: DateTime<Utc>) 
     Ok(())
 }
 
-fn debian_release(report: &GrypeReport) -> Option<&str> {
+fn dpkg_release(report: &GrypeReport) -> Option<(&str, &str)> {
     let distro = report.distro.as_ref()?;
-    let version = distro.version.as_str();
-    (distro.name == "debian"
-        && !version.is_empty()
-        && version.bytes().all(|byte| byte.is_ascii_digit()))
-    .then_some(version)
+    supported_dpkg_release(&distro.name, &distro.version)
+        .then_some((distro.name.as_str(), distro.version.as_str()))
 }
 
-fn direct_match(finding: &Finding, release: &str) -> Option<PackageUrl<'static>> {
+fn direct_match(finding: &Finding, (distro, release): (&str, &str)) -> Option<PackageUrl<'static>> {
     let advisory = &finding.vulnerability;
     let artifact = &finding.artifact;
     if !is_cve(&advisory.id)
-        || advisory.namespace != format!("debian:distro:debian:{release}")
+        || advisory.namespace != format!("{distro}:distro:{distro}:{release}")
         || artifact.package_type != "deb"
         || finding.match_types.len() != 1
         || !finding.match_types.contains("exact-direct-match")
@@ -91,11 +93,49 @@ fn direct_match(finding: &Finding, release: &str) -> Option<PackageUrl<'static>>
         return None;
     }
     let purl = artifact.purl.as_deref()?.parse::<PackageUrl>().ok()?;
-    debian_package_key(&purl)?;
-    (purl.qualifiers().get("distro")?.strip_prefix("debian-")? == release
+    dpkg_package_key(&purl)?;
+    (purl.qualifiers().get("distro")?.split_once('-')? == (distro, release)
         && purl.name() == artifact.name
         && purl.version() == Some(artifact.version.as_str()))
     .then_some(purl)
+}
+
+fn rollback_selector(finding: &Finding) -> Option<String> {
+    let artifact = &finding.artifact;
+    let advisory = &finding.vulnerability;
+    let purl = artifact.purl.as_deref()?.parse::<PackageUrl>().ok()?;
+    let canonical = purl.to_string();
+    let same_name = match (purl.ty(), purl.namespace()) {
+        ("maven", Some(group)) => {
+            artifact.name == purl.name()
+                && finding.direct_package_name.as_deref()
+                    == Some(format!("{group}:{}", purl.name()).as_str())
+        }
+        (_, Some(scope)) => artifact.name == format!("{scope}/{}", purl.name()),
+        (_, None) => artifact.name == purl.name(),
+    };
+    (finding.match_types.len() == 1
+        && finding.match_types.contains("exact-direct-match")
+        && crate::osv::supports_purl(&canonical)
+        && matches!(
+            (
+                purl.ty(),
+                artifact.package_type.as_str(),
+                advisory.namespace.as_str()
+            ),
+            ("npm", "npm", "github:language:javascript")
+                | ("cargo", "rust-crate", "github:language:rust")
+                | ("pypi", "python", "github:language:python")
+                | ("maven", "java-archive", "github:language:java")
+                | ("golang", "go-module", "github:language:go")
+                | ("gem", "gem", "github:language:ruby")
+                | ("nuget", "dotnet", "github:language:dotnet")
+                | ("composer", "php-composer", "github:language:php")
+        )
+        && same_name
+        && purl.version() == Some(artifact.version.as_str())
+        && (is_cve(&advisory.id) || crate::evaluation::is_ghsa(&advisory.id)))
+    .then_some(canonical)
 }
 
 pub(crate) async fn evaluate(store: AdvisoryStore<'_>, target: i64) -> Result<Value> {
@@ -134,29 +174,16 @@ pub(crate) async fn evaluate_scan(
         .findings
         .iter()
         .filter_map(|finding| {
-            let artifact = &finding.artifact;
-            let advisory = &finding.vulnerability;
-            let purl = artifact.purl.as_deref()?.parse::<PackageUrl>().ok()?;
-            let canonical = purl.to_string();
-            let selector = selectors.get(canonical.as_str())?;
-            let name = match purl.namespace() {
-                Some(scope) => format!("{scope}/{}", purl.name()),
-                None => purl.name().to_string(),
-            };
-            (finding.match_types.len() == 1
-                && finding.match_types.contains("exact-direct-match")
-                && purl.ty() == "npm"
-                && artifact.package_type == "npm"
-                && artifact.name == name
-                && purl.version() == Some(artifact.version.as_str())
-                && advisory.namespace == "github:language:javascript"
-                && (is_cve(&advisory.id) || crate::evaluation::is_ghsa(&advisory.id)))
-            .then_some((*selector, advisory.id.as_str()))
+            let canonical = rollback_selector(finding)?;
+            Some((
+                *selectors.get(canonical.as_str())?,
+                finding.vulnerability.id.as_str(),
+            ))
         })
         .collect();
     let mut qualified = BTreeSet::new();
     let mut unmatched = 0;
-    let release = debian_release(&report);
+    let release = dpkg_release(&report);
     for finding in &report.findings {
         let purl = release
             .and_then(|release| direct_match(finding, release))
@@ -184,7 +211,8 @@ pub(crate) async fn evaluate_scan(
         "distro": report.distro,
         "tracked_matches": matches.len(),
         "untracked_matches": unmatched,
-        "npm_rollback_candidates": rollbacks.len(),
+        "npm_rollback_candidates": rollbacks.iter().filter(|(purl, _)| purl.starts_with("pkg:npm/")).count(),
+        "rollback_candidates": rollbacks.len(),
         "ignored_matches": report.coverage.provider_ignored_matches,
     });
     let id = store
@@ -308,14 +336,14 @@ fn prove<'a>(
     inventory: &'a Inventory,
     now: DateTime<Utc>,
 ) -> Result<(String, BTreeSet<&'a str>)> {
-    let release =
-        debian_release(affected).context("the affected Grype report lacks a Debian release")?;
+    let release = dpkg_release(affected)
+        .context("the affected Grype report lacks a supported distribution release")?;
     ensure!(
-        debian_release(fixed) == Some(release)
+        dpkg_release(fixed) == Some(release)
             && affected.provider_version == fixed.provider_version
             && affected.database.schema_version == fixed.database.schema_version
             && affected.database.built == fixed.database.built,
-        "scan both Debian inventories with the same Grype version and database build"
+        "scan both inventories from the same distribution release with the same Grype version and database build"
     );
     require_current_catalog(fixed, now)?;
     ensure!(
@@ -326,8 +354,7 @@ fn prove<'a>(
     );
 
     let original = candidate.purl.parse::<PackageUrl>()?;
-    let key =
-        debian_package_key(&original).context("missing qualified affected Debian selector")?;
+    let key = dpkg_package_key(&original).context("missing qualified affected dpkg selector")?;
     let published: Vec<_> = affected
         .findings
         .iter()
@@ -342,7 +369,7 @@ fn prove<'a>(
                 .iter()
                 .all(|finding| finding.vulnerability.fix.state == "fixed"
                     && finding.vulnerability.fix.versions.is_some()),
-        "the affected Debian advisory lacks a directly matched published fix"
+        "the affected distribution advisory lacks a directly matched published fix"
     );
 
     let mut fixed_purls = BTreeSet::new();
@@ -358,8 +385,8 @@ fn prove<'a>(
         else {
             continue;
         };
-        let installed = debian_package_key(&purl)
-            .context("the deployed package has an incomplete Debian selector")?;
+        let installed = dpkg_package_key(&purl)
+            .context("the deployed package has an incomplete dpkg selector")?;
         if installed != key {
             continue;
         }
@@ -370,7 +397,7 @@ fn prove<'a>(
                         .iter()
                         .all(|finding| confirms_fix(finding, version))
             }),
-            "each deployed instance must satisfy the published Debian fix evidence"
+            "each deployed instance must satisfy the published distribution fix evidence"
         );
         fixed_purls.insert(
             component
@@ -389,7 +416,7 @@ fn prove<'a>(
                 && (finding.artifact.name == original.name()
                     || finding.artifact.purl.as_deref().is_some_and(|purl| {
                         purl.parse::<PackageUrl>()
-                            .is_ok_and(|purl| debian_package_key(&purl).as_ref() == Some(&key))
+                            .is_ok_and(|purl| dpkg_package_key(&purl).as_ref() == Some(&key))
                     }))
         }),
         "the deployed Grype scan still reports the advisory for this package"
@@ -439,6 +466,46 @@ mod tests {
         parse_cyclonedx(&serde_json::to_vec(&json!({
             "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": components
         }))?)
+    }
+
+    #[test]
+    fn guarded_rollback_checks_search_coordinates_and_provider_identity() -> Result<()> {
+        let mut finding: Finding = serde_json::from_value(json!({
+            "artifact":{"name":"log4j-core","type":"java-archive","purl":"pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1","version":"2.14.1"},
+            "vulnerability":{"id":"GHSA-jfh8-c2jp-5v3q","namespace":"github:language:java","severity":"Critical","fix":{"state":"fixed"}},
+            "match_types":["exact-direct-match"],"direct_package_name":"org.apache.logging.log4j:log4j-core"
+        }))?;
+        assert!(rollback_selector(&finding).is_some());
+        finding.direct_package_name = Some("other.group:log4j-core".into());
+        assert!(rollback_selector(&finding).is_none());
+        finding.direct_package_name = None;
+        assert!(rollback_selector(&finding).is_none());
+        finding.artifact = serde_json::from_value(
+            json!({"name":"flask","type":"python","version":"0.12.2","purl":"pkg:pypi/flask@0.12.2"}),
+        )?;
+        assert!(rollback_selector(&finding).is_none());
+        finding.vulnerability.namespace = "github:language:python".into();
+        assert!(rollback_selector(&finding).is_some());
+        finding.match_types.insert("cpe-match".into());
+        assert!(rollback_selector(&finding).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn ubuntu_matches_require_the_same_supported_release_in_all_evidence() {
+        let mut finding = report(true).findings.remove(0);
+        finding.vulnerability.namespace = "ubuntu:distro:ubuntu:22.04".into();
+        finding.artifact.purl =
+            Some("pkg:deb/ubuntu/openssl@1.0?arch=amd64&distro=ubuntu-22.04".into());
+        assert!(direct_match(&finding, ("ubuntu", "22.04")).is_some());
+        assert!(direct_match(&finding, ("debian", "12")).is_none());
+        finding.artifact.purl =
+            Some("pkg:deb/debian/openssl@1.0?arch=amd64&distro=ubuntu-22.04".into());
+        assert!(direct_match(&finding, ("ubuntu", "22.04")).is_none());
+        finding.vulnerability.namespace = "ubuntu:distro:ubuntu:24.04".into();
+        finding.artifact.purl =
+            Some("pkg:deb/ubuntu/openssl@1.0?arch=amd64&distro=ubuntu-24.04".into());
+        assert!(direct_match(&finding, ("ubuntu", "24.04")).is_none());
     }
 
     #[test]

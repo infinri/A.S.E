@@ -67,6 +67,8 @@ pub struct Finding {
     pub match_types: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_version_constraint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_package_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -122,6 +124,8 @@ struct MatchDetail {
     #[serde(rename = "type")]
     match_type: String,
     found: Option<serde_json::Value>,
+    #[serde(rename = "searchedBy")]
+    searched_by: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -396,16 +400,33 @@ fn normalize_match(output: OutputMatch) -> Result<Finding> {
         "invalid Grype match evidence"
     );
     artifact.purl = artifact.purl.filter(|purl| !purl.is_empty());
-    let direct_version_constraint = match match_details.as_slice() {
-        [detail] if detail.match_type == "exact-direct-match" => detail
-            .found
-            .as_ref()
-            .filter(|found| found["vulnerabilityID"].as_str() == Some(&vulnerability.id))
-            .and_then(|found| found["versionConstraint"].as_str())
-            .filter(|value| label(value))
-            .map(str::to_owned),
+    let direct = match match_details.as_slice() {
+        [detail]
+            if detail.match_type == "exact-direct-match"
+                && detail
+                    .found
+                    .as_ref()
+                    .and_then(|found| found["vulnerabilityID"].as_str())
+                    == Some(&vulnerability.id) =>
+        {
+            Some(detail)
+        }
         _ => None,
     };
+    let direct_version_constraint = direct
+        .and_then(|detail| detail.found.as_ref())
+        .and_then(|found| found["versionConstraint"].as_str())
+        .filter(|value| label(value))
+        .map(str::to_owned);
+    let direct_package_name = direct
+        .and_then(|detail| detail.searched_by.as_ref())
+        .filter(|search| {
+            search["namespace"].as_str() == Some(&vulnerability.namespace)
+                && search["package"]["version"].as_str() == Some(&artifact.version)
+        })
+        .and_then(|search| search["package"]["name"].as_str())
+        .filter(|value| label(value))
+        .map(str::to_owned);
     let match_types = match_details
         .into_iter()
         .map(|detail| detail.match_type)
@@ -415,6 +436,7 @@ fn normalize_match(output: OutputMatch) -> Result<Finding> {
         artifact,
         match_types,
         direct_version_constraint,
+        direct_package_name,
     })
 }
 

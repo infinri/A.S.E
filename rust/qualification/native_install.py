@@ -1,0 +1,66 @@
+"""Qualify the native release executable and pinned providers in a fresh profile."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import shutil
+import tempfile
+
+
+from package import prepare
+
+
+def qualify(binary, root, offline):
+    profile = root / "monitor.toml"
+    env = dict(os.environ, ASE_CONFIG=str(profile))
+
+    def run(*args, success=True):
+        result = subprocess.run([binary, *args], cwd=root, env=env, capture_output=True,
+                                text=True, timeout=900)
+        if (result.returncode == 0) != success:
+            raise RuntimeError(f"{args[0]} returned {result.returncode}: {result.stderr}")
+        return json.loads(result.stdout) if result.stdout.strip() else None
+
+    setup = ["init", "--setup", profile, "--enable-local-worker", *offline]
+    run(*setup)
+    original = profile.read_bytes()
+    run(*setup, success=False)
+    assert profile.read_bytes() == original
+    for provider in ("syft", "grype"):
+        run("provider", "verify", provider)
+    project = root / "project"
+    project.mkdir()
+    (project / "package-lock.json").write_text(json.dumps({
+        "name": "native-check", "lockfileVersion": 3, "packages": {
+            "": {"name": "native-check", "dependencies": {"lodash": "4.17.20"}},
+            "node_modules/lodash": {"version": "4.17.20"}
+        }
+    }))
+    run("add", project, "--monitor-local")
+    result = run("start", "--once")
+    attempt, = result["attempts"]
+    assert attempt["status"] == "succeeded" and attempt["grype_evaluation_id"]
+    inventory = run("inventory", "--target", "1")
+    assert any(c["name"] == "lodash" for c in inventory["components"])
+    assert not run("start", "--once")["attempts"]
+    print("Verified fresh initialization, profile protection, native providers, inventory, "
+          "scheduled assessment and idle restart.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--offline-fixture", type=Path)
+    args = parser.parse_args()
+    fixture = args.offline_fixture.resolve() if args.offline_fixture else None
+    offline = (["--syft-archive", fixture / "syft.tgz", "--grype-archive", fixture / "grype.tgz",
+                "--grype-cache", fixture / "cache"] if fixture else ["--allow-download"])
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        archive = prepare(args.binary.resolve(), root / "package")
+        digest = archive.with_suffix(archive.suffix + ".sha256").read_text().split()[0]
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+        shutil.unpack_archive(archive, root / "install")
+        qualify(root / "install" / args.binary.name, root, offline)

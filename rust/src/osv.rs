@@ -244,10 +244,112 @@ async fn fetch_advisory_document(client: &reqwest::Client, id: &str) -> Result<V
         .with_context(|| format!("OSV advisory {id} response failed"))
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum PackageVersion {
+    Semver(semver::Version),
+    Python(pep440_rs::Version),
+}
+
+impl PackageVersion {
+    fn parse(ecosystem: &str, version: &str) -> Option<Self> {
+        match ecosystem {
+            "cargo" | "npm" => {
+                let mut parsed = semver::Version::parse(version).ok()?;
+                parsed.build = semver::BuildMetadata::EMPTY;
+                Some(Self::Semver(parsed))
+            }
+            "pypi" => {
+                let parsed = version.parse::<pep440_rs::Version>().ok()?;
+                (!parsed.is_local()).then_some(Self::Python(parsed))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct AffectedVersions {
+    intervals: Vec<(Option<PackageVersion>, PackageVersion)>,
+    listed: BTreeSet<PackageVersion>,
+}
+
+impl AffectedVersions {
+    fn includes(&self, version: &PackageVersion) -> bool {
+        self.listed.contains(version)
+            || self.intervals.iter().any(|(lower, upper)| {
+                lower.as_ref().is_none_or(|start| version >= start) && version < upper
+            })
+    }
+}
+
+#[derive(Deserialize)]
+struct AffectedRange {
+    #[serde(rename = "type")]
+    kind: String,
+    events: Vec<BTreeMap<String, String>>,
+}
+
+impl AffectedRange {
+    fn interval(&self, package_type: &str) -> Option<(Option<PackageVersion>, PackageVersion)> {
+        let [start, end] = self.events.as_slice() else {
+            return None;
+        };
+        if !matches!(
+            (package_type, self.kind.as_str()),
+            ("cargo" | "npm", "SEMVER") | ("pypi", "ECOSYSTEM")
+        ) || start.len() != 1
+            || end.len() != 1
+        {
+            return None;
+        }
+        let start = start.get("introduced")?;
+        let start = match start.as_str() {
+            "0" => None,
+            version => Some(PackageVersion::parse(package_type, version)?),
+        };
+        let end = PackageVersion::parse(package_type, end.get("fixed")?)?;
+        start
+            .as_ref()
+            .is_none_or(|v| v < &end)
+            .then_some((start, end))
+    }
+}
+
 pub struct FixedAdvisory {
     pub modified: String,
     pub aliases: Vec<String>,
-    pub fixed: std::collections::BTreeMap<String, BTreeSet<String>>,
+    affected_versions: BTreeMap<String, Option<AffectedVersions>>,
+    pub fixed: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl FixedAdvisory {
+    pub(crate) fn confirms_fix(&self, purl: &PackageUrl<'_>, deployed: &str) -> bool {
+        let mut base = purl.clone();
+        base.without_version();
+        let key = base.to_string();
+        let exact = self
+            .fixed
+            .get(&key)
+            .is_some_and(|published| published.contains(deployed));
+        let Some(Some(evidence)) = self.affected_versions.get(&key) else {
+            return exact;
+        };
+        let Some(deployed) = PackageVersion::parse(purl.ty(), deployed) else {
+            return exact;
+        };
+        if evidence.includes(&deployed) {
+            return false;
+        }
+        exact
+            || (purl
+                .version()
+                .and_then(|v| PackageVersion::parse(purl.ty(), v))
+                .is_some_and(|v| evidence.includes(&v))
+                && evidence
+                    .intervals
+                    .iter()
+                    .all(|(_, upper)| &deployed >= upper))
+    }
 }
 
 pub async fn fixed_advisory(id: &str) -> Result<FixedAdvisory> {
@@ -256,7 +358,7 @@ pub async fn fixed_advisory(id: &str) -> Result<FixedAdvisory> {
     parse_fixed_advisory(id, &raw)
 }
 
-fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
+pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
     #[derive(Deserialize)]
     struct Document {
         #[serde(default)]
@@ -266,17 +368,14 @@ fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
     struct Affected {
         package: Option<Package>,
         #[serde(default)]
-        ranges: Vec<Range>,
+        versions: Vec<String>,
+        #[serde(default)]
+        ranges: Vec<AffectedRange>,
     }
     #[derive(Deserialize)]
     struct Package {
+        ecosystem: Option<String>,
         purl: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Range {
-        #[serde(rename = "type")]
-        kind: String,
-        events: Vec<std::collections::BTreeMap<String, String>>,
     }
     let metadata = parse_advisory(id, raw)?;
     ensure!(
@@ -284,16 +383,53 @@ fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
         "withdrawn advisories cannot verify remediation"
     );
     let document: Document = serde_json::from_slice(raw).context("invalid OSV affected data")?;
-    let mut fixed = std::collections::BTreeMap::<_, BTreeSet<_>>::new();
+    let mut fixed = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut affected_versions = BTreeMap::<String, Option<AffectedVersions>>::new();
+    let mut unidentified_package = false;
     for affected in document.affected {
-        let Some(purl) = affected
+        let ecosystem = affected
             .package
-            .and_then(|package| package.purl)
+            .as_ref()
+            .and_then(|p| p.ecosystem.as_deref());
+        let Some(base) = affected
+            .package
+            .as_ref()
+            .and_then(|package| package.purl.as_ref())
             .filter(|purl| bounded_text(purl, MAX_PURL_BYTES))
+            .and_then(|purl| purl.parse::<PackageUrl>().ok())
+            .filter(|base| {
+                base.version().is_none() && base.qualifiers().is_empty() && base.subpath().is_none()
+            })
         else {
+            unidentified_package = true;
             continue;
         };
-        let versions = fixed.entry(purl).or_default();
+        let evidence = affected_versions
+            .entry(base.to_string())
+            .or_insert_with(|| Some(AffectedVersions::default()));
+        if let Some(known) = evidence {
+            if matches!(
+                (base.ty(), ecosystem),
+                ("cargo", Some("crates.io")) | ("npm", Some("npm")) | ("pypi", Some("PyPI"))
+            ) && !affected.ranges.is_empty()
+                && let Some(intervals) = affected
+                    .ranges
+                    .iter()
+                    .map(|range| range.interval(base.ty()))
+                    .collect::<Option<Vec<_>>>()
+                && let Some(listed) = affected
+                    .versions
+                    .iter()
+                    .map(|v| PackageVersion::parse(base.ty(), v))
+                    .collect::<Option<Vec<_>>>()
+            {
+                known.intervals.extend(intervals);
+                known.listed.extend(listed);
+            } else {
+                *evidence = None;
+            }
+        }
+        let versions = fixed.entry(base.to_string()).or_default();
         for range in affected.ranges {
             if !matches!(range.kind.as_str(), "SEMVER" | "ECOSYSTEM") {
                 continue;
@@ -308,7 +444,11 @@ fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
             }
         }
     }
+    if unidentified_package {
+        affected_versions.clear();
+    }
     Ok(FixedAdvisory {
+        affected_versions,
         modified: metadata.modified,
         aliases: metadata.aliases,
         fixed,
@@ -511,6 +651,66 @@ mod tests {
             page_token: None,
             seen_tokens: BTreeSet::new(),
         }
+    }
+
+    #[test]
+    fn verifies_later_semver_fixes_only_with_complete_authoritative_ranges() -> Result<()> {
+        use serde_json::json;
+        let id = "RUSTSEC-2022-0013";
+        let affected = "pkg:cargo/regex@1.5.4".parse::<PackageUrl>()?;
+        let mut record = json!({
+            "package": {"purl":"pkg:cargo/regex", "ecosystem":"crates.io"},
+            "ranges": [{"type":"SEMVER", "events":[{"introduced":"0.0.0-0"}, {"fixed":"1.5.5"}]}]
+        });
+        let advisory = |records: serde_json::Value| {
+            parse_fixed_advisory(
+                id,
+                &serde_json::to_vec(&json!({
+                    "id":id,"modified":"2026-12-08T00:00:00Z","affected":records
+                }))?,
+            )
+        };
+        let original = record.clone();
+        let parsed = advisory(json!([record]))?;
+        assert!(parsed.confirms_fix(&affected, "1.5.6"));
+        assert!(!parsed.confirms_fix(&affected, "1.5.5-rc.1"));
+        assert!(!parsed.confirms_fix(&affected, "v1.5.6"));
+        assert!(!parsed.confirms_fix(&"pkg:cargo/regex@1.5.5+build".parse()?, "1.5.6"));
+        record["ranges"][0]["events"] = json!([{"introduced":"1.5.6"},{"fixed":"2.0.0"}]);
+        let parsed = advisory(json!([original, record]))?;
+        assert!(!parsed.confirms_fix(&affected, "1.5.6"));
+        assert!(parsed.confirms_fix(&affected, "2.0.1"));
+        record["ranges"][0]["events"] = json!([{"introduced":"1.5.6"}]);
+        assert!(!advisory(json!([record, original]))?.confirms_fix(&affected, "2.0.1"));
+        record = original.clone();
+        record["versions"] = json!(["2.0.1"]);
+        assert!(!advisory(json!([original, record]))?.confirms_fix(&affected, "2.0.1"));
+        record = original.clone();
+        record["ranges"][0]["type"] = json!("ECOSYSTEM");
+        assert!(!advisory(json!([record]))?.confirms_fix(&affected, "2.0.1"));
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_python_bounds_with_pep440_ordering_and_listed_versions() -> Result<()> {
+        use serde_json::json;
+        let id = "PYSEC-2018-66";
+        let affected = "pkg:pypi/flask@0.12.2".parse::<PackageUrl>()?;
+        let advisory = parse_fixed_advisory(
+            id,
+            &serde_json::to_vec(&json!({
+                "id":id, "modified":"2026-12-08T00:00:00Z", "affected":[{
+                    "package":{"ecosystem":"PyPI","purl":"pkg:pypi/flask"},
+                    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0.12.3"}]}],
+                    "versions":["0.12.2", "0.12.3.post2"]}]
+            }))?,
+        )?;
+        assert!(advisory.confirms_fix(&affected, "0.12.3.post1"));
+        assert!(advisory.confirms_fix(&affected, "1!0.1"));
+        assert!(!advisory.confirms_fix(&affected, "0.12.3rc1"));
+        assert!(!advisory.confirms_fix(&affected, "0.12.3.post02"));
+        assert!(!advisory.confirms_fix(&affected, "0.12.4+downstream"));
+        Ok(())
     }
 
     #[test]

@@ -436,3 +436,32 @@ and checks Linux, server databases, providers, the API and a constrained
 worker. See [operational upgrades](operational-health.md),
 [scheduler contracts](scheduling.md), [public discovery](discovery-sources.md)
 and [onboarding and resource evidence](monitoring.md).
+
+### Acceptance checkpoint following PR 31
+
+The combined master commit is 2b5455b4bd0b7afb3c2867c1a556003394c11628.
+The earlier 203b65b6 run passed Ubuntu and Windows. GitHub reported
+hosted macOS ARM64 runner acquisition failure after multiple attempts.
+No macOS Rust step failed on that attempt.
+[Earlier runner annotation](https://github.com/infinri/A.S.E/actions/runs/48118395589/job/147661966587).
+
+| Profile | Evidence |
+| --- | --- |
+| SQLite | Fresh interactive Linux setup, populated transfer with abrupt interruption, retry, concurrent source update, drift detection and browser operations |
+| PostgreSQL 17.12, 18.1, 18.4 | Populated transfer contracts with verified TLS, including the full directed engine matrix on 18.4 |
+| MySQL 8.0.44 and 8.4.10 | Populated transfer and existing live contracts with verified TLS |
+| MariaDB 11.4.14 LTS and 11.8.9 | Populated transfer and existing live contracts with verified TLS |
+| Linux amd64 | Packaged executable installed from scratch, offline provider installation, online pinned installation and catalog initialization |
+| Other native hosts | The CI matrix qualifies the packaged executable and both providers on its actual runners. Cross-compilation alone supplies no installation evidence. |
+
+The browser trial used a private SQLite copy containing the existing
+Debian affected/fixed/rollback fixture, an inert notification destination
+and a random in-memory session token. The operator viewed OpenSSL,
+CVE-2024-2511, its remediation and exception history, and correlation
+coverage. Requeuing produced one pending delivery. The browser fit a
+390-pixel viewport and cleared the workspace on disconnect. No delivery
+worker was started.
+
+Use the [transfer fixture](database-transfer.md), [TLS source fixture](discovery-sources.md),
+[native qualification](local-providers.md), and [constrained comparative trial](monitoring.md)
+for reproduction.

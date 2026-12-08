@@ -159,6 +159,7 @@ fn scan_health(scan: Option<Scan>, grype: bool, now: DateTime<Utc>) -> (Value, b
 #[derive(sqlx::FromRow)]
 pub(super) struct Target {
     id: i64,
+    source: String,
     observation_id: Option<i64>,
     refreshed_at: Option<i64>,
     interval_seconds: Option<i64>,
@@ -184,6 +185,7 @@ impl Target {
                     .configured_executable(LocalProvider::Grype)
                     .is_none()
                 || self.refresh_inventory == Some(true)
+                    && !crate::discovery_sources::is_remote_source(&self.source)
                     && config
                         .providers
                         .configured_executable(LocalProvider::Syft)
@@ -256,7 +258,7 @@ macro_rules! reader {
         impl Reader for $connection {
             async fn targets(&mut self) -> Result<Vec<Target>> {
                 Ok(sqlx::query_as(
-                    "SELECT t.id, h.observation_id, h.refreshed_at, s.interval_seconds, s.enabled,
+                    "SELECT t.id, t.source, h.observation_id, h.refreshed_at, s.interval_seconds, s.enabled,
                             s.scan_grype, s.refresh_inventory, s.evaluate_osv, s.rematch_observation_id,
                             s.next_due_at, s.lease_expires_at, s.consecutive_failures, s.last_succeeded_at
                      FROM targets t LEFT JOIN inventory_heads h ON h.target_id=t.id

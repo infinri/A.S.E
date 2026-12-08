@@ -61,6 +61,30 @@ async fn targets(State(app): State<Shared>) -> ApiResult {
     )))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    source: String,
+    name: Option<String>,
+    owner: Option<String>,
+    version: Option<String>,
+}
+
+async fn register(State(app): State<Shared>, Json(input): Json<Registration>) -> ApiResult {
+    let target = crate::register_inventory_target(
+        app.db.inventory(),
+        &input.source,
+        input.name.as_deref(),
+        input.owner.as_deref(),
+        input.version.as_deref(),
+        None,
+        false,
+    )
+    .await
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    Ok(Json(json!(target)))
+}
+
 async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
     let db = app.db.advisory();
     let snapshot = db
@@ -127,6 +151,37 @@ async fn schedule(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResu
     )))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfflineSchedule {
+    every_seconds: u32,
+}
+
+async fn schedule_offline(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Json(input): Json<OfflineSchedule>,
+) -> ApiResult {
+    if !(300..=604_800).contains(&input.every_seconds) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let schedule = crate::ScheduleCommand::Set {
+        target,
+        every_seconds: input.every_seconds,
+        scan_grype: true,
+        refresh_inventory: false,
+        allow_source_lookup: false,
+        rematch: false,
+        allow_provider_upload: false,
+        allow_advisory_lookup: false,
+    };
+    Ok(Json(
+        crate::schedule::configure(app.db.advisory(), schedule)
+            .await
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
+    ))
+}
+
 async fn pause(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
     Ok(Json(
         crate::schedule::configure(app.db.advisory(), crate::ScheduleCommand::Pause { target })
@@ -168,6 +223,39 @@ async fn deliveries(State(app): State<Shared>, Path(evaluation): Path<i64>) -> A
     )))
 }
 
+async fn correlation(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
+    Ok(Json(
+        crate::correlation::correlate(app.db.advisory(), target)
+            .await
+            .map_err(stored)?,
+    ))
+}
+
+async fn destinations(State(app): State<Shared>) -> Json<Vec<String>> {
+    Json(app.config.notifications.keys().cloned().collect())
+}
+
+async fn exceptions(
+    State(app): State<Shared>,
+    Path((target, occurrence)): Path<(i64, i64)>,
+    Query(page): Query<Page>,
+) -> ApiResult {
+    if page.after < 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let command = crate::store::exceptions::ExceptionCommand::List {
+        target,
+        occurrence,
+        after: page.after,
+        limit: 100,
+    };
+    Ok(Json(
+        crate::store::exceptions::execute(app.db.advisory(), command)
+            .await
+            .map_err(stored)?,
+    ))
+}
+
 async fn history(
     State(app): State<Shared>,
     Path((target, occurrence)): Path<(i64, i64)>,
@@ -202,11 +290,20 @@ pub async fn serve(config: Config, database_path: Option<PathBuf>, port: u16) ->
     });
     let api = Router::new()
         .route("/health", get(health))
-        .route("/targets", get(targets))
+        .route(
+            "/targets",
+            get(targets)
+                .post(register)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
         .route("/targets/{target}/schedule", get(schedule))
+        .route("/targets/{target}/schedule/offline", post(schedule_offline))
         .route("/targets/{target}/schedule/pause", post(pause))
+        .route("/destinations", get(destinations))
+        .route("/targets/{target}/correlation", get(correlation))
+        .route("/targets/{target}/exceptions/{occurrence}", get(exceptions))
         .route("/targets/{target}/remediations/{occurrence}", get(history))
         .route(
             "/evaluations/{evaluation}/deliveries",

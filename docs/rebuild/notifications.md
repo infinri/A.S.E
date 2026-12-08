@@ -177,3 +177,32 @@ cannot disclose an actual customer inventory or page a production team.
 
 Local fixtures validate request contracts and retry behavior. Hosted
 delivery qualification needs access to those destinations.
+
+For a four-receiver hosted run, use the security, audit and triage_mail
+configuration examples above with your approved test endpoints. Add the
+Teams Workflows destination below, using the exact HTTPS hostname from
+the issued URL. Load the three webhook URLs into the process environment
+through the operator's secret manager. SMTP uses its two separately named
+credential variables. Keep credential values out of the receipt record.
+
+```toml
+[notifications.teams_test]
+provider = "teams"
+endpoint_env = "ASE_TEST_TEAMS_WEBHOOK"
+allowed_host = "replace-with-issued-workflow-host.example"
+```
+
+With a saved evaluation from the synthetic target selected, use:
+
+```sh
+ase --config test.toml notify enqueue --evaluation "$EVAL" --destination security --destination teams_test --destination audit --destination triage_mail
+ase --config test.toml notify deliver --destination security --destination teams_test --destination audit --destination triage_mail --allow-notification-delivery
+ase --config test.toml notify status --evaluation "$EVAL"
+```
+
+Record each receiver timestamp, matching evaluation, final outbox state
+and attempt count. Repeat enqueue for the same evaluation and destinations
+and confirm the same delivery IDs. Preserve the webhook request key and
+SMTP Message-ID only in the private qualification record. Repeat the
+controlled retry and restart procedure above before marking hosted
+acceptance complete.

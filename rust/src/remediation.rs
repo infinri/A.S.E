@@ -189,21 +189,11 @@ fn prove<'a>(
         .purl
         .parse::<PackageUrl>()
         .context("invalid affected Package URL")?;
+    ensure!(
+        osv::supports_purl(&candidate.purl),
+        "affected selector lacks OSV coverage"
+    );
     let key = package_key(&affected);
-    let published = advisory
-        .fixed
-        .iter()
-        .filter_map(|(package, version)| {
-            let package = package.parse::<PackageUrl>().ok()?;
-            (package.version().is_none()
-                && package.qualifiers().is_empty()
-                && package.subpath().is_none()
-                && package_key(&package) == key)
-                .then_some(version)
-        })
-        .flatten()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
     let mut fixed = Vec::new();
     for selector in &evidence.queried_purls {
         let package = selector
@@ -213,10 +203,12 @@ fn prove<'a>(
             continue;
         }
         ensure!(
-            package.version().is_some_and(
-                |version| Some(version) != affected.version() && published.contains(version)
-            ),
-            "each deployed version must have an explicit published OSV fix"
+            osv::supports_purl(selector)
+                && package
+                    .version()
+                    .is_some_and(|version| Some(version) != affected.version()
+                        && advisory.confirms_fix(&affected, version)),
+            "each deployed version must be covered by published OSV fix evidence"
         );
         fixed.push(selector.as_str());
     }
@@ -241,11 +233,14 @@ mod tests {
     #[test]
     fn proves_only_explicit_fixed_versions_with_complete_nonmatching_evidence() -> Result<()> {
         let candidate = RemediationCandidate::fixture();
-        let mut advisory = FixedAdvisory {
-            modified: "2026-12-04T00:00:00Z".into(),
-            aliases: vec!["ALIAS-1".into()],
-            fixed: [("pkg:npm/example".into(), ["1.1.0".into()].into())].into(),
-        };
+        let mut advisory = osv::parse_fixed_advisory(
+            "GHSA-test",
+            &serde_json::to_vec(&json!({
+                "id": "GHSA-test", "modified":"2026-12-04T00:00:00Z", "aliases":["ALIAS-1"],
+                "affected":[{"package":{"ecosystem":"npm","purl":"pkg:npm/example"},
+                    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.1.0"}]}]}]
+            }))?,
+        )?;
         let mut evidence = ScanEvidence {
             status: "queried".into(),
             queried_purls: vec!["pkg:npm/example@1.1.0".into()],

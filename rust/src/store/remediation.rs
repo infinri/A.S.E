@@ -401,7 +401,7 @@ pub(super) fn regressed_matches<'a>(
     for matched in matches.iter().filter(|matched| !matched.withdrawn) {
         if let Ok(purl) = matched.purl.parse::<PackageUrl>() {
             let key = if provider == crate::grype::NAME {
-                let Some(key) = crate::grype_remediation::debian_package_key(&purl) else {
+                let Some(key) = crate::grype_remediation::dpkg_package_key(&purl) else {
                     continue;
                 };
                 key
