@@ -364,7 +364,18 @@ async function refresh(selected) {
     showProfile(settings);
     if (health) {
       evidence(el("health"), health.checks_passed ? "Checks passed" : "Checks need attention", health);
-      button(el("health"), "Export access grants", async control => {
+      async function auditPage(after, control) {
+        const page = await api("audit?after=" + after);
+        if (!control.isConnected) return;
+        const rows = page.events.map(event => [event.started_at, event.principal,
+          event.request_method + " " + event.route_template, event.resource_ids,
+          String(event.http_status ?? "Outcome pending")]);
+        table(el("health"), "API mutation history", ["Started", "Principal", "Request", "Resource IDs", "HTTP status"], rows);
+        control.remove();
+        if (page.next_after) button(el("health"), "More audit events", next => auditPage(page.next_after, next));
+      }
+      button(el("health"), "View audit history", control => auditPage(0, control));
+      button(el("health"), "View access grants", async control => {
         const grants = await api("access");
         if (!control.isConnected) return;
         evidence(el("health"), "Project and team access", grants);

@@ -103,3 +103,23 @@ python3 rust/qualification/ci.py /absolute/path/to/ase --config /etc/ase/ci.toml
 The fixture creates two local commits and exercises the providers against a versioned Cargo lockfile. It requires the Grype database to contain GHSA-m5pq-gvj9-9vr8.
 
 The native install qualification runs this fixture against its freshly installed, verified providers and existing catalog on each native matrix runner. The optional Linux `--benchmark` arm also runs direct Syft and Grype against the same manifest bytes. [Recorded trial](competitors.md#commit-gate-against-direct-syft-and-grype)
+
+## Require the reviewed fix in a candidate commit
+
+For a remediation PR, save the planner output from the affected repository target. Keep it in protected runner storage and associate it with the reviewed repository, base commit and PR in the CI system. Provide the base and head SHAs from trusted event metadata. Existing plan files without a fixed version require a fresh export.
+
+```sh
+ase --config "$ORG_PROFILE" remediation-plan --target "$REPO_ID" \
+  --advisory "$ADVISORY" --purl "$PURL" > "$RUNNER_PRIVATE_DIR/plan.json"
+ase --config "$CI_PROFILE" ci --repository "$CHECKOUT" \
+  --base "$BASE_COMMIT" --head "$HEAD_COMMIT" --trusted-local-providers \
+  --verify-remediation "$RUNNER_PRIVATE_DIR/plan.json" > "$RUNNER_OUTPUT/gate.sarif"
+```
+
+The additional gate rechecks the direct advisory, package, fix and Renovate rule against the baseline commit scan. It requires the scoped package to appear at the exact fix in the candidate inventory. A residual affected version, ambiguous identity, missing package or continuing match blocks the gate. The existing new-advisory check also applies. The SARIF run records the plan digest, both commit and inventory identities, the observed versions and the outcome. Evidence describes the staged manifests across the repository. Deployment and ticket resolution still use the independently captured deployed observation.
+
+The repository fixture exercises a passing fixed commit and a blocked unchanged affected commit using a separately generated plan. It also exercises ordinary comparison with an unchanged baseline. Replay with the configured pinned tools and an up-to-date offline catalog.
+
+```sh
+python3 rust/qualification/ci.py target/debug/ase --config /absolute/path/to/providers.toml
+```

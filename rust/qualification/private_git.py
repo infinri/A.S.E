@@ -121,6 +121,19 @@ def qualify_git(root, tls, token, env, run):
         purls = {component["purl"] for component in inventory["components"]}
         assert "pkg:maven/org.apache.logging.log4j/log4j-core@2.17.1" in purls, purls
         assert not any(purl and purl.startswith("pkg:npm/") for purl in purls)
+        (project / "gradle.lockfile").write_text("org.slf4j:slf4j-api:2.0.16=runtimeClasspath\nempty=\n")
+        (project / "uv.lock").write_text(
+            'version = 1\nrevision = 1\n[[package]]\nname = "idna"\nversion = "3.10"\n'
+            'source = { registry = "https://pypi.org/simple" }\n'
+        )
+        git("add", "application/gradle.lockfile", "application/uv.lock")
+        git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Gradle and uv lockfiles")
+        run(*cmd, "--trusted-source")
+        inventory = run("inventory", "--target", tid)
+        assert inventory["subject"]["version"] == git("rev-parse", "HEAD").decode().strip()
+        purls = {component["purl"] for component in inventory["components"]}
+        assert {"pkg:maven/org.slf4j/slf4j-api@2.0.16", "pkg:pypi/idna@3.10"} <= purls, purls
         broken = True
         run(*cmd, "--trusted-source", error="")
         assert run("inventory", "--target", tid)["snapshot"]["id"] == inventory["snapshot"]["id"]

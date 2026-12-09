@@ -194,6 +194,8 @@ pub(crate) fn stage_manifests(
                         | "yarn.lock"
                         | "pnpm-lock.yaml"
                         | "pom.xml"
+                        | "gradle.lockfile"
+                        | "uv.lock"
                         | "Cargo.lock"
                         | "composer.lock"
                         | "go.mod"

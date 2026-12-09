@@ -68,12 +68,20 @@ def qualify(binary, separate_users):
             _, _, other_operator, other_auditor = organizations[1-index]
             status, data = request(url, auditor, "targets")
             assert status == 200 and [r["owner"] for r in json.loads(data)] == [name]
-            for path in ("targets", "targets/1/schedule", "exposure?advisory=fixture", "destinations"):
+            for path in ("session", "access", "health", "audit", "profile", "targets", "destinations",
+                         "exposure?advisory=fixture", "targets/1/inventory", "targets/1/graph",
+                         "targets/1/lifecycle", "targets/1/risk-history", "targets/1/schedule",
+                         "targets/1/remediation-plan", "targets/1/correlation", "targets/1/exceptions/1",
+                         "targets/1/remediations/1", "evaluations/1/deliveries"):
                 for credential in (other_operator, other_auditor):
                     assert request(url, credential, path)[0] == 401
             schedule = {"every_seconds": 3600, "scan_grype": True}
             assert request(url, other_operator, "targets/1/schedule", schedule)[0] == 401
-            assert request(url, auditor, "targets/1/schedule", schedule)[0] == 403
+            for path in ("risk/simulate", "profile", "targets", "targets/1/inventory-policy", "targets/1/inventory",
+                         "targets/1/owner", "targets/1/schedule", "targets/1/schedule/offline", "targets/1/schedule/pause",
+                         "targets/1/exceptions/1", "targets/1/exception-records/1/revoke", "evaluations/1/deliveries"):
+                assert request(url, auditor, path, {})[0] == 403, path
+                assert request(url, other_operator, path, {})[0] == 401, path
             if index == 0:
                 assert request(url, operator, "targets/1/schedule", schedule)[0] == 200
         first = json.loads(request(organizations[0][1], organizations[0][3], "targets/1/schedule")[1])
