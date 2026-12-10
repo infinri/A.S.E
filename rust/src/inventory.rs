@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result, ensure};
-use cyclonedx_bom::models::component::Component as CycloneDxComponent;
+use cyclonedx_bom::models::component::{Component as CycloneDxComponent, ConfidenceScore};
 use cyclonedx_bom::models::service::Services;
 use cyclonedx_bom::models::tool::Tools;
 use cyclonedx_bom::prelude::Bom;
@@ -49,6 +49,40 @@ pub struct Component {
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licenses: Vec<LicenseEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hashes: Vec<ComponentHash>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identification_evidence: Vec<IdentificationEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub syft_evidence: Vec<EvidenceProperty>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ComponentHash {
+    pub algorithm: String,
+    pub value: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IdentificationEvidence {
+    pub field: String,
+    pub concluded_value: Option<String>,
+    pub confidence: Option<f32>,
+    pub methods: Vec<IdentificationMethod>,
+    pub tools: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IdentificationMethod {
+    pub technique: String,
+    pub confidence: Option<f32>,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EvidenceProperty {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -198,6 +232,55 @@ fn collect_component(
             }
         })
         .collect();
+    let hashes = input
+        .hashes
+        .into_iter()
+        .flat_map(|list| list.0)
+        .map(|hash| ComponentHash {
+            algorithm: hash.alg.to_string(),
+            value: hash.content.0,
+        })
+        .collect();
+    let identification_evidence = input
+        .evidence
+        .and_then(|evidence| evidence.identity)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|identity| IdentificationEvidence {
+            field: match identity.field {
+                cyclonedx_bom::models::component::IdentityField::Unknown(field) => field,
+                field => field.to_string(),
+            },
+            concluded_value: identity.concluded_value,
+            confidence: identity.confidence.and_then(reported_confidence),
+            methods: identity
+                .methods
+                .into_iter()
+                .flat_map(|list| list.0)
+                .map(|method| IdentificationMethod {
+                    technique: method.technique,
+                    confidence: reported_confidence(method.confidence),
+                    value: method.value,
+                })
+                .collect(),
+            tools: identity.tools.map(|tools| tools.0).unwrap_or_default(),
+        })
+        .collect();
+    let syft_evidence = input
+        .properties
+        .into_iter()
+        .flat_map(|list| list.0)
+        .filter(|property| {
+            matches!(
+                property.name.as_str(),
+                "syft:package:foundBy" | "syft:package:metadataType" | "syft:metadata:virtualPath"
+            ) || property.name.starts_with("syft:location:")
+        })
+        .map(|property| EvidenceProperty {
+            name: property.name,
+            value: String::from(property.value),
+        })
+        .collect();
     components.push(Component {
         name,
         version,
@@ -211,6 +294,9 @@ fn collect_component(
         group: input.group.map(String::from),
         scope: input.scope.map(|value| value.to_string()),
         licenses,
+        hashes,
+        identification_evidence,
+        syft_evidence,
     });
     if let Some(children) = input.components {
         for child in children.0 {
@@ -218,6 +304,11 @@ fn collect_component(
         }
     }
     Ok(())
+}
+
+fn reported_confidence(confidence: ConfidenceScore) -> Option<f32> {
+    let reported = confidence.get();
+    (0.0..=1.0).contains(&reported).then_some(reported)
 }
 
 pub(crate) fn usable_purl(
@@ -332,6 +423,29 @@ mod tests {
                 Some("pkg:cargo/one@2.0.0")
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_reported_identity_confidence_without_synthesizing_scores() -> anyhow::Result<()> {
+        let json = json!({
+            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "components": [{
+                "type": "library", "name": "example", "version": "1.0",
+                "evidence": {"identity": [
+                    {"field": "name", "confidence": 0.75, "concludedValue": "example",
+                     "methods": [{"technique": "binary-analysis", "confidence": 0.5, "value": "signature"}]},
+                    {"field": "version", "concludedValue": "1.0"}
+                ]}
+            }]
+        });
+        let inventory = parse_cyclonedx(&serde_json::to_vec(&json)?)?;
+        let evidence = &inventory.components[0].identification_evidence;
+        assert_eq!(evidence[0].field, "name");
+        assert_eq!(evidence[0].confidence, Some(0.75));
+        assert_eq!(evidence[0].methods[0].confidence, Some(0.5));
+        assert_eq!(evidence[1].confidence, None);
+        assert!(inventory.components[0].purl.is_none());
         Ok(())
     }
 

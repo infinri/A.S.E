@@ -14,7 +14,7 @@ use tokio::time::timeout;
 const STDOUT_LIMIT: usize = 16 * 1024 * 1024;
 const STDERR_LIMIT: usize = 64 * 1024;
 const PROVIDER_LIMIT: u64 = 256 * 1024 * 1024;
-const OCI_ARCHIVE_LIMIT: u64 = 512 * 1024 * 1024;
+const LOCAL_FILE_LIMIT: u64 = 512 * 1024 * 1024;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
 // Anchore's Syft configuration reference documents these options. The provider
@@ -44,21 +44,6 @@ python:
   guess-unpinned-requirements: false
 "#;
 
-pub async fn discover_directory(
-    directory: &Path,
-    provider: &Path,
-    expected_sha256: &str,
-) -> Result<Vec<u8>> {
-    discover_local(
-        SourceKind::Directory,
-        directory,
-        provider,
-        expected_sha256,
-        None,
-    )
-    .await
-}
-
 pub(crate) async fn discover_git_manifests(
     directory: &Path,
     provider: &Path,
@@ -76,29 +61,12 @@ pub(crate) async fn discover_git_manifests(
     .await
 }
 
-/// Inventory an operator-trusted, local OCI archive. The input cap applies to
-/// the staged archive bytes. Syft's expanded layers use the calling user's
-/// normal OS permissions and resources, subject to the child runtime deadline.
-pub async fn discover_oci_archive(
-    archive: &Path,
-    provider: &Path,
-    expected_sha256: &str,
-) -> Result<Vec<u8>> {
-    discover_local(
-        SourceKind::OciArchive,
-        archive,
-        provider,
-        expected_sha256,
-        None,
-    )
-    .await
-}
-
 #[derive(Clone, Copy, Default, clap::ValueEnum)]
 pub enum SourceKind {
     #[default]
     Directory,
     OciArchive,
+    File,
 }
 
 impl SourceKind {
@@ -106,12 +74,14 @@ impl SourceKind {
         match self {
             Self::Directory => "directory",
             Self::OciArchive => "oci-archive",
+            Self::File => "file",
         }
     }
 }
 
 const REGISTERED_DIRECTORY: &str = "ase-directory:";
 const REGISTERED_OCI_ARCHIVE: &str = "ase-oci-archive:";
+const REGISTERED_FILE: &str = "ase-file:";
 
 pub fn registration_source(source: &str, kind: Option<SourceKind>) -> Result<String> {
     let path = Path::new(source);
@@ -137,6 +107,10 @@ pub fn registration_source(source: &str, kind: Option<SourceKind>) -> Result<Str
             );
             REGISTERED_OCI_ARCHIVE
         }
+        SourceKind::File => {
+            ensure!(path.is_file(), "registered source must be a regular file");
+            REGISTERED_FILE
+        }
     };
     let path = path
         .to_str()
@@ -145,13 +119,13 @@ pub fn registration_source(source: &str, kind: Option<SourceKind>) -> Result<Str
 }
 
 pub fn registered_source(source: &str) -> Option<(SourceKind, &Path)> {
-    let (kind, path) = match source.strip_prefix(REGISTERED_DIRECTORY) {
-        Some(path) => (SourceKind::Directory, path),
-        None => (
-            SourceKind::OciArchive,
-            source.strip_prefix(REGISTERED_OCI_ARCHIVE)?,
-        ),
-    };
+    let (kind, path) = [
+        (SourceKind::Directory, REGISTERED_DIRECTORY),
+        (SourceKind::OciArchive, REGISTERED_OCI_ARCHIVE),
+        (SourceKind::File, REGISTERED_FILE),
+    ]
+    .into_iter()
+    .find_map(|(kind, prefix)| source.strip_prefix(prefix).map(|path| (kind, path)))?;
     let path = Path::new(path);
     path.is_absolute().then_some((kind, path))
 }
@@ -170,6 +144,9 @@ pub fn resolve_registered_source(source: &str) -> Result<(SourceKind, PathBuf)> 
     Ok((kind, resolved))
 }
 
+/// Inventory an operator-trusted local source. File size limits apply to
+/// staged bytes. Syft expands archives with the calling user's permissions
+/// and resources, subject to the child runtime deadline.
 pub(crate) async fn discover_local(
     kind: SourceKind,
     source: &Path,
@@ -197,7 +174,16 @@ pub(crate) async fn discover_local(
                 ensure!(directory.is_dir(), "discovery source must be a directory");
                 directory
             }
-            SourceKind::OciArchive => stage_oci_archive(&source, &working, OCI_ARCHIVE_LIMIT)?,
+            SourceKind::OciArchive => stage_oci_archive(&source, &working, LOCAL_FILE_LIMIT)?,
+            SourceKind::File => {
+                let source = source.canonicalize().context("resolving discovery file")?;
+                let input_dir = working.join("input");
+                fs::create_dir(&input_dir).context("creating discovery input directory")?;
+                let staged =
+                    input_dir.join(source.file_name().context("discovery file has no name")?);
+                stage_local_file(&source, &staged, LOCAL_FILE_LIMIT, "discovery file")?;
+                staged
+            }
         };
         let executable = stage_verified_provider(&provider, &expected_sha256, &working, "syft")?;
         fs::write(working.join("syft.yaml"), SYFT_CONFIG).context("writing Syft configuration")?;
@@ -205,14 +191,17 @@ pub(crate) async fn discover_local(
     })
     .await
     .context("preparing Syft discovery")??;
-    let input = if identity.is_some() {
+    let relative_input = identity.is_some() || matches!(kind, SourceKind::File);
+    let input = if relative_input {
         Path::new(source.file_name().context("discovery source has no name")?)
     } else {
         &source
     };
     let mut command = syft_command(&executable, &working, kind, input);
-    if let Some((source_name, revision)) = identity {
+    if relative_input {
         command.current_dir(source.parent().context("discovery source has no parent")?);
+    }
+    if let Some((source_name, revision)) = identity {
         command.args(["--source-name", source_name, "--source-version", revision]);
     } else if matches!(kind, SourceKind::OciArchive) {
         command.args(["--source-name", "local-oci-archive"]);
@@ -224,31 +213,33 @@ fn stage_oci_archive(archive: &Path, temp: &Path, byte_limit: u64) -> Result<Pat
     let archive = archive
         .canonicalize()
         .context("resolving local OCI archive")?;
+    let path = temp.join("source.oci.tar");
+    stage_local_file(&archive, &path, byte_limit, "OCI archive")?;
+    Ok(path)
+}
+
+fn stage_local_file(source: &Path, path: &Path, byte_limit: u64, label: &str) -> Result<()> {
     // Check before opening to reject special files, then check the open file
     // before copying. The input path is trusted by the operator.
-    ensure!(
-        archive.is_file(),
-        "OCI archive must be a regular local file"
-    );
-    let archive = File::open(archive).context("opening local OCI archive")?;
-    let metadata = archive.metadata().context("reading OCI archive metadata")?;
-    ensure!(
-        metadata.is_file(),
-        "OCI archive must be a regular local file"
-    );
+    ensure!(source.is_file(), "{label} must be a regular local file");
+    let source = File::open(source).with_context(|| format!("opening local {label}"))?;
+    let metadata = source
+        .metadata()
+        .with_context(|| format!("reading {label} metadata"))?;
+    ensure!(metadata.is_file(), "{label} must be a regular local file");
     ensure!(
         (1..=byte_limit).contains(&metadata.len()),
-        "OCI archive must contain 1 to {byte_limit} bytes"
+        "{label} must contain 1 to {byte_limit} bytes"
     );
-    let path = temp.join("source.oci.tar");
-    let mut staged = File::create_new(&path).context("staging local OCI archive")?;
-    let mut bounded = Read::take(archive, byte_limit + 1);
-    let copied = std::io::copy(&mut bounded, &mut staged).context("copying local OCI archive")?;
+    let mut staged = File::create_new(path).with_context(|| format!("staging local {label}"))?;
+    let mut bounded = source.take(byte_limit + 1);
+    let copied = std::io::copy(&mut bounded, &mut staged)
+        .with_context(|| format!("copying local {label}"))?;
     ensure!(
         (1..=byte_limit).contains(&copied),
-        "OCI archive must contain 1 to {byte_limit} bytes"
+        "{label} must contain 1 to {byte_limit} bytes"
     );
-    Ok(path)
+    Ok(())
 }
 
 pub(crate) fn stage_verified_provider(
@@ -334,6 +325,7 @@ fn syft_command(executable: &Path, temp: &Path, kind: SourceKind, path: &Path) -
     let mut source = OsString::from(match kind {
         SourceKind::Directory => "dir:",
         SourceKind::OciArchive => "oci-archive:",
+        SourceKind::File => "file:",
     });
     #[cfg(windows)]
     let path = dunce::simplified(path);
@@ -558,7 +550,14 @@ mod tests {
                 }
             }"#,
         )?;
-        let raw = discover_directory(fixture.path(), Path::new(&provider), &digest).await?;
+        let raw = discover_local(
+            SourceKind::Directory,
+            fixture.path(),
+            Path::new(&provider),
+            &digest,
+            None,
+        )
+        .await?;
         let inventory = crate::inventory::parse_cyclonedx(&raw)?;
         assert!(
             inventory
@@ -577,10 +576,22 @@ mod tests {
         let archive = std::env::var("ASE_TEST_OCI_ARCHIVE")?;
         let rootfs = std::env::var("ASE_TEST_ROOTFS")?;
 
-        let archive_bom =
-            discover_oci_archive(Path::new(&archive), Path::new(&provider), &digest).await?;
-        let rootfs_bom =
-            discover_directory(Path::new(&rootfs), Path::new(&provider), &digest).await?;
+        let archive_bom = discover_local(
+            SourceKind::OciArchive,
+            Path::new(&archive),
+            Path::new(&provider),
+            &digest,
+            None,
+        )
+        .await?;
+        let rootfs_bom = discover_local(
+            SourceKind::Directory,
+            Path::new(&rootfs),
+            Path::new(&provider),
+            &digest,
+            None,
+        )
+        .await?;
         let archive_inventory = crate::inventory::parse_cyclonedx(&archive_bom)?;
         assert!(
             archive_inventory

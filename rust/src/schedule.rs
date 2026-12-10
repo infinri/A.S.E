@@ -273,14 +273,7 @@ async fn refresh(
         let (exe, digest) = config
             .providers
             .executable(LocalProvider::Syft, None, None)?;
-        let raw = match kind {
-            discovery::SourceKind::Directory => {
-                discovery::discover_directory(&path, exe, digest).await?
-            }
-            discovery::SourceKind::OciArchive => {
-                discovery::discover_oci_archive(&path, exe, digest).await?
-            }
-        };
+        let raw = discovery::discover_local(kind, &path, exe, digest, None).await?;
         (raw, InventoryOrigin::Syft)
     };
     let count = match origin {
