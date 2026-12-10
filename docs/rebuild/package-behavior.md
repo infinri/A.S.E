@@ -49,7 +49,7 @@ printf '%s  %s\n' 47235f1e2b42d31bd9f096ba9a0484b24494b613678b96b563db523d3db603
 ase package-observations --report django-4.1.3.json --purl 'pkg:pypi/django@4.1.3'
 ```
 
-### Replay original npm and PyPI receipts
+### Replay original receipts across five registries
 
 The OpenSSF npm receipt for axios 0.15.1 predates the `Delete` field. A.S.E.
 preserves read and write counts and leaves the deletion count unknown when any
@@ -63,11 +63,14 @@ reports=$(mktemp -d)
 base=https://storage.googleapis.com/ossf-malware-analysis-results
 curl -fsS "$base/npm/axios/0.15.1.json" -o "$reports/npm-axios-0.15.1.json"
 curl -fsS "$base/pypi/requests/2.32.3.json" -o "$reports/pypi-requests-2.32.3.json"
+curl -fsS "$base/rubygems/rake/13.2.0.json" -o "$reports/rubygems-rake-13.2.0.json"
+curl -fsS "$base/crates.io/serde/1.0.145.json" -o "$reports/crates.io-serde-1.0.145.json"
+curl -fsS "$base/packagist/monolog/monolog/2.11.0.json" -o "$reports/packagist-monolog-monolog-2.11.0.json"
 python3 rust/qualification/package_observations.py target/debug/ase "$reports"
 ```
 
 The [replay script](../../rust/qualification/package_observations.py) checks
 the original report digests, exact package bindings, successful, failed and
-absent phases, legacy field coverage and rejection of wrong versions. Both
+absent phases, legacy field coverage and rejection of wrong versions. All five
 replays passed on Linux x86-64. Organization persistence, policy, review and
 notification decisions remain part of V3-04.

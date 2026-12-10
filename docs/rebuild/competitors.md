@@ -181,3 +181,15 @@ Each row is one host observation during development with shared OS caches and an
 ```sh
 python3 rust/qualification/ci.py /absolute/path/to/ase --config /absolute/path/to/providers.toml --benchmark
 ```
+
+### Open-source binary catalog comparison
+
+The [same-input Syft and Trivy comparison](binary-inventory.md#reproduce-the-syft-and-trivy-comparison)
+records label coverage across stripped Go with embedded build metadata,
+an ELF package note, nested Maven archives with one and two versions, and
+an unlabelled ELF. [CVE Binary Tool's OpenSSL checker](binary-inventory.md#specialized-version-signatures-on-openssl-elf-files)
+adds a stripped shared-library candidate where Syft returns only the file
+fingerprint. These cases qualify named artifact types and identity sources.
+Additional embedded and vendored software, ambiguous signatures, organization
+package-risk workflows and deployment-bound non-Go comparisons remain part
+of V3-17.

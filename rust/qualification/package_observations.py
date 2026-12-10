@@ -20,6 +20,24 @@ RECEIPTS = [
          "import": ("completed", 686, 1, 2, 0),
          "execute": ("error_analysis", 699, 1, 2, 0),
      }),
+    ("rubygems-rake-13.2.0.json", "pkg:gem/rake@13.2.0",
+     "14b5286f854c3db7ce1250ad9d1a6199f3b0dd1189238fd4e90a2a39a3345acd", {
+         "install": ("completed", 2208, 9, 4, 63),
+         "import": ("completed", 602, None, 2, 0),
+         "execute": None,
+     }),
+    ("crates.io-serde-1.0.145.json", "pkg:cargo/serde@1.0.145",
+     "628b93c2336c85d35fadc559a37cdd7023cb7f7440f38d15263c390d0c0f6b28", {
+         "install": ("completed", 843, 26, 25, 74),
+         "import": None,
+         "execute": None,
+     }),
+    ("packagist-monolog-monolog-2.11.0.json", "pkg:composer/monolog/monolog@2.11.0",
+     "556eaac852bfcf5a793b49e8c3e068e1318cbce1cb6d7c5badc393b2908afa0c", {
+         "install": ("completed", 1927, 13, 40, 7),
+         "import": ("completed", 287, None, 2, 0),
+         "execute": None,
+     }),
 ]
 
 

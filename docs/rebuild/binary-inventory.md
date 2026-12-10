@@ -62,3 +62,33 @@ The harness validates the labelled coordinates and counts provider output.
 Those counts do not measure overall precision or recall. The stripped Go
 binary retains build metadata. Bare stripped binaries with no identity
 metadata and broader vendored fingerprint matching are still open.
+
+## Specialized version signatures on OpenSSL ELF files
+
+The [CVE Binary Tool 3.4](https://pypi.org/project/cve-bin-tool/3.4/)
+version scanner ran only its OpenSSL checker against three files from the
+local OpenSSL 3.5.10 build on Debian 13, Linux x86-64. The version scanner
+reads ELF metadata and strings without running the candidate files. This
+comparison leaves vulnerability database validation out of scope.
+
+| Artifact | SHA-256 | A.S.E. with Syft 1.57.2 | CVE Binary Tool 3.4 |
+| --- | --- | --- | --- |
+| OpenSSL executable | `f2c0a1d66c49d2c4ba6988afaa4e44a3218846152c9f2fdfe9e7680e19854a76` | `pkg:generic/openssl@3.5.10` | OpenSSL 3.5.10 candidate |
+| Stripped `libcrypto.so.3` | `95b6c56e628dbd98abd9b4a3c1b1e9784352d9209a05d29eb31e11aeb20178ab` | File fingerprint, no package URL | OpenSSL 3.5.10 candidate |
+| Stripped `libssl.so.3` | `3a1d053113aa86882196c6d649222261e2e12cb5bc279a434952124cc4fcff20` | File fingerprint, no package URL | No candidate |
+
+The specialized checker found a version string in a shared library where
+the Syft file catalog did not assign a package URL. The checker supplies
+vendor, product and version candidates. A version string does not establish
+the distribution package, revision, publisher or deployable component
+identity. Missing or conflicting signatures remain unknown. The candidate
+is separate evaluation evidence and does not create an A.S.E. inventory
+component.
+
+```sh
+python3 -m venv /tmp/ase-cve-binary-qualification
+/tmp/ase-cve-binary-qualification/bin/pip install cve-bin-tool==3.4
+/tmp/ase-cve-binary-qualification/bin/python rust/qualification/openssl_catalog.py \
+  target/debug/ase --syft "$SYFT" --syft-sha256 "$SYFT_SHA256" \
+  /usr/bin/openssl /usr/lib/x86_64-linux-gnu/libcrypto.so.3 /usr/lib/x86_64-linux-gnu/libssl.so.3
+```
