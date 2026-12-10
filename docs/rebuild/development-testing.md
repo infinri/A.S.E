@@ -126,6 +126,8 @@ To uninstall the foreground setup, stop the API and worker with Ctrl+C, revoke t
 
 Record commit, operator, date, environment, expected and observed result, and private evidence reference per row. Mark a failed check open.
 
+Use the [engineering completion matrix](engineering-completion.md) for candidate qualification and the exact owner-controlled receipts. For optional local evidence review, the [package behavior guide](package-behavior.md) shows how to inspect saved static and dynamic provider reports.
+
 - [ ] Test a real private repository and digest-pinned registry image with known components. Record immutable source IDs and coverage.
 - [ ] Receive one synthetic delivery at each approved Slack, Teams, SMTP and HTTPS destination. Verify inbox receipt, retry identity and worker restart.
 - [ ] Approve a scoped dependency update in a development repository, review its actual diff and protected CI, deploy, resolve, roll back, reopen and reconcile the bound ticket. Record the PR, CI run, deployed observation IDs, SLA and ticket evidence.

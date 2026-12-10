@@ -39,6 +39,70 @@ fn sbom(package_type: &str, name: &str, version: &str) -> Vec<u8> {
 }
 
 #[test]
+fn inspects_guarddog_signals_without_repeating_sensitive_source_data() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let args = [
+        "package-behavior",
+        "--report",
+        "scan.json",
+        "--purl",
+        "pkg:npm/ase-guarddog-fixture@1.0.0",
+    ];
+    let mut report = json!({
+        "package": "ase-guarddog-fixture",
+        "package_version": "1.0.0",
+        "issues": 2,
+        "errors": {"bundled_binary": "private diagnostic"},
+        "results": {
+            "threat-npm-preinstall-script": [{"code": "private source"}],
+            "metadata_mismatch": "private metadata",
+            "threat-process-sysinfo": {},
+            "deceptive_author": null
+        }
+    });
+    let write_report = |report: &Value| {
+        fs::write(dir.join("scan.json"), serde_json::to_vec(report).unwrap()).unwrap();
+    };
+    write_report(&report);
+    let output = run(dir, &args);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private"));
+    let result = json_output(output);
+    assert_eq!(result["authority"], "operator_supplied_unverified");
+    assert_eq!(result["status"], "heuristic_signals_with_errors");
+    assert_eq!(result["signals"][0]["kind"], "metadata_heuristic");
+    assert_eq!(result["signals"][1]["kind"], "source_heuristic");
+    assert_eq!(result["failed_rules"], json!(["bundled_binary"]));
+
+    for (field, mismatch) in [
+        ("package", "different-package"),
+        ("package_version", "2.0.0"),
+    ] {
+        let mut wrong_subject = report.clone();
+        wrong_subject[field] = json!(mismatch);
+        write_report(&wrong_subject);
+        assert!(!run(dir, &args).status.success());
+    }
+
+    report["issues"] = json!(0);
+    write_report(&report);
+    assert!(!run(dir, &args).status.success());
+
+    report["results"] = json!({"threat-process-sysinfo": {}});
+    write_report(&report);
+    assert_eq!(json_output(run(dir, &args))["status"], "unknown");
+    report["errors"] = json!({});
+    write_report(&report);
+    assert_eq!(
+        json_output(run(dir, &args))["status"],
+        "no_signals_in_reported_rules"
+    );
+    report["results"] = json!({"invalid": {"unexpected": "data"}});
+    write_report(&report);
+    assert!(!run(dir, &args).status.success());
+}
+
+#[test]
 fn registers_imports_deduplicates_and_exports_inventory() {
     let temp = tempdir().unwrap();
     let dir = temp.path();

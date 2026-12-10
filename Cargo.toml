@@ -21,7 +21,7 @@ cvss = "3"
 deb-version = "0.1.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-lettre = { version = "0.11.25", default-features = false, features = ["builder", "ring", "rustls-native-certs", "smtp-transport", "tokio1-rustls"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "ring", "rustls-native-certs", "smtp-transport", "tokio1-rustls"] }
 packageurl = "0.7"
 regex = "1"
 ring = "0.17"

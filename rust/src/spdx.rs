@@ -314,6 +314,9 @@ fn normalize_package(
         .into(),
         group: None,
         scope,
+        hashes: vec![],
+        identification_evidence: vec![],
+        syft_evidence: vec![],
         licenses: [
             ("spdx.licenseDeclared", &package.declared_license),
             ("spdx.licenseConcluded", &package.concluded_license),

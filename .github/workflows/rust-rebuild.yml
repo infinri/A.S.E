@@ -51,13 +51,19 @@ jobs:
           python3 rust/tests/fixtures/catalog_batch.py "target/ase-release-builds/$GITHUB_SHA/release/ase"
 
       - name: Check out the previous revision for the native upgrade rehearsal
-        if: github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
+        id: previous
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+           github.event.before != '0000000000000000000000000000000000000000')
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
           path: prior
-      - name: Verify the base revision on macOS and rehearse upgrade and restore
-        if: github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
+          persist-credentials: false
+
+      - name: Verify the pull request base on Intel macOS
+        if: steps.previous.outcome == 'success' && github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
         shell: bash
         working-directory: prior
         run: |
@@ -65,6 +71,23 @@ jobs:
           cargo +1.100.1 fmt --all -- --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
           cargo +1.100.1 test --locked
-          python3 ../rust/qualification/release.py build "$RUNNER_TEMP/ase-prior"
-          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
-          python3 ../rust/qualification/signed_upgrade.py "$RUNNER_TEMP/ase-prior" "$(git rev-parse HEAD)" "$RUNNER_TEMP/ase-candidate" "$GITHUB_SHA"
+
+      - name: Rehearse signed upgrade and restore on the native host
+        if: steps.previous.outcome == 'success'
+        shell: bash
+        working-directory: prior
+        env:
+          ASE_PRIOR_REVISION: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$ASE_PRIOR_REVISION"
+          test "$ASE_PRIOR_REVISION" != "$GITHUB_SHA"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            program_files="${ProgramFiles:-${PROGRAMFILES:?Windows Program Files directory is unavailable}}"
+            export PATH="$(cygpath -u "$program_files")/OpenSSL/bin:$PATH"
+          fi
+          openssl version | grep '^OpenSSL 3\.'
+          python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-prior"
+          python3 ../rust/qualification/signed_upgrade.py \
+            "$RUNNER_TEMP/ase-prior" "$ASE_PRIOR_REVISION" "$RUNNER_TEMP/ase-candidate" "$GITHUB_SHA"

@@ -91,8 +91,9 @@ python3 rust/qualification/signed_upgrade.py PRIOR_DIR PRIOR_FULL_COMMIT CANDIDA
 
 The rehearsal signs temporary copies and removes the test key when it exits.
 Production signature acceptance requires the owner's authorized release key
-and independently distributed public key. The macOS Intel pull-request job
-uses the PR base and combined revision for the signed rehearsal.
+and independently distributed public key. The native workflow schedules the
+rehearsal on all five platforms. Pull requests use the base and combined
+revision. Integrated master pushes use the previous and current master.
 
 ## Local validation
 

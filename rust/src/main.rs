@@ -2,6 +2,7 @@
 
 mod api;
 mod artifact;
+mod behavior;
 mod ci;
 mod config;
 mod correlation;
@@ -21,6 +22,7 @@ mod notify;
 mod onboarding;
 mod operator_gateway;
 mod osv;
+mod package_observations;
 mod priority;
 mod profile;
 mod project_access;
@@ -28,6 +30,7 @@ mod provider_install;
 mod provider_setup;
 mod providers;
 mod reachability;
+mod reachability_semgrep;
 mod remediation;
 mod remediation_plan;
 mod risk_policy;
@@ -186,6 +189,8 @@ enum Command {
     VerifyArtifact(artifact::Options),
     /// Inspect Go reachability evidence in a saved govulncheck JSON stream.
     Reachability(reachability::Options),
+    /// Inspect Semgrep reachability evidence in a saved Supply Chain JSON report.
+    SemgrepReachability(reachability_semgrep::Options),
     /// Simulate the CISA Coordinator decision from a saved public CVE record.
     Ssvc(ssvc::Options),
     /// Inspect CycloneDX VEX claims for an advisory against the selected inventory.
@@ -195,6 +200,10 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         after: i64,
     },
+    /// Inspect static package behavior evidence from a saved GuardDog scan.
+    PackageBehavior(behavior::Options),
+    /// Summarize dynamic package observations from a saved OpenSSF Package Analysis report.
+    PackageObservations(package_observations::Options),
     /// Read historical OSV priorities and approved business policy decisions for a target.
     RiskHistory {
         #[arg(long)]
@@ -283,7 +292,7 @@ enum Command {
     },
     /// Register a local path, repository, artifact or declared technology.
     Add {
-        /// Existing local directory or a source identifier.
+        /// Existing local path or a source identifier.
         source: String,
         /// Approve hourly local inventory refresh and offline Grype scans of this trusted path.
         #[arg(long, conflicts_with = "version")]
@@ -340,7 +349,7 @@ enum Command {
         #[arg(long, value_enum, default_value = "unknown")]
         context: InventoryContext,
     },
-    /// Discover packages in a trusted local directory or OCI image archive.
+    /// Discover packages in a trusted local directory, file or OCI image archive.
     Discover(DiscoverArgs),
     /// Show the latest inventory for a target.
     Inventory {
@@ -484,7 +493,10 @@ async fn run(cli: Cli) -> Result<()> {
     let mut command = match cli.command {
         Command::VerifyProvenance(options) => return artifact::provenance(options).await,
         Command::VerifyArtifact(options) => return artifact::run(options).await,
+        Command::PackageBehavior(options) => return behavior::run(options),
+        Command::PackageObservations(options) => return package_observations::run(options),
         Command::Reachability(options) => return reachability::run(options),
+        Command::SemgrepReachability(options) => return reachability_semgrep::run(options),
         Command::LifecycleEvidence(input) => {
             return print_json(&inventory_policy::lifecycle_evidence(input)?);
         }
@@ -834,14 +846,7 @@ async fn run(cli: Cli) -> Result<()> {
             Some(path) => (source_kind.unwrap_or_default(), path),
             None => discovery::resolve_registered_source(&registered_source)?,
         };
-        let raw = match source_kind {
-            SourceKind::Directory => {
-                discovery::discover_directory(&path, syft, syft_sha256).await?
-            }
-            SourceKind::OciArchive => {
-                discovery::discover_oci_archive(&path, syft, syft_sha256).await?
-            }
-        };
+        let raw = discovery::discover_local(source_kind, &path, syft, syft_sha256, None).await?;
         return save_inventory(
             store,
             target,

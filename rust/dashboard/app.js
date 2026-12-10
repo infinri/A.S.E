@@ -143,6 +143,13 @@ async function detail() {
         inventoryView.replaceChildren();
         table(inventoryView, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"],
           components.slice(offset, offset + 50).map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
+        const rows = components.slice(offset, offset + 50);
+        if (!offset && inventory.inventory.subject) rows.unshift(inventory.inventory.subject);
+        const identification = rows.filter(c => c.identification_evidence || c.syft_evidence || c.hashes ||
+          (c === inventory.inventory.subject && c.component_type === "file"))
+          .map(c => ({component: c.name, reference: c.bom_ref, identity_evidence: c.identification_evidence,
+            provider_evidence: c.syft_evidence, hashes: c.hashes, version: c.version}));
+        if (identification.length) evidence(inventoryView, "Component identification evidence", identification);
         if (offset > 0) button(inventoryView, "Previous components", () => inventoryPage(offset - 50));
         if (offset + 50 < components.length) button(inventoryView, "Next components", () => inventoryPage(offset + 50));
       }

@@ -75,6 +75,8 @@ ase discover /trusted/images/application.tar --target 3 --source-kind oci-archiv
 ase import inventory.spdx.json --target 2 --context declared
 ```
 
+For an individual binary or package archive, use [local artifact inventory](binary-inventory.md).
+
 ## Private repository and OCI acquisition
 
 Supply a read-only bearer token in `ASE_SOURCE_BEARER_TOKEN` through your secret manager. Set `ASE_SOURCE_SCOPE` to the exact catalog argument for organization discovery or to the exact stored source for inventory. Each request checks this binding before sending credentials. Reuse tokens only within their issuer, resource and authorized read permissions. GitHub, GitLab.com, Bitbucket Cloud and Azure DevOps support organization discovery with a suitable provider-issued bearer token. Use GitHub dependency graph read access, repository read access for committed SBOMs, and a repository-scoped pull token for a registry. Token issuance and renewal belong to the provider or the operator's secret manager.
