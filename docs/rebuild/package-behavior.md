@@ -48,3 +48,26 @@ curl -fsS https://storage.googleapis.com/ossf-malware-analysis-results/pypi/djan
 printf '%s  %s\n' 47235f1e2b42d31bd9f096ba9a0484b24494b613678b96b563db523d3db6034c django-4.1.3.json | sha256sum -c
 ase package-observations --report django-4.1.3.json --purl 'pkg:pypi/django@4.1.3'
 ```
+
+### Replay original npm and PyPI receipts
+
+The OpenSSF npm receipt for axios 0.15.1 predates the `Delete` field. A.S.E.
+preserves read and write counts and leaves the deletion count unknown when any
+file record lacks that field. The PyPI receipt for requests 2.32.3 reported a
+failed execute phase with partial observations. Its failed status and observed
+counts are both retained. Neither receipt contains a deployable artifact digest
+or a maliciousness determination.
+
+```sh
+reports=$(mktemp -d)
+base=https://storage.googleapis.com/ossf-malware-analysis-results
+curl -fsS "$base/npm/axios/0.15.1.json" -o "$reports/npm-axios-0.15.1.json"
+curl -fsS "$base/pypi/requests/2.32.3.json" -o "$reports/pypi-requests-2.32.3.json"
+python3 rust/qualification/package_observations.py target/debug/ase "$reports"
+```
+
+The [replay script](../../rust/qualification/package_observations.py) checks
+the original report digests, exact package bindings, successful, failed and
+absent phases, legacy field coverage and rejection of wrong versions. Both
+replays passed on Linux x86-64. Organization persistence, policy, review and
+notification decisions remain part of V3-04.

@@ -23,3 +23,42 @@ The native qualification runs the fixture with the pinned provider installed by 
 python3 rust/qualification/binary_inventory.py /absolute/path/to/ase \
   --syft /absolute/path/to/syft --syft-sha256 "$SYFT_SHA256"
 ```
+
+## Reproduce the Syft and Trivy comparison
+
+The [qualification harness](../../rust/qualification/binary_inventory.py)
+runs Syft through A.S.E. and Trivy in catalog-only mode against separate
+copies of the same files. Provision the Trivy Java index before scanning.
+The comparison turns off index updates, dependency lookups, version checks
+and telemetry. Missing Java index input is reported as an unrun comparison.
+
+```sh
+trivy --cache-dir "$TRIVY_CACHE" rootfs --download-java-db-only \
+  --skip-version-check --disable-telemetry --no-progress
+python3 rust/qualification/binary_inventory.py target/debug/ase \
+  --syft "$SYFT" --syft-sha256 "$SYFT_SHA256" \
+  --trivy "$TRIVY" --trivy-sha256 "$TRIVY_SHA256" --trivy-cache "$TRIVY_CACHE"
+```
+
+Linux x86-64 results for Syft 1.57.2 and Trivy 0.69.3:
+
+| Fixture and expected evidence | A.S.E. with Syft | Trivy rootfs CycloneDX |
+| --- | --- | --- |
+| ELF with an RPM package note for `binary-evidence@1.2.3-4` | Exact RPM package and cataloger location | No package URL |
+| Stripped Syft executable with Go build information | Exact Syft 1.57.2 and mergo 1.0.2 labels | Both labels matched |
+| Maven JAR embedded in a boot archive | Exact 1.2.3 and nested path | Exact 1.2.3 |
+| Two embedded Maven JARs with the same name at distinct versions | 1.2.3 and 2.0.0 with separate paths | Both versions retained |
+| ELF without package metadata | Observed file hash, zero eligible package selectors | No package URL |
+
+The qualified executable SHA-256 values were
+`17cc40c1e40dbfdeb8c84b6d9928909bceb793f22e8a8023ef408625f1d96ec5` for Syft
+and `8266084a71d2e6a2333bc2c69b91c93c26dee9ef39ac2587ace2df54cc9b746b`
+for Trivy. The Trivy Java index database file SHA-256 was
+`d565aada87ea380a798d290007198f20b0da36be28934f2caf329864b77f656f`.
+Both executables came from upstream release archives whose
+checksums matched the upstream release manifests. Go labels are scoped to
+the published artifact and its [release dependency declaration](https://github.com/anchore/syft/blob/v1.57.2/go.mod).
+The harness validates the labelled coordinates and counts provider output.
+Those counts do not measure overall precision or recall. The stripped Go
+binary retains build metadata. Bare stripped binaries with no identity
+metadata and broader vendored fingerprint matching are still open.

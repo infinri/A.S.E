@@ -31,3 +31,40 @@ OSV-Scanner also offers experimental Rust call analysis. It builds the project, 
 The separate [Semgrep report inspector](semgrep-reachability.md) exposes dependency-bound source pattern evidence for JavaScript, TypeScript, Python, Java, PHP, C#, Rust and Ruby in the qualified fixtures. Establishing function-level call paths for a deployed build requires an authorized result that identifies the analysis mode, advisory, exact package and build. The Semgrep inspector does not feed the deployed policy. The competitive matrix also tracks Mend and Endor Labs, which still require authorized provider output for qualification. [Provider comparison](competitors.md)
 
 In OSV-Scanner v2.7.1, the Rust implementation combines symbol matches by advisory ID across the built binaries before assigning the result to advisory groups. That boolean alone cannot identify which binary and dependency version supplied a matching symbol in a multi-version build. The Java JAR enricher in the same scanner maps reachable classes back to Maven coordinates. Its inventory annotation applies to all vulnerabilities on a dependency, with no advisory-specific method trace. Neither report on its own meets the deployed policy's exact function-evidence requirement. [Rust result construction](https://github.com/google/osv-scanner/blob/v2.7.1/internal/sourceanalysis/rust.go) · [Java enrichment](https://github.com/google/osv-scalibr/blob/c80efcc25cd9/enricher/reachability/java/java.go)
+
+### Java bytecode provider evaluation
+
+[WALA 1.6.12](https://github.com/wala/WALA/tree/v1.6.12) built a Java 0-CFA
+call graph for a first-party fixture on OpenJDK 21.0.13.1. The harness
+verified both edges in `Fixture.main → Fixture.bridge → Library.called`. It
+also verified that `Library.unused` exists in the class hierarchy but has
+no node in that particular entrypoint's call graph. The fixture's bytecode is
+analyzed without loading or executing its application classes.
+
+Use a full JDK 21 installation with `jmods` and prepare a classpath directory
+with WALA's Maven Central core, util and shrike 1.6.12 JARs plus AssertJ 3.27.3
+and JSpecify 1.0.0. The tested SHA-256 values were:
+
+| Maven artifact | SHA-256 |
+| --- | --- |
+| `com.ibm.wala:com.ibm.wala.core:1.6.12` | `7c66618d907755a789412a75d639e3ebb69723201a902591c0cdc63bbea0b90f` |
+| `com.ibm.wala:com.ibm.wala.util:1.6.12` | `d0e9446102f5d4085a26bf1716c0465c30e3c583183d4fe36f0b3106a7097c34` |
+| `com.ibm.wala:com.ibm.wala.shrike:1.6.12` | `7d713d6a91e6203c9ba892d6b3ba57485dd48f4088d450da60ae79764592b425` |
+| `org.assertj:assertj-core:3.27.3` | `5b8a26205f6d5ea60ad9ce65ce4a40a2afe4c48abeec61bd0740a088c24e89f5` |
+| `org.jspecify:jspecify:1.0.0` | `1fad6e6be7557781e4d33729d49ae1cdc8fdda6fe477bb0cc68ce351eafdfbab` |
+
+```sh
+work=$(mktemp -d)
+"$JAVA_HOME/bin/java" --class-path "$WALA_LIBS/*" rust/qualification/WalaCallGraph.java "$work"
+```
+
+The negative result is scoped to the fixture's supplied entrypoint, closed
+classpath and selected WALA model. Framework configuration, incomplete
+reflection models, dynamic loading and native calls can hide real paths.
+A reduced JRE without `jmods` could not build the primordial scope. WALA's
+separate JRT module reader also failed on this fixture with an already-closed
+stream, so the rehearsal uses the full JDK. The remaining deployment work
+requires artifact and inventory binding, an advisory-to-method mapping keyed
+to the component coordinate and version, coverage handling and tests with
+real advisory-labelled builds. Both this trial and the OSV-Scanner evaluation
+leave V3-03 partial.
