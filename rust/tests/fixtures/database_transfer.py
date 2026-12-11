@@ -58,6 +58,14 @@ def main():
                     (410,407,'ops','0123456789abcdef0123456789abcdef','failed',5,100,NULL,NULL,220,222,'attempts_exhausted',2);
                 INSERT INTO api_audit VALUES (412,1,2,'auditor','POST','/api/profile','{}',403),
                     (413,3,NULL,'operator','POST','/api/targets','{}',NULL);
+                INSERT INTO package_behavior_evidence(id,evidence_key,release_key,purl,provider,report,recorded_at,principal)
+                    VALUES (414,'fixture-receipt','fixture-release','pkg:npm/transfer@1','guarddog',X'7b7d',90,'fixture');
+                INSERT INTO package_behavior_events(id,evidence_id,recorded_at,principal,action,reason,expires_at)
+                    VALUES (415,414,100,'fixture','except','Révisé',300);
+                INSERT INTO package_behavior_deliveries
+                    (id,evidence_id,target_id,observation_id,requires_review,destination,idempotency_key,state,attempts,
+                     queued_at,next_attempt_at,lease_expires_at,finished_at,last_outcome)
+                    VALUES (416,414,401,403,1,'ops','1123456789abcdef0123456789abcdef','delivered',1,301,NULL,NULL,302,'delivered');
                 INSERT INTO notification_watermarks VALUES (408,'ops',2),(408,'OPS',1);
                 INSERT INTO advisory_remediations VALUES
                     (411,408,'pkg:npm/transfer',406,405,'2026-01-01',X'5b5d','2026-01-02T12:34:56.789Z',407,405);
@@ -153,7 +161,7 @@ def main():
         expected = run(src, "migrate-database", "--to-config", dst)
         if args.scale:
             print(f"Transferred 8,192 additional targets and 128 MiB in {time.monotonic()-start:.2f}s", flush=True)
-        assert len(expected) == 13 and all(v["rows"] for v in expected.values())
+        assert len(expected) == 16 and all(v["rows"] for v in expected.values())
         prev = dst
         for target in [*args.profiles, profile("final")]:
             evidence = run(prev, "migrate-database", "--to-config", target)

@@ -347,13 +347,8 @@ pub async fn work(
             crate::print_json(&jobs)?;
         }
         if !start.deliver_to.is_empty() {
-            let delivery = crate::notify::deliver(
-                db.advisory(),
-                &config.notifications,
-                start.deliver_to.clone(),
-                4,
-            )
-            .await?;
+            let delivery =
+                crate::notify::deliver(db.advisory(), config, start.deliver_to.clone(), 4).await?;
             clean &= delivery.clean();
             crate::print_json(&delivery)?;
         }

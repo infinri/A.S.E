@@ -20,6 +20,16 @@
 <label>CISA CVE record (optional) <input type="file" name="ssvc_record" accept=".json,application/json"></label>
 <label>govulncheck stream (optional) <input type="file" name="govulncheck"></label>
 <button>Simulate priority</button></form><pre id="riskResult"></pre></details>
+<details id="behaviorControls" hidden><summary>Package behavior reviews</summary>
+<form id="behaviorImport">
+<label>Provider <select name="provider"><option value="guarddog">GuardDog</option><option value="openssf">OpenSSF Package Analysis</option></select></label>
+<label>Exact package URL <input name="purl" maxlength="2048" required></label>
+<label>Provider JSON receipt <input type="file" name="receipt" accept=".json,application/json" required></label>
+<button>Import evidence</button>
+</form>
+<button id="behaviorLoad" type="button">Load saved evidence</button>
+<div id="behaviorList"></div><div id="behaviorDetail"></div>
+</details>
 <h2>Monitoring targets</h2><label>Target <select id="target"></select></label>
 <details><summary>Register target</summary>
 <form id="registerForm">

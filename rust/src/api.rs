@@ -18,7 +18,7 @@ use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
     Config, InventoryContext, InventoryOrigin, MAX_SBOM_BYTES, doctor, evaluation, parse_inventory,
-    runtime::Database,
+    runtime::Database, store::package_behavior,
 };
 
 struct App {
@@ -162,6 +162,7 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
         match current_config(&app) {
             Ok(config) => {
                 request.extensions_mut().insert(session);
+                request.extensions_mut().insert(Principal(principal));
                 request.extensions_mut().insert(Arc::new(config));
                 next.run(request).await
             }
@@ -572,6 +573,94 @@ async fn deliveries(State(app): State<Shared>, Path(evaluation): Path<i64>) -> A
     )))
 }
 
+#[derive(Clone)]
+struct Principal(String);
+
+#[derive(Deserialize)]
+struct BehaviorImport {
+    provider: package_behavior::Provider,
+    purl: String,
+}
+
+#[derive(Deserialize)]
+struct BehaviorPage {
+    #[serde(default)]
+    after_target: i64,
+    #[serde(default)]
+    after_event: i64,
+}
+
+async fn behavior_list(State(app): State<Shared>, Query(page): Query<Page>) -> ApiResult {
+    package_behavior::list(app.db.advisory(), page.after)
+        .await
+        .map(Json)
+        .map_err(stored)
+}
+
+async fn behavior_import(
+    State(app): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(input): Query<BehaviorImport>,
+    raw: Bytes,
+) -> ApiResult {
+    package_behavior::import(
+        app.db.advisory(),
+        input.provider,
+        &input.purl,
+        &raw,
+        &principal.0,
+    )
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+async fn behavior_show(
+    State(app): State<Shared>,
+    Extension(config): Extension<Arc<Config>>,
+    Path(evidence): Path<i64>,
+    Query(page): Query<BehaviorPage>,
+) -> ApiResult {
+    if evidence <= 0 || page.after_target < 0 || page.after_event < 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    package_behavior::show(
+        app.db.advisory(),
+        &config,
+        evidence,
+        page.after_target,
+        page.after_event,
+    )
+    .await
+    .map_err(stored)?
+    .map(Json)
+    .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn behavior_decide(
+    State(app): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(evidence): Path<i64>,
+    Json(input): Json<package_behavior::Decision>,
+) -> ApiResult {
+    package_behavior::decide(app.db.advisory(), evidence, input, &principal.0)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+async fn behavior_queue(
+    State(app): State<Shared>,
+    Extension(config): Extension<Arc<Config>>,
+    Path(evidence): Path<i64>,
+    Query(page): Query<BehaviorPage>,
+) -> ApiResult {
+    package_behavior::queue(app.db.advisory(), &config, evidence, page.after_target)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
+
 async fn exposure(
     State(app): State<Shared>,
     Extension(config): Extension<Arc<Config>>,
@@ -752,6 +841,19 @@ pub async fn serve(
         .route("/health", get(health))
         .route("/audit", get(audit_events))
         .route("/exposure", get(exposure))
+        .route(
+            "/package-behavior",
+            get(behavior_list).post(behavior_import),
+        )
+        .route("/package-behavior/{evidence}", get(behavior_show))
+        .route(
+            "/package-behavior/{evidence}/review",
+            post(behavior_decide).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/package-behavior/{evidence}/notifications",
+            post(behavior_queue),
+        )
         .route(
             "/risk/simulate",
             post(simulate_risk).layer(DefaultBodyLimit::max(512 * 1024)),

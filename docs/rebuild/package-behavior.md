@@ -1,6 +1,6 @@
 # Package behavior evidence
 
-A.S.E. can read saved GuardDog 3.2.0 single-package JSON scans and original OpenSSF Package Analysis strace JSON. Both commands work from local files without a configured database. The commands read reports and produce summaries. Run analysis on a separate, isolated provider runner and retain the original reports privately.
+A.S.E. can read saved GuardDog 3.2.0 single-package JSON scans and original OpenSSF Package Analysis strace JSON. The inspection commands read local reports without opening a database. The organization workflow stores their normalized evidence in the selected profile. Run analysis on a separate, isolated provider runner and retain the original reports privately.
 
 ## Static source and metadata evidence
 
@@ -8,7 +8,7 @@ A.S.E. can read saved GuardDog 3.2.0 single-package JSON scans and original Open
 ase package-behavior --report guarddog.json --purl 'pkg:npm/ase-guarddog-fixture@1.0.0'
 ```
 
-GuardDog reports rule matches from source and package metadata. A.S.E. keeps rule IDs, match counts, failed rule IDs and the report SHA-256. An empty result means no signals in the rules recorded in that report. A failed scan or missing rule coverage leaves the result unknown. When GuardDog reports a package version, A.S.E. checks both the reported name and the version against the requested package URL. Local scans with no reported version rely on the operator's asserted subject. The output contains neither package source snippets nor provider error messages. These are reviewable heuristics with no effect on vulnerability matches, risk decisions or remediation state. [GuardDog documentation](https://github.com/DataDog/guarddog)
+GuardDog reports rule matches from source and package metadata. A.S.E. keeps rule IDs, match counts, failed rule IDs and the report SHA-256. An empty result means no signals in the rules recorded in that report. A failed scan or missing rule coverage leaves the result unknown. When GuardDog reports a package version, A.S.E. checks both the reported name and the version against the requested package URL. Local scans with no reported version rely on the operator's asserted subject. The output contains neither package source snippets nor provider error messages. These heuristics inform package behavior triage. The advisory lifecycle continues to use separately sourced advisory evidence. [GuardDog documentation](https://github.com/DataDog/guarddog)
 
 ### Reproduce with GuardDog 3.2.0
 
@@ -72,8 +72,7 @@ python3 rust/qualification/package_observations.py target/debug/ase "$reports"
 The [replay script](../../rust/qualification/package_observations.py) checks
 the original report digests, exact package bindings, successful, failed and
 absent phases, legacy field coverage and rejection of wrong versions. All five
-replays passed on Linux x86-64. Organization persistence, policy, review and
-notification decisions remain part of V3-04.
+replays passed on Linux x86-64.
 
 A separate first-party PyPI fixture produced one GuardDog 3.2.0
 `capability-filesystem-delete` heuristic for an ordinary cleanup function
@@ -84,7 +83,69 @@ heuristic. GuardDog read the local fixture files without running them.
 The host lacked GuardDog's kernel sandbox. The test used its unsandboxed
 mode only on these two first-party files.
 
-The existing notification and exception tables reference advisory
-evaluations and occurrences. Direct OSV MAL records can already follow
-that lifecycle. Behavioral observations require separate review state and
-an auditable route into organization policy, prioritization and notification.
+## Organization review workflow
+
+Import a previously generated receipt and select its evidence ID from the JSON output.
+
+```sh
+ase --config ase.toml package-behavior-review import --provider guarddog \
+  --purl 'pkg:pypi/example-widget@1.2.3' --report guarddog.json
+ase --config ase.toml package-behavior-review list
+ase --config ase.toml package-behavior-review show --evidence 1
+ase --config ase.toml package-behavior-review decide --evidence 1 \
+  --action escalate --actor 'supply-chain-ops' --reason 'Reviewed provider evidence'
+ase --config ase.toml package-behavior-review queue --evidence 1
+```
+
+Use `--provider openssf` for Package Analysis JSON. Imports are idempotent by
+provider, exact registry release and receipt digest. A review shows receipts for
+the same release and correlates current inventory selections in the selected
+organization database. Each match includes the target, owner, snapshot,
+observation and deployment context. Qualified package URLs and version
+differences exclude a match. The receipt digest identifies the provider input.
+Artifact-level binding stays unknown.
+
+The assessment reports P1 for a deployed release with GuardDog heuristics where
+the report names the release, or when an operator escalates evidence for a
+deployed release. Other heuristic and observed dynamic signals are P2.
+Absent provider observations leave urgency unknown. All receipts retain
+unconfirmed maliciousness. Dismiss and reopen decisions and time-limited
+notification exceptions have append-only history. Use `--action except
+--for-seconds N` to suppress routing for up to one year, and `--action revoke`
+to end the exception early.
+
+Queue P1 notifications for eligible deployed targets using their existing
+owner routes. Use the returned target cursor to queue additional pages.
+The existing notification worker and `ase notify deliver` use the same
+configured destinations, delivery permission, retry transitions and lease
+duration as advisory deliveries. Package behavior deliveries have their own
+persisted history and stable delivery keys. At claim time the selected
+observation and owner route must still apply, and an active exception or
+dismissal holds the delivery. The webhook payload carries only the evidence and
+target IDs, priority and unconfirmed status.
+
+The dashboard exposes imports, correlation, review, exception and queue
+controls under **Package behavior reviews**. The same operations use
+`/api/package-behavior`, `/api/package-behavior/{evidence}` and its `/review`
+and `/notifications` routes. Operators can write. Instance auditors can read.
+Project-scoped credentials receive no organization-wide access. API write
+audit events record the authenticated principal and HTTP outcome.
+
+### Reproduce the organization contract
+
+```sh
+cargo build --locked
+python3 rust/qualification/package_behavior.py target/debug/ase \
+  /absolute/path/postgresql.toml /absolute/path/mysql.toml /absolute/path/mariadb.toml \
+  --transport
+python3 rust/qualification/package_behavior.py target/debug/ase --dashboard
+python3 rust/tests/fixtures/database_transfer.py target/debug/ase
+python3 rust/qualification/organizations.py target/debug/ase
+```
+
+Use empty disposable databases with verified TLS for server profiles. The
+fixture always runs SQLite. The transport option uses OpenSSL and a loopback
+TLS webhook to exercise notification routing, suppression and delivery.
+The dashboard option uses Playwright Chromium and exercises the embedded
+operator forms. Populate test data for all three package behavior tables
+when qualifying portable transfer.

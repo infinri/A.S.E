@@ -4,6 +4,7 @@ pub(crate) mod bulk;
 pub mod exceptions;
 pub mod lifecycle;
 pub mod notifications;
+pub mod package_behavior;
 pub mod portable;
 pub mod remediation;
 pub mod schedule;
