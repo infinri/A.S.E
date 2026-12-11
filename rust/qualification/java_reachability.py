@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import tempfile
+from time import perf_counter
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
@@ -20,14 +21,17 @@ ADVISORY = "ASE-FIXTURE-CALLED"
 NEGATIVE = "ASE-FIXTURE-UNUSED"
 
 
-def exercise(binary, java, wala, root):
+def exercise(binary, java, wala, root, profile, compare_wala):
+    config = root / "ase.toml"
+    config.write_text(profile, encoding="utf-8")
+
     def run(*args, success=True):
         process = subprocess.run(args, cwd=root, capture_output=True, timeout=120)
         assert (process.returncode == 0) == success, (args, process.stderr.decode(errors="replace"))
         return process.stdout if success else process.stderr.decode()
 
     def call(*args, success=True):
-        result = run(binary, "--database", "java.db", *args, success=success)
+        result = run(binary, "--config", config, *args, success=success)
         return json.loads(result) if success else result
 
     def signer(stem):
@@ -43,8 +47,8 @@ def exercise(binary, java, wala, root):
 
     javac, jar = [java.with_name(name + java.suffix) for name in ("javac", "jar")]
     library, application = root / "Library.java", root / "Application.java"
-    library.write_text("public final class Library { public static void called() {} public static void unused() {} }\n")
-    application.write_text("public final class Application { public static void main(String[] args) "
+    library.write_text("public final class Library { public static void called() {} public static void unused() {} public static void initialized() {} }\n")
+    application.write_text("public final class Application { static { Library.initialized(); } public static void main(String[] args) "
                            "{ bridge(); } static void bridge() { Library.called(); } }\n")
     run("git", "init", "-q")
     run("git", "add", library, application)
@@ -58,7 +62,7 @@ def exercise(binary, java, wala, root):
     lib_jar, app_jar, fixed_jar = [root / name for name in ("library.jar", "app.jar", "fixed.jar")]
     run(jar, "--create", "--file", lib_jar, "-C", "lib", ".")
     run(jar, "--create", "--file", app_jar, "-C", "app", ".")
-    library.write_text("public final class Library { public static void called() {} }\n")
+    library.write_text("public final class Library { public static void called() {} public static void initialized() {} }\n")
     run(javac, "-proc:none", "-d", "lib", library)
     run(jar, "--create", "--file", fixed_jar, "-C", "lib", ".")
 
@@ -109,10 +113,14 @@ def exercise(binary, java, wala, root):
     def show(advisory=ADVISORY, purl=LIBRARY):
         return call("java-reachability", "show", "--target", target, "--advisory", advisory, "--purl", purl)
 
-    assert "artifact bytes differ" in record(ADVISORY, "called", artifact=fixed_jar, success=False)
-    assert "could not verify signed Java reachability evidence" in record(ADVISORY, "called", success=False, tamper=True)
+    mismatch = record(ADVISORY, "called", artifact=fixed_jar, success=False)
+    assert "artifact bytes differ" in mismatch, mismatch
+    tampered = record(ADVISORY, "called", success=False, tamper=True)
+    assert "could not verify signed Java reachability evidence" in tampered, tampered
     assert show()["function_reachability"]["status"] == "unknown"
+    start = perf_counter()
     positive = record(ADVISORY, "called")
+    positive_seconds = perf_counter() - start
     proof = positive["report"]
     assert proof["applicability"] == "publisher_mapped_exact_artifact", positive
     assert proof["source_to_artifact"] == "builder_signature_verified"
@@ -126,9 +134,40 @@ def exercise(binary, java, wala, root):
         "status": "reachable", "method": {"owner": "Library", "name": "called", "descriptor": "()V"},
         "call_path": ["Application.main([Ljava/lang/String;)V", "Application.bridge()V", "Library.called()V"],
     }, positive
+    start = perf_counter()
     scoped = record(NEGATIVE, "unused")
+    negative_seconds = perf_counter() - start
     assert scoped["report"]["function_reachability"]["status"] == "scoped_negative", scoped
     assert show(NEGATIVE)["evidence_id"] == scoped["evidence_id"]
+    start = perf_counter()
+    initializer = record("ASE-FIXTURE-INITIALIZER", "initialized")
+    initializer_seconds = perf_counter() - start
+    assert initializer["report"]["function_reachability"] == {
+        "status": "reachable", "method": {"owner": "Library", "name": "initialized", "descriptor": "()V"},
+        "call_path": ["Application.<clinit>()V", "Library.initialized()V"],
+    }, initializer["report"]["function_reachability"]
+    if compare_wala:
+        wrapper = Path(__file__).resolve().parents[1] / "providers" / "AseWala.java"
+        classpath = os.pathsep.join(str(jar) for jar in sorted(wala.glob("*.jar")))
+        for method, integrated, elapsed in (
+            ("called", positive, positive_seconds),
+            ("unused", scoped, negative_seconds),
+            ("initialized", initializer, initializer_seconds),
+        ):
+            start = perf_counter()
+            direct = run(java, "-Xmx768m", "-XX:ActiveProcessorCount=2", "--class-path", classpath,
+                         wrapper, "Application", "1", "1", "Library", method, "()V", app_jar, lib_jar)
+            direct_seconds = perf_counter() - start
+            verdict, *frames = direct.decode().splitlines()
+            status, detail = verdict.split("\t")
+            expected = integrated["report"]["function_reachability"]
+            assert status == expected["status"], (method, direct, expected)
+            if status == "reachable":
+                assert detail == "0" and frames == expected["call_path"], (method, direct, expected)
+            else:
+                assert detail == expected["reason"] and not frames, (method, direct, expected)
+            print(f"{method}: {status}; direct WALA harness {direct_seconds:.2f}s; A.S.E. {elapsed:.2f}s")
+
     unknown = record("ASE-FIXTURE-UNKNOWN", "missing")
     assert unknown["report"]["function_reachability"]["status"] == "unknown", unknown
     assert select(target, fixed) != observation
@@ -138,7 +177,7 @@ def exercise(binary, java, wala, root):
     assert show()["evidence_id"] == positive["evidence_id"]
     assert show()["report"] == proof
     select(another, lib)
-    qualify_api(binary, root, target, another, proof)
+    qualify_api(binary, root, config, target, another, proof)
 
     nested = root / "nested.jar"
     nested.write_bytes(lib_jar.read_bytes())
@@ -155,10 +194,10 @@ def exercise(binary, java, wala, root):
     assert show()["evidence_id"] == unsupported["evidence_id"]
 
 
-def qualify_api(binary, root, target, another, proof):
+def qualify_api(binary, root, config, target, another, proof):
     token = secrets.token_hex(32)
     env = dict(os.environ, ASE_API_TOKEN=token)
-    with subprocess.Popen([binary, "--database", "java.db", "serve", "--port", "0"],
+    with subprocess.Popen([binary, "--config", config, "serve", "--port", "0"],
                           cwd=root, env=env, stderr=subprocess.PIPE,
                           stdout=subprocess.DEVNULL, text=True) as server:
         try:
@@ -192,10 +231,16 @@ def main():
     parser.add_argument("ase", type=Path)
     parser.add_argument("java", type=Path)
     parser.add_argument("wala_libs", type=Path)
+    parser.add_argument("profiles", type=Path, nargs="*", help="dedicated empty database profiles with absolute TLS paths")
+    parser.add_argument("--compare-wala", action="store_true", help="compare direct WALA and A.S.E. on SQLite fixture bytecode")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as directory:
-        exercise(args.ase.resolve(), args.java.resolve(), args.wala_libs.resolve(), Path(directory))
-    print("Java deployment evidence passed reachable, scoped negative, mismatch, unsupported, rollback and authenticated API fixtures")
+    profiles = [("sqlite", '[database]\npath = "java.db"\n')]
+    profiles.extend((path.name, path.read_text(encoding="utf-8")) for path in args.profiles)
+    for label, profile in profiles:
+        with tempfile.TemporaryDirectory() as directory:
+            exercise(args.ase.resolve(), args.java.resolve(), args.wala_libs.resolve(), Path(directory),
+                     profile, args.compare_wala and label == "sqlite")
+        print(f"{label}: Java deployment evidence passed reachable, scoped negative, mismatch, unsupported, rollback and authenticated API fixtures")
 
 
 if __name__ == "__main__":

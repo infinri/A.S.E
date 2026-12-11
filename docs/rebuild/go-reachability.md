@@ -58,8 +58,10 @@ work=$(mktemp -d)
 "$JAVA_HOME/bin/java" --class-path "$WALA_LIBS/*" rust/qualification/WalaCallGraph.java "$work"
 ```
 
-The negative result is scoped to the fixture's supplied entrypoint, closed
-classpath and selected WALA model. Framework configuration, incomplete
+The negative result is scoped to the signed classpath, selected entrypoint
+and WALA model. The deployed workflow includes the entry class's JVM initializer
+if present. If WALA finds a mapped node but cannot trace it from an application
+root, the result stays unknown. Framework configuration, incomplete
 reflection models, dynamic loading and native calls can hide real paths.
 A reduced JRE without `jmods` could not build the primordial scope. WALA's
 separate JRT module reader also failed on this fixture with an already-closed
@@ -123,3 +125,27 @@ bytes and altered signed mappings, unsupported nested JARs,
 current-deployment selection, rollback, and API authorization.
 Independent qualification with publisher-issued mappings for real advisory
 and deployment pairs remains open.
+
+### Authority for a real deployment pair
+
+A publisher advisory that identifies an exact method or links to a publisher
+fix is an input to review. The published affected range and the exact method
+identity still need verification against the affected artifact. SAP Project KB
+supplies independently curated links from advisories to fix commits. A fix
+link can corroborate the source review. It supplies neither a publisher
+signature over the JVM method mapping nor the digest of a deployed artifact.
+[Project KB and Eclipse Steady](https://github.com/SAP/project-kb/blob/main/docs/faq.md)
+
+For the build side, a publisher-authenticated build attestation can bind a
+source revision to an artifact digest. An independently reproduced build
+that matches the published artifact byte for byte can corroborate that
+relationship. Maven documents how to compare a rebuild with the reference
+artifact in Central. Each deployment still needs a verified deployed
+inventory and its exact entrypoint and runtime artifacts.
+[Maven reproducible-build procedure](https://maven.apache.org/guides/mini/guide-reproducible-builds.html)
+
+A.S.E. has no qualified real affected and fixed deployment pair with both
+method authority and build evidence. Keep that gap open alongside the
+currently unsupported deployment layouts. An operator can replay the
+first-party fixture using dedicated test profiles to verify the storage
+and API behavior on the four database engines.
