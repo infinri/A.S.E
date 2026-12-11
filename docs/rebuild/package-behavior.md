@@ -147,5 +147,11 @@ Use empty disposable databases with verified TLS for server profiles. The
 fixture always runs SQLite. The transport option uses OpenSSL and a loopback
 TLS webhook to exercise notification routing, suppression and delivery.
 The dashboard option uses Playwright Chromium and exercises the embedded
-operator forms. Populate test data for all three package behavior tables
-when qualifying portable transfer.
+operator forms. The populated transfer fixture includes all three package behavior tables.
+
+The Linux x86-64 qualification passed on SQLite, PostgreSQL 17.12, MySQL
+8.4.9 and MariaDB 11.4.10, with verified TLS for the three servers and the
+webhook. The portable receipt preserved 16 populated tables across five
+transfers, including interrupted SQLite recovery. A separate Chromium run
+exercised import, review submission and disconnect from the embedded dashboard.
+The organization fixture checked two isolated databases and distinct credentials.
