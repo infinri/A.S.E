@@ -142,6 +142,20 @@ pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
         };
         local_providers.insert(provider.name(), check);
     }
+    if let Some((path, digest)) = config.providers.binary_signature_launcher() {
+        let check = match crate::discovery::verify_provider(
+            path,
+            digest,
+            crate::binary_identification::PROVIDER,
+        ) {
+            Ok(()) => json!({"status": "verified", "scope": "launcher_digest"}),
+            Err(_) => {
+                checks_passed = false;
+                json!({"status": "failed", "action": "Check the configured binary signature launcher and its SHA-256."})
+            }
+        };
+        local_providers.insert(crate::binary_identification::PROVIDER, check);
+    }
     Report {
         checks_passed,
         database: db,

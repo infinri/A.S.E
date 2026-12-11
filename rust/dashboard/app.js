@@ -151,12 +151,52 @@ async function detail() {
           .map(c => ({component: c.name, reference: c.bom_ref, identity_evidence: c.identification_evidence,
             provider_evidence: c.syft_evidence, hashes: c.hashes, version: c.version}));
         if (identification.length) evidence(inventoryView, "Component identification evidence", identification);
+        if (!offset && inventory.inventory.binary_identification) {
+          evidence(inventoryView, "Binary signature evidence", inventory.inventory.binary_identification);
+        }
         if (offset > 0) button(inventoryView, "Previous components", () => inventoryPage(offset - 50));
         if (offset + 50 < components.length) button(inventoryView, "Next components", () => inventoryPage(offset + 50));
       }
       inventoryPage(0);
       dependencyGraph(container, target, inventory.snapshot, current);
     } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
+    const maven = (inventory?.inventory?.components || []).filter(component => component.purl?.startsWith("pkg:maven/"));
+    if (inventory?.snapshot?.provenance?.context === "deployed" && maven.length) {
+      const java = document.createElement("details"), heading = document.createElement("summary");
+      heading.textContent = "Java reachability";
+      const form = document.createElement("form"), advisory = document.createElement("input");
+      advisory.required = true;
+      advisory.maxLength = 128;
+      const advisoryLabel = document.createElement("label");
+      advisoryLabel.textContent = "Mapped advisory";
+      advisoryLabel.append(advisory);
+      const selectedPackage = document.createElement("select"), packageLabel = document.createElement("label");
+      packageLabel.textContent = "Maven package";
+      for (const purl of new Set(maven.map(component => component.purl))) selectedPackage.add(new Option(purl));
+      packageLabel.append(selectedPackage);
+      const submit = document.createElement("button"), result = document.createElement("div");
+      submit.textContent = "Show reachability";
+      form.append(advisoryLabel, packageLabel, submit);
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        submit.disabled = true;
+        try {
+          const query = new URLSearchParams({advisory: advisory.value, purl: selectedPackage.value});
+          const report = await api("targets/" + target + "/java-reachability?" + query);
+          if (current === generation) {
+            result.replaceChildren();
+            const status = report.report?.function_reachability?.status || report.function_reachability?.status;
+            evidence(result, "Method reachability · " + status, report);
+          }
+        } catch (error) {
+          if (current === generation) el("status").textContent = error.message;
+        } finally {
+          submit.disabled = false;
+        }
+      });
+      java.append(heading, form, result);
+      container.append(java);
+    }
     const findings = document.createElement("section"); container.append(findings);
     const history = document.createElement("section"); container.append(history);
     let historyRequest = 0;
@@ -190,6 +230,11 @@ async function detail() {
           const query = new URLSearchParams({advisory: row.advisory_id, purl: row.purl});
           const plan = await api("targets/" + target + "/remediation-plan?" + query);
           if (current === generation) evidence(history, "Dependency update plan", plan);
+        });
+        if (row.purl?.startsWith("pkg:maven/")) button(action, "Java reachability", async () => {
+          const query = new URLSearchParams({advisory: row.advisory_id, purl: row.purl});
+          const report = await api("targets/" + target + "/java-reachability?" + query);
+          if (current === generation) evidence(history, "Java reachability for " + row.advisory_id, report);
         });
         const exceptions = document.createElement("span");
         async function showExceptions(after = 0) {

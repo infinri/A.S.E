@@ -2,6 +2,7 @@ pub mod advisory;
 pub mod api_audit;
 pub(crate) mod bulk;
 pub mod exceptions;
+pub mod java_reachability;
 pub mod lifecycle;
 pub mod notifications;
 pub mod package_behavior;
@@ -13,7 +14,7 @@ pub mod exposure;
 pub mod mysql;
 pub mod postgres;
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
@@ -157,8 +158,6 @@ pub(crate) async fn read_inventory(
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self> {
-        // Canonicalize after creating the file so alternative paths to the same
-        // database use the same migration lock.
         let creation = private_open_options().create_new(true).open(path);
         if let Err(error) = creation
             && error.kind() != ErrorKind::AlreadyExists
@@ -171,9 +170,6 @@ impl Store {
             .with_context(|| format!("could not resolve database {}", path.display()))?;
         ensure!(path.is_file(), "database path must be a regular file");
 
-        // SQLx's SQLite migrator does not lock competing processes by itself.
-        // Keep the file handle alive until SQLite completely applies migrations.
-        let _lock = lock_migrations(&path).await?;
         let options = SqliteConnectOptions::new().filename(&path);
         Self::connect(options)
             .await
@@ -189,7 +185,26 @@ impl Store {
             .connect_with(options)
             .await?;
 
-        MIGRATOR.run(&pool).await?;
+        // SQLx does not serialize SQLite migrators. Take the database's write
+        // lock before reading migration history. SQLx applies each migration
+        // in a savepoint within this transaction.
+        let mut connection = pool.acquire().await?;
+        sqlx::query("PRAGMA busy_timeout = 15000")
+            .execute(&mut *connection)
+            .await?;
+        {
+            use sqlx::Connection;
+            let mut migration = connection
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .context("could not begin SQLite schema migration")?;
+            MIGRATOR.run_direct(None, &mut *migration, false).await?;
+            migration.commit().await?;
+        }
+        sqlx::query("PRAGMA busy_timeout = 5000")
+            .execute(&mut *connection)
+            .await?;
+        drop(connection);
         Ok(Self { pool })
     }
 
@@ -499,31 +514,6 @@ fn private_open_options() -> OpenOptions {
     options
 }
 
-async fn lock_migrations(path: &Path) -> Result<File> {
-    let mut lock_path = path.as_os_str().to_os_string();
-    lock_path.push(".migrate.lock");
-    let lock = private_open_options()
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .context("could not open the SQLite migration lock")?;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            match lock.try_lock() {
-                Ok(()) => return Ok(lock),
-                Err(TryLockError::WouldBlock) => {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-                Err(TryLockError::Error(error)) => {
-                    return Err(error).context("could not acquire the SQLite migration lock");
-                }
-            }
-        }
-    })
-    .await
-    .context("timed out waiting for the SQLite migration lock")?
-}
-
 fn validate_server_url(dsn: &str, schemes: &[&str], invalid: &'static str) -> Result<reqwest::Url> {
     ensure!(dsn.len() <= 4096, invalid);
     let url = reqwest::Url::parse(dsn).map_err(|_| anyhow::anyhow!(invalid))?;
@@ -546,6 +536,39 @@ mod tests {
 
     async fn memory_store() -> Result<Store> {
         Store::connect(SqliteConnectOptions::new().in_memory(true)).await
+    }
+
+    #[tokio::test]
+    async fn failed_schema_upgrade_rolls_back_schema_and_history() -> Result<()> {
+        use sqlx::{Connection, SqliteConnection};
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("inventory.db");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await?;
+
+        // Force migration 2 to fail after migration 1 has completed.
+        sqlx::query("CREATE TABLE provider_scans (sentinel INTEGER)")
+            .execute(&mut connection)
+            .await?;
+        let error = Store::open(&path)
+            .await
+            .err()
+            .context("upgrade should fail")?;
+        assert!(format!("{error:#}").contains("table provider_scans already exists"));
+        let tables: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+                .fetch_all(&mut connection)
+                .await?;
+        assert_eq!(tables, ["provider_scans"]);
+
+        sqlx::query("DROP TABLE provider_scans")
+            .execute(&mut connection)
+            .await?;
+        assert!(Store::open(&path).await?.list_targets().await?.is_empty());
+        Ok(())
     }
 
     #[tokio::test]

@@ -356,6 +356,7 @@ pub(crate) struct Activation {
     pub advisory: String,
     pub package_purl: Option<String>,
     evidence: Option<PinnedEvidence>,
+    pub java_reachability_evidence: Option<i64>,
     approved_by: String,
     evidence_reference: String,
     expires_at: String,
@@ -392,6 +393,12 @@ struct ProviderEvidence {
     vex_signature_hex: Option<String>,
 }
 
+pub(crate) struct DeploymentEvidence<'a> {
+    pub inventory: Option<&'a [u8]>,
+    pub portfolio: Option<&'a crate::store::exposure::ConfirmedExposure>,
+    pub java: Option<&'a Value>,
+}
+
 impl Activation {
     pub(crate) fn uses_portfolio(&self) -> bool {
         serde_json::from_str::<Policy>(&self.policy).is_ok_and(|p| p.uses_portfolio())
@@ -402,15 +409,22 @@ impl Activation {
         scan: &StoredScan,
         now: i64,
         advisory: &crate::providers::Advisory,
-        inventory: Option<&[u8]>,
-        portfolio: Option<&crate::store::exposure::ConfirmedExposure>,
+        evidence: DeploymentEvidence<'_>,
         baseline: &mut Assessment,
     ) -> Value {
+        let DeploymentEvidence {
+            inventory,
+            portfolio,
+            java,
+        } = evidence;
         let digest = format!("{:x}", Sha256::digest(self.policy.as_bytes()));
         let mut review = json!({"target":self.target,"observation":self.observation,"advisory":self.advisory,
             "approved_by":self.approved_by,"evidence_reference":self.evidence_reference,"expires_at":self.expires_at,
             "context":self.context,"policy_sha256":digest,"package_purl":self.package_purl,
             "evidence_sha256":self.evidence.as_ref().map(|p| &p.sha256)});
+        if let Some(id) = self.java_reachability_evidence {
+            review["java_reachability_evidence"] = json!(id);
+        }
         review["binding_sha256"] = json!(format!("{:x}", Sha256::digest(review.to_string())));
         let checked = || -> Result<Value> {
             ensure!(
@@ -448,6 +462,29 @@ impl Activation {
             if policy.uses_portfolio() {
                 context.portfolio = portfolio.cloned();
             }
+            if let Some(id) = self.java_reachability_evidence {
+                let purl = self
+                    .package_purl
+                    .as_deref()
+                    .context("Java evidence requires an exact package URL")?;
+                let java =
+                    java.context("approved Java evidence does not match the deployed observation")?;
+                let report = &java["report"];
+                ensure!(
+                    java["evidence_id"] == id
+                        && report["target"] == self.target
+                        && report["snapshot"] == scan.snapshot_id
+                        && report["observation"] == self.observation
+                        && report["purl"] == purl
+                        && report["advisory"].as_str().is_some_and(|id| {
+                            advisory.id == id || advisory.aliases.iter().any(|alias| alias == id)
+                        }),
+                    "approved Java evidence does not match the selected package and advisory"
+                );
+                if report["function_reachability"]["status"] == "reachable" {
+                    context.reachable = Some(true);
+                }
+            }
             let Some(pinned) = &self.evidence else {
                 return evaluate(&policy, &context, baseline, &Value::Null, &Value::Null);
             };
@@ -480,6 +517,10 @@ impl Activation {
             }
             context.mission = bundle.mission;
             if bundle.govulncheck.is_some() {
+                ensure!(
+                    self.java_reachability_evidence.is_none(),
+                    "a package can select one reachability provider"
+                );
                 let id = bundle
                     .go_advisory
                     .as_deref()
@@ -520,7 +561,13 @@ impl Activation {
             )
         };
         match checked() {
-            Ok(decision) => {
+            Ok(mut decision) => {
+                if let Some(java) = java.filter(|_| self.java_reachability_evidence.is_some()) {
+                    decision["java_reachability"] = json!({
+                        "evidence_id":java["evidence_id"],
+                        "function_reachability":java["report"]["function_reachability"],
+                    });
+                }
                 baseline.apply_business_priority(decision["priority"].as_str());
                 json!({"status":"evaluated","review":review,"decision":decision})
             }
@@ -738,8 +785,11 @@ mod tests {
                 &scan,
                 1,
                 a,
-                Some(&serde_json::to_vec(i)?),
-                None,
+                DeploymentEvidence {
+                    inventory: Some(&serde_json::to_vec(i)?),
+                    portfolio: None,
+                    java: None,
+                },
                 &mut baseline,
             );
             Ok((decision, baseline.urgent_rank()))
@@ -764,6 +814,82 @@ mod tests {
                 .unwrap()
                 .contains("OSV advisory")
         );
+        Ok(())
+    }
+    #[test]
+    fn deployment_applies_only_approved_positive_java_evidence() -> Result<()> {
+        let package = "pkg:maven/example.fixture/library@1";
+        let inventory = json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+            "components":[{"type":"library","name":"library","version":"1","purl":package}]});
+        let inventory = serde_json::to_vec(&inventory)?;
+        let policy = json!({"version":"java-fixture","rules":[
+            {"name":"reviewed path to mapped method","priority":"p1","when":{"reachable":true}}
+        ]});
+        let activation: Activation = serde_json::from_value(json!({
+            "target":12,"observation":32,"advisory":"OSV-SYNTHETIC","package_purl":package,
+            "java_reachability_evidence":7,"approved_by":"fixture","evidence_reference":"review/7",
+            "expires_at":"2100-01-01T00:00:00Z","policy":policy.to_string(),"context":{}
+        }))?;
+        let scan = StoredScan {
+            id: 1,
+            snapshot_id: 4,
+            provider: "OSV".into(),
+            report: vec![],
+            completed_at: "".into(),
+            current_inventory: true,
+            current_provenance: true,
+            provenance: Provenance {
+                id: 32,
+                origin: "import".into(),
+                context: "deployed".into(),
+                first_recorded_at: "".into(),
+            },
+        };
+        let advisory = Advisory {
+            id: "OSV-SYNTHETIC".into(),
+            aliases: vec!["ASE-JAVA-FIXTURE".into()],
+            modified: "".into(),
+            withdrawn: None,
+            severity: vec![],
+        };
+        let assess = |java: Option<&Value>| -> Result<_> {
+            let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
+            let decision = activation.apply(
+                &scan,
+                1,
+                &advisory,
+                DeploymentEvidence {
+                    inventory: Some(&inventory),
+                    portfolio: None,
+                    java,
+                },
+                &mut baseline,
+            );
+            Ok((decision, baseline.urgent_rank()))
+        };
+        let mut proof = json!({"evidence_id":7, "report":{
+            "target":12,"snapshot":4,"observation":32,"advisory":"ASE-JAVA-FIXTURE","purl":package,
+            "function_reachability":{"status":"reachable"}
+        }});
+        let (result, priority) = assess(Some(&proof))?;
+        assert_eq!(priority, Some(1));
+        assert_eq!(result["decision"]["java_reachability"]["evidence_id"], 7);
+        proof["report"]["function_reachability"]["status"] = json!("scoped_negative");
+        let (result, priority) = assess(Some(&proof))?;
+        assert_eq!(priority, None);
+        assert!(result["decision"]["evidence"]["reachable"].is_null());
+        proof["report"]["function_reachability"]["status"] = json!("reachable");
+        for (field, value) in [
+            ("observation", json!(99)),
+            ("purl", json!("pkg:maven/example.fixture/library@2")),
+        ] {
+            let mut different = proof.clone();
+            different["report"][field] = value;
+            let (result, priority) = assess(Some(&different))?;
+            assert_eq!(priority, None);
+            assert_eq!(result["status"], "unapplied");
+        }
+        assert_eq!(assess(None)?.0["status"], "unapplied");
         Ok(())
     }
 }

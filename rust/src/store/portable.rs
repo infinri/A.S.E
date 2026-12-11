@@ -43,6 +43,10 @@ const TABLES: &[(&str, &str)] = &[
         "package_behavior_deliveries",
         "id evidence_id target_id observation_id requires_review destination idempotency_key state attempts queued_at next_attempt_at lease_expires_at finished_at last_outcome",
     ),
+    (
+        "java_reachability",
+        "id observation_id selector_digest recorded_at report",
+    ),
     ("advisory_evaluations", "id scan_id report evaluated_at"),
     (
         "advisory_occurrences",
@@ -113,7 +117,7 @@ enum Kind {
 
 fn kind(column: &str) -> Kind {
     match column {
-        "digest" | "raw" | "report" | "fixed_purls" => Kind::Bytes,
+        "digest" | "raw" | "report" | "fixed_purls" | "selector_digest" => Kind::Bytes,
         "created_at" | "first_recorded_at" | "completed_at" | "evaluated_at" | "resolved_at" => {
             Kind::Timestamp
         }

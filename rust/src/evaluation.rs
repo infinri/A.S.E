@@ -201,8 +201,11 @@ pub async fn evaluate<'a>(
                     &scan,
                     observed_at_signed,
                     entry.advisory,
-                    None,
-                    exposure.as_ref(),
+                    crate::risk_policy::DeploymentEvidence {
+                        inventory: None,
+                        portfolio: exposure.as_ref(),
+                        java: None,
+                    },
                     assessment,
                 ),
                 _ => duplicate(),
@@ -217,12 +220,29 @@ pub async fn evaluate<'a>(
                         deployment_inventory =
                             Some(store.inventory_for_snapshot(scan.snapshot_id).await?);
                     }
+                    let java = match binding.java_reachability_evidence {
+                        Some(id) => {
+                            crate::java_reachability::for_policy(
+                                store,
+                                scan.provenance.id,
+                                id,
+                                std::iter::once(entry.advisory.id.as_str())
+                                    .chain(entry.advisory.aliases.iter().map(String::as_str)),
+                                purl,
+                            )
+                            .await?
+                        }
+                        None => None,
+                    };
                     binding.apply(
                         &scan,
                         observed_at_signed,
                         entry.advisory,
-                        deployment_inventory.as_deref(),
-                        exposure.as_ref(),
+                        crate::risk_policy::DeploymentEvidence {
+                            inventory: deployment_inventory.as_deref(),
+                            portfolio: exposure.as_ref(),
+                            java: java.as_ref(),
+                        },
                         &mut effective,
                     )
                 }

@@ -139,6 +139,7 @@ impl Credential {
                 | "graph"
                 | "lifecycle"
                 | "risk-history"
+                | "java-reachability"
                 | "correlation"
                 | "remediation-plan"
         ) && target

@@ -21,8 +21,8 @@ def prepare(binary, output, root=None, notices=()):
         files.append((root / "rust/packaging" / supervisor, supervisor))
     exporter = root / "bin/ase-export-evidence"
     runner = root / "bin/ase-run-renovate"
-    extras = [root / "SECURITY.md", exporter, runner, root / "rust/integrations/oauth2-proxy.yaml",
-              root / "rust/integrations/oauth2-proxy-operator.yaml"]
+    extras = [root / "SECURITY.md", exporter, runner, root / "bin/ase-cve-binary-tool.py",
+              root / "rust/integrations/oauth2-proxy.yaml", root / "rust/integrations/oauth2-proxy-operator.yaml"]
     if system == "linux":
         extras.extend(sorted((root / "rust/integrations/systemd").glob("*.service")))
     files.extend((p, p.relative_to(root).as_posix()) for p in extras if p.is_file())

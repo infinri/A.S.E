@@ -45,7 +45,9 @@ def main():
                 INSERT INTO inventory_snapshots(id,target_id,digest,raw,component_count)
                     VALUES (402,401,zeroblob(32),X'00ff00ff',1);
                 INSERT INTO inventory_observations(id,snapshot_id,origin,context)
-                    VALUES (403,402,'import','declared');
+                    VALUES (403,402,'import','deployed');
+                INSERT INTO java_reachability (id,observation_id,selector_digest,recorded_at,report)
+                    VALUES (414,403,zeroblob(32),1800000000,X'7b7d');
                 INSERT INTO inventory_heads VALUES (401,zeroblob(32),403,7,1800000000);
                 INSERT INTO provider_scans(id,snapshot_id,observation_id,provider,report)
                     VALUES (404,402,403,'osv',X'0001ff'),(405,402,403,'grype',X'ff02');
@@ -161,7 +163,7 @@ def main():
         expected = run(src, "migrate-database", "--to-config", dst)
         if args.scale:
             print(f"Transferred 8,192 additional targets and 128 MiB in {time.monotonic()-start:.2f}s", flush=True)
-        assert len(expected) == 16 and all(v["rows"] for v in expected.values())
+        assert len(expected) == 17 and all(v["rows"] for v in expected.values())
         prev = dst
         for target in [*args.profiles, profile("final")]:
             evidence = run(prev, "migrate-database", "--to-config", target)

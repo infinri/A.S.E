@@ -26,7 +26,7 @@ The first replay returned three matching findings, including one called-symbol f
 
 ## Coverage outside Go
 
-OSV-Scanner also offers experimental Rust call analysis. It builds the project, including dependency build scripts, and reads DWARF information from the binary. Its documented exclusions include procedural macros, dynamically linked dependencies and dependencies linking non-Rust code. Its JSON groups can contain advisory-specific call results. Dependency presence alone supplies no call evidence. A.S.E.'s passive Git acquisition never builds the repository, and the current deployed-policy adapter accepts the Go source-symbol protocol only. A Rust deployment therefore remains unknown in that policy. [OSV-Scanner source analysis](https://google.github.io/osv-scanner/usage/scan-source) · [Provider output contract](https://google.github.io/osv-scanner/output/)
+OSV-Scanner also offers experimental Rust call analysis. It builds the project, including dependency build scripts, and reads DWARF information from the binary. Its documented exclusions include procedural macros, dynamically linked dependencies and dependencies linking non-Rust code. Its JSON groups can contain advisory-specific call results. Dependency presence alone supplies no call evidence. A.S.E.'s passive Git acquisition never builds the repository, and the Go and Java evidence adapters cover their respective source and bytecode protocols. A Rust deployment remains unknown in reachability policy. [OSV-Scanner source analysis](https://google.github.io/osv-scanner/usage/scan-source) · [Provider output contract](https://google.github.io/osv-scanner/output/)
 
 The separate [Semgrep report inspector](semgrep-reachability.md) exposes dependency-bound source pattern evidence for JavaScript, TypeScript, Python, Java, PHP, C#, Rust and Ruby in the qualified fixtures. Establishing function-level call paths for a deployed build requires an authorized result that identifies the analysis mode, advisory, exact package and build. The Semgrep inspector does not feed the deployed policy. The competitive matrix also tracks Mend and Endor Labs, which still require authorized provider output for qualification. [Provider comparison](competitors.md)
 
@@ -63,8 +63,63 @@ classpath and selected WALA model. Framework configuration, incomplete
 reflection models, dynamic loading and native calls can hide real paths.
 A reduced JRE without `jmods` could not build the primordial scope. WALA's
 separate JRT module reader also failed on this fixture with an already-closed
-stream, so the rehearsal uses the full JDK. The remaining deployment work
-requires artifact and inventory binding, an advisory-to-method mapping keyed
-to the component coordinate and version, coverage handling and tests with
-real advisory-labelled builds. Both this trial and the OSV-Scanner evaluation
-leave V3-03 partial.
+stream, so the rehearsal uses the full JDK. The deployed workflow below adds signed mapping, build and inventory binding.
+Tests with publisher-issued advisory mappings for actual deployments remain open.
+
+### Record Java evidence for a deployed inventory
+
+Use the full JDK and pinned WALA dependencies above. The deployed CycloneDX
+inventory must identify the application subject and each runtime library
+using a canonical Maven purl, exact version and a single SHA-256. Supply the
+library JARs in the signed runtime classpath order. The JDK runs WALA against
+staged bytes. The application and library classes are analyzed without
+execution.
+
+Use a trusted source for each detached Ed25519 signature over the exact JSON
+bytes. The mapping document uses `ase.maven-advisory-methods.v1` and records
+`advisory`, `advisory_reference`, `purl`, `library_sha256` and an array of
+`methods`. Each method names the JVM `owner`, `name` and `descriptor`.
+The build document uses `ase.java-build.v1` and records `source_repository`,
+`source_revision`, `entrypoint_class`, `application` and `libraries`.
+The application and each library record their Maven `purl` and `sha256`.
+The CLI accepts raw public keys as 64 hex digits and raw detached signatures
+as 64-byte files.
+
+```sh
+ase java-reachability record --target 12 --observation 32 \
+  --java "$JAVA_HOME/bin/java" --wala-libs "$WALA_LIBS" \
+  --application application.jar --library dependency.jar \
+  --mapping methods.json --mapping-signature methods.sig --publisher-key "$PUBLISHER_KEY" \
+  --build-manifest build.json --build-signature build.sig --builder-key "$BUILDER_KEY"
+
+ase java-reachability show --target 12 --advisory "$ADVISORY" --purl "$PACKAGE_PURL"
+```
+
+The receipt stores the signed statements, signature bytes, trust-anchor
+fingerprints, source revision, artifact digests, selected inventory digest
+and exact observation alongside the method result. Caller-supplied trust
+anchors establish authority for this invocation. The API route
+`GET /api/targets/{target}/java-reachability?advisory=…&purl=…` and the
+dashboard's Java reachability panel retrieve evidence for the selected
+deployed inventory. A receipt for the same observation becomes visible
+again when a rollback reselects it.
+
+An approved, unexpired package-scoped business risk binding can reference the
+stored receipt using `java_reachability_evidence`. The binding must match the
+target, deployed observation, affected package, and advisory or its published
+alias. A positive path satisfies a `reachable` rule. Scoped negative,
+unknown, and unsupported results leave the risk input unknown. The receipt
+preserves all results for review.
+
+```sh
+cargo build --locked
+python3 rust/qualification/java_reachability.py target/debug/ase "$JAVA_HOME/bin/java" "$WALA_LIBS"
+cargo test --locked --bin ase deployment_applies_only_approved_positive_java_evidence
+```
+
+The fixture signs harmless first-party builds and method maps. It checks
+transitive positive and scoped-negative results, rejection of mismatched JAR
+bytes and altered signed mappings, unsupported nested JARs,
+current-deployment selection, rollback, and API authorization.
+Independent qualification with publisher-issued mappings for real advisory
+and deployment pairs remains open.

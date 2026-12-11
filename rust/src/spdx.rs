@@ -89,6 +89,7 @@ pub fn parse_spdx(raw: &[u8]) -> Result<Inventory> {
             })
             .collect(),
         subject,
+        binary_identification: None,
         components,
         dependencies,
         service_refs: HashSet::new(),

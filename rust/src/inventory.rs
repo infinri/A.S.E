@@ -19,6 +19,8 @@ pub struct Inventory {
     pub timestamp: Option<String>,
     pub generators: Vec<Generator>,
     pub subject: Option<Component>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_identification: Option<crate::binary_identification::Report>,
     pub components: Vec<Component>,
     pub dependencies: Option<Vec<Dependency>>,
     #[serde(skip)]
@@ -133,12 +135,14 @@ pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
     let mut components = Vec::new();
     let mut refs = HashSet::new();
     let mut subject = None;
+    let mut binary_identification = None;
     let mut timestamp = None;
     let mut generators = Vec::new();
     if let Some(metadata) = bom.metadata {
         timestamp = metadata.timestamp.map(|value| value.to_string());
         generators = metadata.tools.map(normalize_generators).unwrap_or_default();
         if let Some(root) = metadata.component {
+            binary_identification = crate::binary_identification::from_subject(&root);
             collect_component(root, None, &mut refs, &mut components)?;
             subject = Some(components.remove(0));
         }
@@ -173,6 +177,7 @@ pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
         timestamp,
         generators,
         subject,
+        binary_identification,
         components,
         dependencies,
         service_refs,

@@ -3,6 +3,7 @@
 mod api;
 mod artifact;
 mod behavior;
+mod binary_identification;
 mod ci;
 mod config;
 mod correlation;
@@ -18,6 +19,7 @@ mod input;
 mod intelligence;
 mod inventory;
 mod inventory_policy;
+mod java_reachability;
 mod notify;
 mod onboarding;
 mod operator_gateway;
@@ -189,6 +191,11 @@ enum Command {
     VerifyArtifact(artifact::Options),
     /// Inspect Go reachability evidence in a saved govulncheck JSON stream.
     Reachability(reachability::Options),
+    /// Record or inspect deployed Java bytecode reachability.
+    JavaReachability {
+        #[command(subcommand)]
+        command: java_reachability::Command,
+    },
     /// Inspect Semgrep reachability evidence in a saved Supply Chain JSON report.
     SemgrepReachability(reachability_semgrep::Options),
     /// Simulate the CISA Coordinator decision from a saved public CVE record.
@@ -851,7 +858,14 @@ async fn run(cli: Cli) -> Result<()> {
             Some(path) => (source_kind.unwrap_or_default(), path),
             None => discovery::resolve_registered_source(&registered_source)?,
         };
-        let raw = discovery::discover_local(source_kind, &path, syft, syft_sha256, None).await?;
+        let raw = discovery::discover_configured_local(
+            source_kind,
+            &path,
+            syft,
+            syft_sha256,
+            &config.providers,
+        )
+        .await?;
         return save_inventory(
             store,
             target,
@@ -875,6 +889,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Findings { .. }
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
+            | Command::JavaReachability { .. }
             | Command::Exposure(_)
             | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
@@ -900,6 +915,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Findings { .. }
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
+            | Command::JavaReachability { .. }
             | Command::Exposure(_)
             | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
@@ -1008,6 +1024,9 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             print_json(&store::exceptions::execute(store, command).await?)
         }
         Command::Audit { after } => print_json(&store.audit_events(after).await?),
+        Command::JavaReachability { command } => {
+            print_json(&java_reachability::execute(store, command).await?)
+        }
         Command::RiskHistory { target, after } => {
             print_json(&store.risk_history(target, after).await?)
         }

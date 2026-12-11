@@ -13,6 +13,24 @@ import tempfile
 from zipfile import ZipFile, ZipInfo
 
 
+def write_maven_archive(path, versions, class_bytes=None):
+    with ZipFile(path, "w") as archive:
+        archive.writestr(ZipInfo("META-INF/MANIFEST.MF"), "Manifest-Version: 1.0\n\n")
+        for version in versions:
+            nested = BytesIO()
+            with ZipFile(nested, "w") as jar:
+                jar.writestr(ZipInfo("META-INF/MANIFEST.MF"),
+                             f"Manifest-Version: 1.0\nImplementation-Version: {version}\n\n")
+                if class_bytes is not None:
+                    jar.writestr(ZipInfo("org/example/Fixture.class"), class_bytes)
+                jar.writestr(ZipInfo("META-INF/maven/org.example/binary-evidence/pom.properties"),
+                             f"groupId=org.example\nartifactId=binary-evidence\nversion={version}\n")
+                jar.writestr(ZipInfo("META-INF/maven/org.example/binary-evidence/pom.xml"),
+                             "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                             f"<artifactId>binary-evidence</artifactId><version>{version}</version></project>")
+            archive.writestr(ZipInfo(f"BOOT-INF/lib/binary-evidence-{version}.jar"), nested.getvalue())
+
+
 def compare_trivy(trivy, cache, work, cases):
     """Compare the providers on the exact bytes already inspected through A.S.E."""
     summaries = {}
@@ -94,20 +112,6 @@ def qualify(binary, syft, digest, trivy=None, trivy_digest=None, trivy_cache=Non
                               "elf-binary-package-cataloger"))
         else:
             unlabelled.write_bytes(b"ASE inventory fixture with no package metadata\0")
-        def write_maven_archive(path, versions):
-            with ZipFile(path, "w") as archive:
-                archive.writestr(ZipInfo("META-INF/MANIFEST.MF"), "Manifest-Version: 1.0\n\n")
-                for version in versions:
-                    nested = BytesIO()
-                    with ZipFile(nested, "w") as jar:
-                        jar.writestr(ZipInfo("META-INF/MANIFEST.MF"),
-                                     f"Manifest-Version: 1.0\nImplementation-Version: {version}\n\n")
-                        jar.writestr(ZipInfo("META-INF/maven/org.example/binary-evidence/pom.properties"),
-                                     f"groupId=org.example\nartifactId=binary-evidence\nversion={version}\n")
-                        jar.writestr(ZipInfo("META-INF/maven/org.example/binary-evidence/pom.xml"),
-                                     "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
-                                     f"<artifactId>binary-evidence</artifactId><version>{version}</version></project>")
-                    archive.writestr(ZipInfo(f"BOOT-INF/lib/binary-evidence-{version}.jar"), nested.getvalue())
 
         archive = work / "packaged.jar"
         write_maven_archive(archive, ["1.2.3"])
