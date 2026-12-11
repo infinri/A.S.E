@@ -48,3 +48,43 @@ curl -fsS https://storage.googleapis.com/ossf-malware-analysis-results/pypi/djan
 printf '%s  %s\n' 47235f1e2b42d31bd9f096ba9a0484b24494b613678b96b563db523d3db6034c django-4.1.3.json | sha256sum -c
 ase package-observations --report django-4.1.3.json --purl 'pkg:pypi/django@4.1.3'
 ```
+
+### Replay original receipts across five registries
+
+The OpenSSF npm receipt for axios 0.15.1 predates the `Delete` field. A.S.E.
+preserves read and write counts and leaves the deletion count unknown when any
+file record lacks that field. The PyPI receipt for requests 2.32.3 reported a
+failed execute phase with partial observations. Its failed status and observed
+counts are both retained. Neither receipt contains a deployable artifact digest
+or a maliciousness determination.
+
+```sh
+reports=$(mktemp -d)
+base=https://storage.googleapis.com/ossf-malware-analysis-results
+curl -fsS "$base/npm/axios/0.15.1.json" -o "$reports/npm-axios-0.15.1.json"
+curl -fsS "$base/pypi/requests/2.32.3.json" -o "$reports/pypi-requests-2.32.3.json"
+curl -fsS "$base/rubygems/rake/13.2.0.json" -o "$reports/rubygems-rake-13.2.0.json"
+curl -fsS "$base/crates.io/serde/1.0.145.json" -o "$reports/crates.io-serde-1.0.145.json"
+curl -fsS "$base/packagist/monolog/monolog/2.11.0.json" -o "$reports/packagist-monolog-monolog-2.11.0.json"
+python3 rust/qualification/package_observations.py target/debug/ase "$reports"
+```
+
+The [replay script](../../rust/qualification/package_observations.py) checks
+the original report digests, exact package bindings, successful, failed and
+absent phases, legacy field coverage and rejection of wrong versions. All five
+replays passed on Linux x86-64. Organization persistence, policy, review and
+notification decisions remain part of V3-04.
+
+A separate first-party PyPI fixture produced one GuardDog 3.2.0
+`capability-filesystem-delete` heuristic for an ordinary cleanup function
+containing `path.unlink(missing_ok=True)`. A companion fixture using only
+`path.exists()` produced zero matches for that rule. A.S.E. preserved the
+operator-asserted subject scope and identified the finding as a source
+heuristic. GuardDog read the local fixture files without running them.
+The host lacked GuardDog's kernel sandbox. The test used its unsandboxed
+mode only on these two first-party files.
+
+The existing notification and exception tables reference advisory
+evaluations and occurrences. Direct OSV MAL records can already follow
+that lifecycle. Behavioral observations require separate review state and
+an auditable route into organization policy, prioritization and notification.

@@ -153,3 +153,42 @@ A disposable user unit using the packaged Linux service definition ran
 mode 0600. The active unit reported UMask 0077 and NoNewPrivileges. Killing
 its worker process caused systemd to restart it with a new process ID. The
 unit was stopped and removed after the trial.
+
+## PR #37 merged candidate rehearsal
+
+The native [PR #37 qualification](https://github.com/infinri/A.S.E/actions/runs/48629212182)
+completed candidate packaging, native installation and signed upgrade and
+restore on the five supported configurations. The PR head and the merge
+commit have the same source tree
+`6489194bcbf07b298dac27a8855a9ce4599377dc`. The workflow signatures use
+disposable keys. The exact-merge runs are linked in the
+[engineering matrix](engineering-completion.md#integrated-baseline).
+
+On Linux x86-64, the clean worktree at merge commit
+`36f29db6a8a3d039d0382acd335a0ddb33a9420a` produced the following local
+candidate:
+
+| Item | SHA-256 |
+| --- | --- |
+| Native archive | `64e63f3b3955fd9150a83b1eec47caaa7d205b62ed802ffe075e0cac7d1b9142` |
+| Build inventory | `f2f8f78e4baa773adf7392516c07d5faa1a97f310fc4c30439c970540f0c312a` |
+| Cargo.lock | `e3328ae6666002757d34e04f77845ffec14a12fcb170adff97fce95c1ff74f59` |
+
+The manifest archive and inventory hashes agreed with the generated files.
+The 290-component inventory passed the [CycloneDX 1.5 schema](https://github.com/CycloneDX/specification/tree/c320fc0f0b46873864927d9d5684eea7ba439728/schema). It had no missing notice entries, and the archive
+contained third-party notice material for each of its 289 dependencies.
+For each supported target, `cargo tree --locked --target TARGET -e normal,build`
+and locked Cargo metadata provided the dependency coordinates. The release
+builder's notice discovery found notice material and a declared license
+expression for every selected dependency. Counts from the Linux qualification
+host were 289 on each Linux target, 296 on each macOS target and 293 on
+Windows. Native build inventories remain the record of what each compiler
+actually emitted.
+
+Cargo Audit 0.23.0 ran with yanked-crate checks enabled, using RustSec database
+revision `b6bd079d7ce4e1ea314929f0f34728f9a4bef488`. It returned zero known
+vulnerabilities on the 349 lockfile dependencies and the existing
+[RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)
+maintenance notice for chrono 0.4.45. No fixed upgrade is listed. The notice
+remains tracked as maintenance evidence. Owner retention of the authorized
+archives, production signing and publication are O7.

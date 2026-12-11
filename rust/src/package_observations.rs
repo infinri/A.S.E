@@ -67,7 +67,8 @@ struct FileObservation {
     _path: String,
     read: bool,
     write: bool,
-    delete: bool,
+    // Older OpenSSF reports predate the Delete field.
+    delete: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -100,12 +101,17 @@ struct DnsQuery {
 
 fn summarize(trace: &Trace) -> Value {
     let files = trace.files.as_deref();
+    let deletes = files.and_then(|records| {
+        records.iter().try_fold(0, |count, file| {
+            file.delete.map(|deleted| count + usize::from(deleted))
+        })
+    });
     json!({
         "status": trace.status,
         "file_records": files.map(<[_]>::len),
         "file_read_records": files.map(|records| records.iter().filter(|file| file.read).count()),
         "file_write_records": files.map(|records| records.iter().filter(|file| file.write).count()),
-        "file_delete_records": files.map(|records| records.iter().filter(|file| file.delete).count()),
+        "file_delete_records": deletes,
         "socket_records": trace.sockets.as_ref().map(Vec::len),
         "command_records": trace.commands.as_ref().map(Vec::len),
         "dns_records": trace.dns.as_ref().map(Vec::len),
@@ -215,6 +221,17 @@ mod tests {
         for private in ["private", "127.0.0.1", "user-specific-command", "PRIVATE"] {
             assert!(!encoded.contains(private));
         }
+    }
+
+    #[test]
+    fn accepts_older_file_records_without_assuming_no_deletes() {
+        let older = REPORT.replace(",\"Delete\":false", "");
+        let evidence = inspect(older.as_bytes(), PURL).unwrap();
+        let install = &evidence["phases"]["install"];
+        assert_eq!(install["file_records"], 1);
+        assert_eq!(install["file_read_records"], 1);
+        assert_eq!(install["file_write_records"], 1);
+        assert!(install["file_delete_records"].is_null());
     }
 
     #[test]
