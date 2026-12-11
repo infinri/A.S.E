@@ -92,12 +92,14 @@ def exercise(binary, java, wala, root):
     another = str(call("add", "fixture:other")["id"])
     observation = select(target, lib)
 
-    def record(advisory, method, artifact=lib_jar, success=True):
+    def record(advisory, method, artifact=lib_jar, success=True, tamper=False):
         document, signature = signed(advisory, {
             "schema": "ase.maven-advisory-methods.v1", "advisory": advisory, "purl": LIBRARY,
             "library_sha256": identity(lib)["sha256"], "advisory_reference": "urn:ase:fixture:" + advisory,
             "methods": [{"owner": "Library", "name": method, "descriptor": "()V"}],
         }, publisher)
+        if tamper:
+            document.write_bytes(document.read_bytes() + b"\n")
         return call("java-reachability", "record", "--target", target, "--observation", str(observation),
                     "--java", java, "--wala-libs", wala, "--application", app_jar, "--library", artifact,
                     "--mapping", document, "--mapping-signature", signature, "--publisher-key", publisher_key,
@@ -108,6 +110,7 @@ def exercise(binary, java, wala, root):
         return call("java-reachability", "show", "--target", target, "--advisory", advisory, "--purl", purl)
 
     assert "artifact bytes differ" in record(ADVISORY, "called", artifact=fixed_jar, success=False)
+    assert "could not verify signed Java reachability evidence" in record(ADVISORY, "called", success=False, tamper=True)
     assert show()["function_reachability"]["status"] == "unknown"
     positive = record(ADVISORY, "called")
     proof = positive["report"]
@@ -136,6 +139,20 @@ def exercise(binary, java, wala, root):
     assert show()["report"] == proof
     select(another, lib)
     qualify_api(binary, root, target, another, proof)
+
+    nested = root / "nested.jar"
+    nested.write_bytes(lib_jar.read_bytes())
+    run(jar, "--update", "--file", nested, "-C", root, fixed_jar.name)
+    lib = component("library", LIBRARY, nested)
+    observation = select(target, lib)
+    build = json.loads(manifest.read_bytes())
+    build["libraries"] = [identity(lib)]
+    manifest, manifest_sig = signed("nested-build", build, builder)
+    unsupported = record(ADVISORY, "called", artifact=nested)
+    assert unsupported["report"]["function_reachability"] == {
+        "status": "unsupported", "reason": "nested_classes_or_jars",
+    }
+    assert show()["evidence_id"] == unsupported["evidence_id"]
 
 
 def qualify_api(binary, root, target, another, proof):
@@ -178,7 +195,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         exercise(args.ase.resolve(), args.java.resolve(), args.wala_libs.resolve(), Path(directory))
-    print("Java deployment evidence passed reachable, scoped negative, mismatch, rollback and authenticated API fixtures")
+    print("Java deployment evidence passed reachable, scoped negative, mismatch, unsupported, rollback and authenticated API fixtures")
 
 
 if __name__ == "__main__":

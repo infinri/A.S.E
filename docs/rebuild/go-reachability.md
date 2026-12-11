@@ -119,6 +119,7 @@ cargo test --locked --bin ase deployment_applies_only_approved_positive_java_evi
 
 The fixture signs harmless first-party builds and method maps. It checks
 transitive positive and scoped-negative results, rejection of mismatched JAR
-bytes, current-deployment selection, rollback, and API authorization.
+bytes and altered signed mappings, unsupported nested JARs,
+current-deployment selection, rollback, and API authorization.
 Independent qualification with publisher-issued mappings for real advisory
 and deployment pairs remains open.
