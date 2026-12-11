@@ -175,7 +175,7 @@ candidate:
 | Cargo.lock | `e3328ae6666002757d34e04f77845ffec14a12fcb170adff97fce95c1ff74f59` |
 
 The manifest archive and inventory hashes agreed with the generated files.
-The 290-component inventory had no missing notice entries, and the archive
+The 290-component inventory passed the [CycloneDX 1.5 schema](https://github.com/CycloneDX/specification/tree/c320fc0f0b46873864927d9d5684eea7ba439728/schema). It had no missing notice entries, and the archive
 contained third-party notice material for each of its 289 dependencies.
 For each supported target, `cargo tree --locked --target TARGET -e normal,build`
 and locked Cargo metadata provided the dependency coordinates. The release

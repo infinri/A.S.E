@@ -74,3 +74,17 @@ the original report digests, exact package bindings, successful, failed and
 absent phases, legacy field coverage and rejection of wrong versions. All five
 replays passed on Linux x86-64. Organization persistence, policy, review and
 notification decisions remain part of V3-04.
+
+A separate first-party PyPI fixture produced one GuardDog 3.2.0
+`capability-filesystem-delete` heuristic for an ordinary cleanup function
+containing `path.unlink(missing_ok=True)`. A companion fixture using only
+`path.exists()` produced zero matches for that rule. A.S.E. preserved the
+operator-asserted subject scope and identified the finding as a source
+heuristic. GuardDog read the local fixture files without running them.
+The host lacked GuardDog's kernel sandbox. The test used its unsandboxed
+mode only on these two first-party files.
+
+The existing notification and exception tables reference advisory
+evaluations and occurrences. Direct OSV MAL records can already follow
+that lifecycle. Behavioral observations require separate review state and
+an auditable route into organization policy, prioritization and notification.
