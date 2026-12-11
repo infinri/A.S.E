@@ -539,6 +539,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_schema_openers_ignore_legacy_sidecar_lock() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("inventory.db");
+        // An older process may still have the sidecar open. SQLite owns the
+        // migration lock now, including when several openers race on a new DB.
+        let sidecar = private_open_options()
+            .create_new(true)
+            .open(directory.path().join("inventory.db.migrate.lock"))?;
+        sidecar.try_lock()?;
+
+        let (first, second, third) =
+            tokio::try_join!(Store::open(&path), Store::open(&path), Store::open(&path))?;
+        for store in [first, second, third] {
+            assert!(store.list_targets().await?.is_empty());
+            let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+                .fetch_one(&store.pool)
+                .await?;
+            assert_eq!(usize::try_from(applied)?, MIGRATOR.iter().count());
+            store.pool.close().await;
+        }
+        sidecar.unlock()?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn failed_schema_upgrade_rolls_back_schema_and_history() -> Result<()> {
         use sqlx::{Connection, SqliteConnection};
 

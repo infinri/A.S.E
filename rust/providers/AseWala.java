@@ -5,6 +5,8 @@ import com.ibm.wala.core.util.config.AnalysisScopeReader;
 import com.ibm.wala.ipa.callgraph.AnalysisCacheImpl;
 import com.ibm.wala.ipa.callgraph.AnalysisOptions;
 import com.ibm.wala.ipa.callgraph.CGNode;
+import com.ibm.wala.ipa.callgraph.Entrypoint;
+import com.ibm.wala.ipa.callgraph.impl.DefaultEntrypoint;
 import com.ibm.wala.ipa.callgraph.impl.Util;
 import com.ibm.wala.ipa.cha.ClassHierarchyFactory;
 import com.ibm.wala.types.ClassLoaderReference;
@@ -63,17 +65,28 @@ class AseWala {
                 return;
             }
             var hierarchy = ClassHierarchyFactory.make(scope);
-            var options = new AnalysisOptions(scope, Util.makeMainEntrypoints(hierarchy, "L" + entryClass));
-            var builder = Util.makeZeroCFABuilder(Language.JAVA, options, new AnalysisCacheImpl(), hierarchy);
-            var graph = builder.makeCallGraph(options, null);
-            var entrypoints = graph.getEntrypointNodes();
-            if (entrypoints.size() != 1) {
+            var mains = Util.makeMainEntrypoints(hierarchy, "L" + entryClass);
+            var roots = new ArrayList<Entrypoint>();
+            mains.forEach(roots::add);
+            if (roots.size() != 1) {
                 System.out.println("unknown\tentrypoint_not_resolved");
                 return;
             }
-            CGNode root = entrypoints.iterator().next();
+            var initializer = roots.get(0).getMethod().getDeclaringClass().getClassInitializer();
+            if (initializer != null) {
+                roots.add(new DefaultEntrypoint(initializer, hierarchy));
+            }
+            var options = new AnalysisOptions(scope, roots);
+            var builder = Util.makeZeroCFABuilder(Language.JAVA, options, new AnalysisCacheImpl(), hierarchy);
+            var graph = builder.makeCallGraph(options, null);
+            var entrypoints = graph.getEntrypointNodes();
+            if (entrypoints.size() != roots.size()) {
+                System.out.println("unknown\tentrypoint_not_resolved");
+                return;
+            }
 
             boolean allMappedMethodsResolved = true;
+            boolean mappedNodeOutsideEntrypointPath = false;
             for (int index = 0; index < methodCount; ++index) {
                 var owner = args[3 + index * 3];
                 var name = args[4 + index * 3];
@@ -86,15 +99,24 @@ class AseWala {
                     continue;
                 }
                 var destinations = graph.getNodes(method);
-                var path = new BFSPathFinder<CGNode>(graph, root, destinations::contains).find();
-                if (path != null) {
-                    java.util.Collections.reverse(path);
-                    System.out.println("reachable\t" + index);
-                    for (var step : path) {
-                        System.out.println(step.getMethod().getSignature());
+                for (var root : entrypoints) {
+                    var path = new BFSPathFinder<CGNode>(graph, root, destinations::contains).find();
+                    if (path != null) {
+                        java.util.Collections.reverse(path);
+                        System.out.println("reachable\t" + index);
+                        for (var step : path) {
+                            System.out.println(step.getMethod().getSignature());
+                        }
+                        return;
                     }
-                    return;
                 }
+                mappedNodeOutsideEntrypointPath |= !destinations.isEmpty();
+            }
+            // WALA models class initialization through synthetic nodes. A
+            // mapped method present in that graph can lack a main-rooted path.
+            if (mappedNodeOutsideEntrypointPath) {
+                System.out.println("unknown\tmapped_method_outside_entrypoint_path");
+                return;
             }
             // WALA contributes its synthetic root to the unresolved class set.
             // Any other missed resolution limits this graph's negative evidence.

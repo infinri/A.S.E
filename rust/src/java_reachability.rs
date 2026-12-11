@@ -421,7 +421,7 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
         "provider":"wala",
         "provider_version":"1.6.12",
         "analysis":"java_bytecode_zero_cfa",
-        "scope":"signed_classpath_and_single_main_entrypoint_static_model",
+        "scope":"signed_classpath_main_and_entry_class_initialization_static_model",
         "advisory":selector.advisory, "purl":selector.purl,
         "applicability":"publisher_mapped_exact_artifact",
         "advisory_reference":mapping.advisory_reference,

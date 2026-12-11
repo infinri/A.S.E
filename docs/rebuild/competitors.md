@@ -193,3 +193,29 @@ fingerprint. These cases qualify named artifact types and identity sources.
 Additional embedded and vendored software, ambiguous signatures, organization
 package-risk workflows and deployment-bound non-Go comparisons remain part
 of V3-17.
+
+### Deployment-bound Java replay
+
+The same JAR bytes, method references and WALA 1.6.12 analysis harness ran
+directly and through A.S.E. on Linux x86-64 with OpenJDK 21. The matching
+first-party fixture labels cover an ordinary call path, a method outside the
+scoped graph, and an entry-class initializer call. This comparison measures
+one invocation per row and excludes fixture setup.
+
+| Fixture method | Result in both arms | Direct harness | A.S.E. |
+| --- | --- | ---: | ---: |
+| `called` | Reachable through `main` and a bridge | 1.46 s | 1.94 s |
+| `unused` | Scoped negative | 1.51 s | 1.56 s |
+| `initialized` | Reachable through JVM class initialization | 1.44 s | 1.48 s |
+
+WALA supplies the graph in both arms. A.S.E. verifies signed statements and
+stages digest-checked inputs, checks the deployed inventory, and stores a
+receipt scoped to its observation. The integrated fixture also verifies
+artifact rejection, unsupported layouts, deployment rollback and authenticated
+receipt retrieval. These runs do not measure real-advisory coverage or parity
+with licensed providers.
+
+```sh
+python3 rust/qualification/java_reachability.py /absolute/path/to/ase \
+  "$JAVA_HOME/bin/java" "$WALA_LIBS" --compare-wala
+```
