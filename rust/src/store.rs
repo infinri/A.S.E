@@ -2,6 +2,7 @@ pub mod advisory;
 pub mod api_audit;
 pub(crate) mod bulk;
 pub mod exceptions;
+pub mod java_reachability;
 pub mod lifecycle;
 pub mod notifications;
 pub mod package_behavior;

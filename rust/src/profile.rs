@@ -73,7 +73,8 @@ fn describe(config: &Config, bytes: &[u8]) -> Value {
         "trusted": config.worker.trusted_local_providers,
         "providers": {
             "syft": config.providers.configured_executable(LocalProvider::Syft).is_some(),
-            "grype": config.providers.configured_executable(LocalProvider::Grype).is_some()
+            "grype": config.providers.configured_executable(LocalProvider::Grype).is_some(),
+            "cve-binary-tool": config.providers.binary_signature_launcher().is_some()
         },
         "routes": config.notification_routes,
         "destinations": config.notifications.keys().collect::<Vec<_>>()
@@ -102,6 +103,13 @@ fn apply(document: &mut DocumentMut, config: &Config, change: Change) -> Result<
                         }
                         configured = true;
                     }
+                }
+                if let Some((path, digest)) = config.providers.binary_signature_launcher() {
+                    crate::discovery::verify_provider(
+                        path,
+                        digest,
+                        crate::binary_identification::PROVIDER,
+                    )?;
                 }
                 ensure!(configured, "bind a pinned provider before enabling its use");
             }

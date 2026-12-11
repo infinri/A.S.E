@@ -144,6 +144,27 @@ pub fn resolve_registered_source(source: &str) -> Result<(SourceKind, PathBuf)> 
     Ok((kind, resolved))
 }
 
+pub(crate) async fn discover_configured_local(
+    kind: SourceKind,
+    source: &Path,
+    provider: &Path,
+    expected_sha256: &str,
+    providers: &crate::provider_setup::LocalProviders,
+) -> Result<Vec<u8>> {
+    let binary_provider = matches!(kind, SourceKind::File)
+        .then(|| providers.binary_signature_launcher())
+        .flatten();
+    capture_local(
+        kind,
+        source,
+        provider,
+        expected_sha256,
+        None,
+        binary_provider,
+    )
+    .await
+}
+
 /// Inventory an operator-trusted local source. File size limits apply to
 /// staged bytes. Syft expands archives with the calling user's permissions
 /// and resources, subject to the child runtime deadline.
@@ -153,6 +174,17 @@ pub(crate) async fn discover_local(
     provider: &Path,
     expected_sha256: &str,
     identity: Option<(&str, &str)>,
+) -> Result<Vec<u8>> {
+    capture_local(kind, source, provider, expected_sha256, identity, None).await
+}
+
+async fn capture_local(
+    kind: SourceKind,
+    source: &Path,
+    provider: &Path,
+    expected_sha256: &str,
+    identity: Option<(&str, &str)>,
+    binary_provider: Option<(&Path, &str)>,
 ) -> Result<Vec<u8>> {
     let source = source.to_path_buf();
     let provider = provider.to_path_buf();
@@ -206,7 +238,12 @@ pub(crate) async fn discover_local(
     } else if matches!(kind, SourceKind::OciArchive) {
         command.args(["--source-name", "local-oci-archive"]);
     }
-    run_bounded(&mut command, DISCOVERY_TIMEOUT, "syft").await
+    let raw = run_bounded(&mut command, DISCOVERY_TIMEOUT, "syft").await?;
+    if let Some((launcher, digest)) = binary_provider {
+        return crate::binary_identification::supplement(raw, &source, &working, launcher, digest)
+            .await;
+    }
+    Ok(raw)
 }
 
 fn stage_oci_archive(archive: &Path, temp: &Path, byte_limit: u64) -> Result<PathBuf> {

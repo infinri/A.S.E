@@ -52,6 +52,7 @@ pub enum ProviderCommand {
 pub struct LocalProviders {
     syft: Option<Executable>,
     grype: Option<GrypeSetup>,
+    cve_binary_tool: Option<Executable>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +71,12 @@ struct GrypeSetup {
 }
 
 impl LocalProviders {
+    pub(crate) fn binary_signature_launcher(&self) -> Option<(&Path, &str)> {
+        self.cve_binary_tool
+            .as_ref()
+            .map(|config| (config.executable.as_path(), config.sha256.as_str()))
+    }
+
     pub(crate) fn configured_executable(&self, provider: LocalProvider) -> Option<(&Path, &str)> {
         match provider {
             LocalProvider::Syft => self
@@ -110,6 +117,7 @@ impl LocalProviders {
             ProviderCommand::List => Ok(json!({
                 "syft": { "configured": self.syft.is_some() },
                 "grype": { "configured": self.grype.is_some() },
+                "cve-binary-tool": { "configured": self.cve_binary_tool.is_some() },
             })),
             ProviderCommand::Install {
                 provider,
