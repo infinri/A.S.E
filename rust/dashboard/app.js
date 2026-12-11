@@ -20,6 +20,7 @@ function button(container, label, perform) {
     finally { control.disabled = false; }
   });
   container.append(control);
+  return control;
 }
 function evidence(container, label, value) {
   const details = document.createElement("details"), summary = document.createElement("summary"), pre = document.createElement("pre");
@@ -357,6 +358,8 @@ async function refresh(selected) {
     if (current !== generation) return;
     role = session.role;
     const limited = role === "project_auditor";
+    el("behaviorControls").hidden = limited;
+    el("behaviorImport").hidden = role !== "operator";
     const [health, targets, settings] = await Promise.all([
       limited ? null : api("health"),
       limited ? session.targets.map(id => ({id, name:"Target " + id})) : api("targets"),
@@ -408,11 +411,11 @@ if (gatewaySession) {
 el("login").addEventListener("submit", event => {event.preventDefault(); token = el("token").value; el("token").value = ""; refresh();});
 el("refresh").addEventListener("click", () => refresh(el("target").value || undefined));
 el("target").addEventListener("change", detail);
-el("disconnect").addEventListener("click", () => {el("inventoryPolicyForm").reset(); el("inventoryPolicyResult").textContent = "";
+el("disconnect").addEventListener("click", () => {el("behaviorImport").reset(); el("inventoryPolicyForm").reset(); el("inventoryPolicyResult").textContent = "";
 if (gatewaySession) {
   location.assign("/oauth2/sign_out?rd=/oauth2/sign_in");
   return;
-} token = ""; generation++; showProfile(null); el("routeForm").reset(); el("registerForm").reset(); el("riskForm").reset(); el("riskResult").textContent = ""; el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
+} token = ""; generation++; showProfile(null); el("routeForm").reset(); el("registerForm").reset(); el("riskForm").reset(); el("riskResult").textContent = ""; el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health","behaviorList","behaviorDetail"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
 
 el("importForm").addEventListener("submit", async event => {
   event.preventDefault();
@@ -464,4 +467,131 @@ el("riskForm").addEventListener("submit", async event => {
     if (current === generation) result.textContent = JSON.stringify(report, null, 2);
   } catch (error) { if (current === generation) el("status").textContent = error.message; }
   finally { control.disabled = false; }
+});
+
+function behaviorReview(panel, id, current) {
+  const form = document.createElement("form");
+  const label = document.createElement("label"), action = document.createElement("select");
+  label.textContent = "Decision";
+  action.setAttribute("aria-label", "Decision");
+  action.replaceChildren(...[
+    ["Escalate", "escalate"], ["Dismiss", "dismiss"], ["Reopen", "reopen"],
+    ["Grant notification exception", "except"], ["Revoke exception", "revoke"]
+  ].map(([title, value]) => new Option(title, value)));
+  label.append(action);
+  const reasonLabel = document.createElement("label"), reason = document.createElement("input");
+  reasonLabel.textContent = "Reason";
+  reason.required = true;
+  reason.maxLength = 1024;
+  reasonLabel.append(reason);
+  const durationLabel = document.createElement("label"), duration = document.createElement("input");
+  durationLabel.textContent = "Exception duration in hours";
+  duration.type = "number";
+  duration.min = "1";
+  duration.max = "8760";
+  duration.required = true;
+  durationLabel.append(duration);
+  durationLabel.hidden = duration.disabled = true;
+  action.addEventListener("change", () => {
+    durationLabel.hidden = duration.disabled = action.value !== "except";
+  });
+  const save = document.createElement("button");
+  save.textContent = "Record decision";
+  form.append(label, reasonLabel, durationLabel, save);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    save.disabled = true;
+    const input = {action:action.value, reason:reason.value};
+    if (!duration.disabled) input.for_seconds = Number(duration.value) * 3600;
+    try {
+      await api("package-behavior/" + id + "/review", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)
+      });
+      if (generation === current) await showBehavior(id);
+    } catch (error) {
+      if (generation === current) el("status").textContent = error.message;
+    } finally { save.disabled = false; }
+  });
+  panel.append(form);
+}
+async function showBehavior(id, afterTarget = 0, afterEvent = 0) {
+  const current = generation;
+  const report = await api("package-behavior/" + id + "?" +
+    new URLSearchParams({after_target:afterTarget, after_event:afterEvent}));
+  if (current !== generation) return;
+  const panel = el("behaviorDetail");
+  panel.replaceChildren();
+  table(panel, report.receipt.purl, ["Provider", "Priority", "Maliciousness", "Matching targets", "Deployed targets"], [[
+    report.receipt.provider, report.policy.priority, report.policy.maliciousness,
+    report.correlation.matched_targets, report.correlation.matched_deployed_targets
+  ]]);
+  table(panel, "Current inventory matches", ["Target", "Owner", "Context", "Observation", "Eligible destinations"],
+    report.correlation.targets.map((target, index) => [
+      target.target_id, target.owner, target.context, target.observation_id,
+      report.policy.route_preview[index].eligible_destinations.join(", ") || "None"
+    ]));
+  if (report.correlation.next_after_target !== null) {
+    button(panel, "More inventory matches", () => showBehavior(id, report.correlation.next_after_target, afterEvent));
+  }
+  table(panel, "Review history", ["Time", "Decision", "Actor", "Reason", "Expires"],
+    report.events.map(event => [new Date(event.recorded_at * 1000).toISOString(),
+      event.action, event.principal, event.reason,
+      event.expires_at === null ? "—" : new Date(event.expires_at * 1000).toISOString()]));
+  if (report.next_after_event !== null) {
+    button(panel, "More review history", () => showBehavior(id, afterTarget, report.next_after_event));
+  }
+  evidence(panel, "Provider receipt", report.evidence);
+  if (report.related_receipts.length) {
+    table(panel, "Other receipts for this release", ["Provider", "Receipt"], report.related_receipts.map(row => {
+      const control = button(document.createDocumentFragment(), "Open receipt " + row.id, () => showBehavior(row.id));
+      return [row.provider, control];
+    }));
+  }
+  evidence(panel, "Policy decision", report.policy);
+  table(panel, "Notification deliveries", ["Target", "Destination", "State", "Attempts"],
+    report.deliveries.map(item => [item.target_id, item.destination, item.state, item.attempts]));
+  if (role === "operator") {
+    behaviorReview(panel, id, current);
+    if (report.policy.route_preview.some(route => route.eligible_destinations.length)) {
+      button(panel, "Queue notifications for these targets", async () => {
+        await api("package-behavior/" + id + "/notifications?after_target=" + afterTarget, {method:"POST"});
+        if (current === generation) await showBehavior(id, afterTarget, afterEvent);
+      });
+    }
+  }
+}
+async function listBehavior(after = 0) {
+  const current = generation, page = await api("package-behavior?after=" + after);
+  if (current !== generation) return;
+  const panel = el("behaviorList");
+  if (!after) panel.replaceChildren();
+  table(panel, "Saved receipts", ["Package release", "Provider"], page.evidence.map(row => {
+    const control = button(document.createDocumentFragment(), row.purl, () => showBehavior(row.id));
+    return [control, row.provider];
+  }));
+  if (page.next_after !== null) {
+    button(panel, "More saved receipts", async control => {
+      await listBehavior(page.next_after);
+      control.remove();
+    });
+  }
+}
+el("behaviorLoad").addEventListener("click", () => {
+  listBehavior().catch(error => { if (token) el("status").textContent = error.message; });
+});
+el("behaviorImport").addEventListener("submit", async event => {
+  event.preventDefault();
+  const current = generation, form = event.currentTarget, save = form.querySelector("button");
+  const {purl, provider, receipt} = form.elements;
+  save.disabled = true;
+  try {
+    const evidence = await api("package-behavior?" + new URLSearchParams({purl:purl.value, provider:provider.value}),
+      {method:"POST", body:receipt.files[0]});
+    if (current === generation) {
+      await listBehavior();
+      await showBehavior(evidence.id);
+    }
+  } catch (error) {
+    if (current === generation) el("status").textContent = error.message;
+  } finally { save.disabled = false; }
 });

@@ -204,6 +204,11 @@ enum Command {
     PackageBehavior(behavior::Options),
     /// Summarize dynamic package observations from a saved OpenSSF Package Analysis report.
     PackageObservations(package_observations::Options),
+    /// Manage organization-wide package behavior evidence and reviews.
+    PackageBehaviorReview {
+        #[command(subcommand)]
+        command: store::package_behavior::Command,
+    },
     /// Read historical OSV priorities and approved business policy decisions for a target.
     RiskHistory {
         #[arg(long)]
@@ -871,6 +876,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::Exposure(_)
+            | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
             | Command::Correlate { .. }
             | Command::Scan(_)
@@ -895,6 +901,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::Exposure(_)
+            | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
             | Command::Correlate { .. }
             | Command::Scan(_)
@@ -945,8 +952,7 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
                 max_jobs,
                 ..
             } => {
-                let result =
-                    notify::deliver(store, &config.notifications, destination, max_jobs).await?;
+                let result = notify::deliver(store, config, destination, max_jobs).await?;
                 print_json(&result)?;
                 ensure!(
                     result.clean(),
@@ -1004,6 +1010,9 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
         Command::Audit { after } => print_json(&store.audit_events(after).await?),
         Command::RiskHistory { target, after } => {
             print_json(&store.risk_history(target, after).await?)
+        }
+        Command::PackageBehaviorReview { command } => {
+            print_json(&store::package_behavior::execute(store, config, command).await?)
         }
         Command::Exposure(query) => print_json(
             &store::exposure::report(store, &query, config.remediation_sla.as_ref()).await?,

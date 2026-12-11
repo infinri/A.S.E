@@ -128,38 +128,60 @@ fn notification_priority(lease: &DeliveryLease) -> Option<&'static str> {
     }
 }
 
-fn evaluation_subject(lease: &DeliveryLease) -> String {
-    let subject = format!("A.S.E. advisory evaluation #{}", lease.evaluation_id);
+#[derive(Clone, Copy)]
+enum NotificationKind {
+    Advisory,
+    PackageBehavior,
+}
+
+fn evaluation_subject(lease: &DeliveryLease, kind: NotificationKind) -> String {
+    let subject = match kind {
+        NotificationKind::Advisory => {
+            format!("A.S.E. advisory evaluation #{}", lease.evaluation_id)
+        }
+        NotificationKind::PackageBehavior => {
+            format!("A.S.E. package behavior review #{}", lease.evaluation_id)
+        }
+    };
     match notification_priority(lease) {
         Some(priority) => format!("{priority}: {subject}"),
         None => subject,
     }
 }
 
-fn evaluation_message(lease: &DeliveryLease) -> String {
+fn evaluation_message(lease: &DeliveryLease, kind: NotificationKind) -> String {
     format!(
         "{} is available for target #{}.",
-        evaluation_subject(lease),
+        evaluation_subject(lease, kind),
         lease.target_id
     )
 }
 
 impl HttpProvider {
-    fn payload(&self, lease: &DeliveryLease) -> Value {
+    fn payload(&self, lease: &DeliveryLease, kind: NotificationKind) -> Value {
         match self {
             HttpProvider::Webhook => {
-                let mut payload = json!({
-                    "type": "ase.evaluation.saved",
-                    "schema_version": 1,
-                    "target_id": lease.target_id,
-                    "evaluation_id": lease.evaluation_id,
-                });
+                let mut payload = match kind {
+                    NotificationKind::Advisory => json!({
+                        "type": "ase.evaluation.saved",
+                        "schema_version": 1,
+                        "target_id": lease.target_id,
+                        "evaluation_id": lease.evaluation_id,
+                    }),
+                    NotificationKind::PackageBehavior => json!({
+                        "type": "ase.package_behavior.review",
+                        "schema_version": 1,
+                        "target_id": lease.target_id,
+                        "evidence_id": lease.evaluation_id,
+                        "maliciousness": "unconfirmed",
+                    }),
+                };
                 if let Some(priority) = notification_priority(lease) {
                     payload["priority"] = json!(priority);
                 }
                 payload
             }
-            HttpProvider::Slack => json!({ "text": evaluation_message(lease) }),
+            HttpProvider::Slack => json!({ "text": evaluation_message(lease, kind) }),
             HttpProvider::Teams => json!({
                 "type": "message",
                 "attachments": [{
@@ -168,7 +190,7 @@ impl HttpProvider {
                         "type": "AdaptiveCard",
                         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                         "version": "1.0",
-                        "body": [{"type": "TextBlock", "text": evaluation_message(lease), "wrap": true}],
+                        "body": [{"type": "TextBlock", "text": evaluation_message(lease, kind), "wrap": true}],
                     },
                 }],
             }),
@@ -245,7 +267,7 @@ struct DeliveryAttempt {
 
 pub async fn deliver<'a>(
     store: impl Into<AdvisoryStore<'a>>,
-    configured: &BTreeMap<String, Destination>,
+    config: &crate::Config,
     names: Vec<String>,
     limit: u8,
 ) -> Result<DeliverySummary> {
@@ -261,7 +283,7 @@ pub async fn deliver<'a>(
         if endpoints.contains_key(&name) || blocked_destinations.contains(&name) {
             continue;
         }
-        let destination = configured.get(&name);
+        let destination = config.notifications.get(&name);
         match destination.and_then(|destination| destination.prepare(&mut http_client).ok()) {
             Some(endpoint) => {
                 endpoints.insert(name, endpoint);
@@ -273,20 +295,51 @@ pub async fn deliver<'a>(
     let allowed = endpoints.keys().cloned().collect::<Vec<_>>();
     let store = store.into();
     let mut attempts = Vec::new();
-    for _ in 0..limit {
-        let Some(lease) = store.claim_notification(now()?, &allowed).await? else {
-            break;
+    for slot in 0..limit {
+        use crate::store::package_behavior;
+        let at = now()?;
+        let (first, second) = if slot % 2 == 0 {
+            (
+                NotificationKind::Advisory,
+                NotificationKind::PackageBehavior,
+            )
+        } else {
+            (
+                NotificationKind::PackageBehavior,
+                NotificationKind::Advisory,
+            )
         };
+        let mut claimed = None;
+        for kind in [first, second] {
+            let lease = match kind {
+                NotificationKind::Advisory => store.claim_notification(at, &allowed).await?,
+                NotificationKind::PackageBehavior => {
+                    package_behavior::claim(store, &allowed, &config.notification_routes, at)
+                        .await?
+                }
+            };
+            if let Some(lease) = lease {
+                claimed = Some((lease, kind));
+                break;
+            }
+        }
+        let Some((lease, kind)) = claimed else { break };
         let destination = endpoints
             .get(&lease.destination)
             .context("claimed notification destination is unavailable")?;
         let outcome = match destination {
             PreparedDestination::Http(client, provider, endpoint) => {
-                send_http(client, provider, endpoint, &lease).await
+                send_http(client, provider, endpoint, &lease, kind).await
             }
-            PreparedDestination::Email(destination) => destination.send(&lease).await,
+            PreparedDestination::Email(destination) => destination.send(&lease, kind).await,
         };
-        let applied = store.complete_notification(&lease, now()?, outcome).await?;
+        let at = now()?;
+        let applied = match kind {
+            NotificationKind::Advisory => store.complete_notification(&lease, at, outcome).await?,
+            NotificationKind::PackageBehavior => {
+                package_behavior::complete(store, &lease, at, outcome).await?
+            }
+        };
         let status = match (applied, outcome) {
             (true, DeliveryOutcome::Delivered) => "delivered",
             (true, DeliveryOutcome::Retry { .. }) => "retryable_failure",
@@ -310,11 +363,12 @@ async fn send_http(
     provider: &HttpProvider,
     endpoint: &Url,
     lease: &DeliveryLease,
+    kind: NotificationKind,
 ) -> DeliveryOutcome {
     let response = client
         .post(endpoint.clone())
         .header("Idempotency-Key", &lease.idempotency_key)
-        .json(&provider.payload(lease))
+        .json(&provider.payload(lease, kind))
         .send()
         .await;
     let Ok(mut response) = response else {
@@ -404,18 +458,21 @@ mod tests {
             urgent_priority: None,
             idempotency_key: "stable".into(),
         };
-        let manual = HttpProvider::Webhook.payload(&lease);
+        let manual = HttpProvider::Webhook.payload(&lease, NotificationKind::Advisory);
         assert_eq!(manual["evaluation_id"], 2);
         assert!(manual.get("priority").is_none());
         lease.urgent_priority = Some(2);
-        assert_eq!(HttpProvider::Webhook.payload(&lease)["priority"], "P0");
+        assert_eq!(
+            HttpProvider::Webhook.payload(&lease, NotificationKind::Advisory)["priority"],
+            "P0"
+        );
         assert!(
-            HttpProvider::Slack.payload(&lease)["text"]
+            HttpProvider::Slack.payload(&lease, NotificationKind::Advisory)["text"]
                 .as_str()
                 .unwrap()
                 .starts_with("P0: A.S.E. advisory evaluation #2")
         );
-        let message = HttpProvider::Teams.payload(&lease);
+        let message = HttpProvider::Teams.payload(&lease, NotificationKind::Advisory);
         assert_eq!(message["attachments"][0]["content"]["type"], "AdaptiveCard");
         assert!(!message.to_string().contains("ASE_SECRET"));
     }
@@ -464,7 +521,14 @@ mod tests {
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()?;
-        let outcome = send_http(&client, &HttpProvider::Webhook, &url, &lease).await;
+        let outcome = send_http(
+            &client,
+            &HttpProvider::Webhook,
+            &url,
+            &lease,
+            NotificationKind::Advisory,
+        )
+        .await;
         assert!(matches!(
             outcome,
             DeliveryOutcome::Retry {

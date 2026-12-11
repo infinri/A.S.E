@@ -48,7 +48,7 @@ struct Signal {
 }
 
 #[derive(Serialize)]
-struct Evidence {
+pub(crate) struct Evidence {
     purl: String,
     provider: &'static str,
     authority: &'static str,
@@ -61,7 +61,7 @@ struct Evidence {
     failed_rules: Vec<String>,
 }
 
-fn inspect(raw: &[u8], purl: &str) -> Result<Evidence> {
+pub(crate) fn inspect(raw: &[u8], purl: &str) -> Result<Evidence> {
     let subject = crate::inventory::usable_purl(Some(purl), None, false)
         .map_err(|_| anyhow::anyhow!("expected an exact versioned package URL"))?;
     let version = subject

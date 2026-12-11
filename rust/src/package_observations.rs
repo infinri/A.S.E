@@ -121,7 +121,7 @@ fn summarize(trace: &Trace) -> Value {
     })
 }
 
-fn inspect(raw: &[u8], selected: &str) -> Result<Value> {
+pub(crate) fn inspect(raw: &[u8], selected: &str) -> Result<Value> {
     let purl = crate::inventory::usable_purl(Some(selected), None, false)
         .map_err(|_| anyhow!("expected an exact versioned package URL"))?;
     ensure!(

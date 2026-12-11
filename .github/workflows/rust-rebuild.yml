@@ -47,6 +47,7 @@ jobs:
           python3 rust/qualification/api_audit.py "$executable"
           python3 rust/qualification/evidence_export.py "$executable"
           python3 rust/qualification/organizations.py "$executable"
+          python3 rust/qualification/package_behavior.py "$executable"
           python3 rust/tests/fixtures/database_transfer.py "$executable"
           python3 rust/qualification/native_install.py "$executable" --candidate-dir "$RUNNER_TEMP/ase-candidate" --verify-service
       - name: Verify catalog registration against local TLS fixtures

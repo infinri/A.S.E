@@ -6,7 +6,7 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde::Deserialize;
 
-use super::{evaluation_message, evaluation_subject, read_env};
+use super::{NotificationKind, evaluation_message, evaluation_subject, read_env};
 use crate::store::notifications::{DeliveryLease, DeliveryOutcome};
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -94,18 +94,22 @@ fn parse_mailbox(value: &str) -> Result<Mailbox> {
 }
 
 impl PreparedEmail {
-    fn message(&self, lease: &DeliveryLease) -> Result<Message> {
+    fn message(&self, lease: &DeliveryLease, kind: NotificationKind) -> Result<Message> {
         Message::builder()
             .from(self.from.clone())
             .to(self.to.clone())
-            .subject(evaluation_subject(lease))
+            .subject(evaluation_subject(lease, kind))
             .message_id(Some(format!("<ase-{}@ase.invalid>", lease.idempotency_key)))
-            .body(evaluation_message(lease))
+            .body(evaluation_message(lease, kind))
             .map_err(|_| anyhow!("could not construct notification message"))
     }
 
-    pub(super) async fn send(&self, lease: &DeliveryLease) -> DeliveryOutcome {
-        let Ok(message) = self.message(lease) else {
+    pub(super) async fn send(
+        &self,
+        lease: &DeliveryLease,
+        kind: NotificationKind,
+    ) -> DeliveryOutcome {
+        let Ok(message) = self.message(lease, kind) else {
             return DeliveryOutcome::PermanentFailure;
         };
         match tokio::time::timeout(SEND_TIMEOUT, self.mailer.send(message)).await {
@@ -186,7 +190,9 @@ mod tests {
             .build();
         let endpoint = fixture_destination(mailer)?;
         assert!(matches!(
-            endpoint.send(&fixture_lease()).await,
+            endpoint
+                .send(&fixture_lease(), NotificationKind::Advisory)
+                .await,
             DeliveryOutcome::Retry { retry_after: None }
         ));
         let transcript = server.join().unwrap()?;
@@ -252,11 +258,11 @@ mod tests {
             .build();
         let destination = fixture_destination(mailer)?;
         let mut lease = fixture_lease();
-        let first = destination.send(&lease).await;
+        let first = destination.send(&lease, NotificationKind::Advisory).await;
         lease.attempt = 2;
-        let second = destination.send(&lease).await;
+        let second = destination.send(&lease, NotificationKind::Advisory).await;
         lease.attempt = 3;
-        let third = destination.send(&lease).await;
+        let third = destination.send(&lease, NotificationKind::Advisory).await;
         let messages = server.join().unwrap()?;
         assert!(matches!(
             first,
