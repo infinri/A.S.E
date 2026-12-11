@@ -169,4 +169,5 @@ if __name__ == "__main__":
         digest = archive.with_suffix(archive.suffix + ".sha256").read_text().split()[0]
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
         shutil.unpack_archive(archive, root / "install")
+        assert (root / "install" / "bin" / "ase-cve-binary-tool.py").is_file()
         qualify(root / "install" / args.binary.name, root, offline, args.verify_service)

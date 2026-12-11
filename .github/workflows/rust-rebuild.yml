@@ -7,6 +7,7 @@ on:
     paths:
       - 'Cargo.*'
       - 'build.rs'
+      - 'bin/ase-cve-binary-tool.py'
       - 'bin/ase-export-evidence'
       - 'bin/ase-run-renovate'
       - 'rust/**'
