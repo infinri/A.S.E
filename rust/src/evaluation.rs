@@ -204,7 +204,7 @@ pub async fn evaluate<'a>(
                     crate::risk_policy::DeploymentEvidence {
                         inventory: None,
                         portfolio: exposure.as_ref(),
-                        java: None,
+                        reachability: None,
                     },
                     assessment,
                 ),
@@ -220,8 +220,11 @@ pub async fn evaluate<'a>(
                         deployment_inventory =
                             Some(store.inventory_for_snapshot(scan.snapshot_id).await?);
                     }
-                    let java = match binding.java_reachability_evidence {
-                        Some(id) => {
+                    let reachability = match (
+                        binding.java_reachability_evidence,
+                        binding.function_reachability_evidence,
+                    ) {
+                        (Some(id), _) => {
                             crate::java_reachability::for_policy(
                                 store,
                                 scan.provenance.id,
@@ -232,7 +235,18 @@ pub async fn evaluate<'a>(
                             )
                             .await?
                         }
-                        None => None,
+                        (None, Some(id)) => {
+                            crate::function_reachability::for_policy(
+                                store,
+                                scan.provenance.id,
+                                id,
+                                std::iter::once(entry.advisory.id.as_str())
+                                    .chain(entry.advisory.aliases.iter().map(String::as_str)),
+                                purl,
+                            )
+                            .await?
+                        }
+                        (None, None) => None,
                     };
                     binding.apply(
                         &scan,
@@ -241,7 +255,7 @@ pub async fn evaluate<'a>(
                         crate::risk_policy::DeploymentEvidence {
                             inventory: deployment_inventory.as_deref(),
                             portfolio: exposure.as_ref(),
-                            java: java.as_ref(),
+                            reachability: reachability.as_ref(),
                         },
                         &mut effective,
                     )

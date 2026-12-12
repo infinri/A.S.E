@@ -47,27 +47,58 @@ p1 = ["ops"]
 
 
 @contextmanager
-def local_webhook(root, env):
+def local_https_fixture(root, env, hostname, handler):
     # CONNECT tunnels terminate at this disposable fixture. Nothing is forwarded.
     ca, key = root / "fixture-ca.pem", root / "fixture-ca.key"
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-         "-subj", "/CN=ASE package behavior contract CA", "-addext", "basicConstraints=critical,CA:TRUE",
+         "-subj", "/CN=ASE local qualification CA", "-addext", "basicConstraints=critical,CA:TRUE",
          "-keyout", key, "-out", ca], check=True, capture_output=True,
     )
     cert, leaf_key, request = root / "webhook.pem", root / "webhook.key", root / "webhook.csr"
     subprocess.run(
-        ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=audit.test",
+        ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={hostname}",
          "-keyout", leaf_key, "-out", request], check=True, capture_output=True,
     )
     extensions = root / "webhook.extensions"
-    extensions.write_text("extendedKeyUsage=serverAuth\nsubjectAltName=DNS:audit.test\n")
+    extensions.write_text(f"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{hostname}\n")
     subprocess.run(
         ["openssl", "x509", "-req", "-in", request, "-CA", ca, "-CAkey", key, "-CAcreateserial",
          "-out", cert, "-days", "1", "-extfile", extensions], check=True, capture_output=True,
     )
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, leaf_key)
+
+    class Tunnel(BaseRequestHandler):
+        def handle(self):
+            with self.request.makefile("rb", buffering=0) as stream:
+                header = stream.readline(8192)
+                assert header.startswith(f"CONNECT {hostname}:443 HTTP/".encode())
+                for _ in range(32):
+                    if stream.readline(8192) == b"\r\n":
+                        break
+                else:
+                    raise AssertionError("unterminated fixture proxy request")
+            self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            with tls.wrap_socket(self.request, server_side=True) as target:
+                handler(target, self.client_address, self.server)
+
+    with ThreadingTCPServer(("127.0.0.1", 0), Tunnel) as proxy:
+        proxy.daemon_threads = True
+        worker = Thread(target=proxy.serve_forever, daemon=True)
+        worker.start()
+        endpoint = "http://127.0.0.1:" + str(proxy.server_address[1])
+        env.update(SSL_CERT_FILE=str(ca),
+                   HTTPS_PROXY=endpoint, https_proxy=endpoint, NO_PROXY="", no_proxy="")
+        try:
+            yield
+        finally:
+            proxy.shutdown()
+            worker.join()
+
+
+@contextmanager
+def local_webhook(root, env):
     receipts = []
 
     class Webhook(BaseHTTPRequestHandler):
@@ -81,32 +112,9 @@ def local_webhook(root, env):
             self.send_response(204)
             self.end_headers()
 
-    class Tunnel(BaseRequestHandler):
-        def handle(self):
-            with self.request.makefile("rb", buffering=0) as stream:
-                header = stream.readline(8192)
-                assert header.startswith(b"CONNECT audit.test:443 HTTP/")
-                for _ in range(32):
-                    if stream.readline(8192) == b"\r\n":
-                        break
-                else:
-                    raise AssertionError("unterminated fixture proxy request")
-            self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            with tls.wrap_socket(self.request, server_side=True) as target:
-                Webhook(target, self.client_address, self.server)
-
-    with ThreadingTCPServer(("127.0.0.1", 0), Tunnel) as proxy:
-        proxy.daemon_threads = True
-        worker = Thread(target=proxy.serve_forever, daemon=True)
-        worker.start()
-        endpoint = "http://127.0.0.1:" + str(proxy.server_address[1])
-        env.update(ASE_BEHAVIOR_FIXTURE_WEBHOOK="https://audit.test/behavior", SSL_CERT_FILE=str(ca),
-                   HTTPS_PROXY=endpoint, https_proxy=endpoint, NO_PROXY="", no_proxy="")
-        try:
-            yield receipts
-        finally:
-            proxy.shutdown()
-            worker.join()
+    env["ASE_BEHAVIOR_FIXTURE_WEBHOOK"] = "https://audit.test/behavior"
+    with local_https_fixture(root, env, "audit.test", Webhook):
+        yield receipts
 
 
 def exercise_dashboard(url, operator, guarddog, executable):

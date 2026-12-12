@@ -33,6 +33,16 @@ jobs:
       - run: cargo +1.100.1 fmt --all -- --check
       - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.100.1 test --locked
+      - name: Check signed deployed function evidence
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          python3 rust/qualification/runtime_npm_php_identity_test.py
+          fixture="$RUNNER_TEMP/ase-function-fixture"
+          python3 rust/qualification/runtime_python_fixture.py "$fixture"
+          python3 rust/qualification/function_reachability.py target/debug/ase \
+            "$fixture/app.py" "$fixture/ase_fixture-1.0.0-py3-none-any.whl" \
+            "$fixture/call/raw.json" "$fixture/call/report.json" --expect reachable
       - name: Prepare private native release candidate
         shell: bash
         run: python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-candidate"

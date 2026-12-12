@@ -371,3 +371,23 @@ V3-03 development qualification on December 12, 2026. The appointed identity,
 the signed statement and its supporting review must satisfy the checks above.
 Publisher-authenticated mappings remain supported. Production trust and release
 acceptance require their own owner-controlled decisions.
+
+### Inspect an OSV-Scanner Rust report
+
+Pass a saved OSV-Scanner v2.7.1 JSON report and use the exact advisory ID
+from its `vulnerabilities` list. The CLI reads the file offline and does
+not run the scanner, Cargo, dependency build scripts, or the application.
+
+```sh
+ase rust-reachability --report osv-scanner.json \
+  --advisory RUSTSEC-2022-0013 --package regex --version 1.5.1
+```
+
+The receipt counts only exact advisory, crates.io package and version
+matches. An explicit advisory-specific `called` boolean is an
+`experimental_advisory_symbol_signal`. A matching record without an
+explicit value returns `dependency_presence`. An absent match returns
+`unknown`. Both boolean values leave reachability and deployment binding
+unknown. The report provides neither a function path for an exact build
+nor the evidence needed to infer a scoped negative. The receipt exposes
+the original report digest and stays outside deployment risk policy.

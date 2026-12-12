@@ -12,6 +12,7 @@ mod discovery_sources;
 mod doctor;
 mod enrollment;
 mod evaluation;
+mod function_reachability;
 mod graph;
 mod grype;
 mod grype_remediation;
@@ -32,6 +33,7 @@ mod provider_install;
 mod provider_setup;
 mod providers;
 mod reachability;
+mod reachability_osv;
 mod reachability_semgrep;
 mod remediation;
 mod remediation_plan;
@@ -196,8 +198,15 @@ enum Command {
         #[command(subcommand)]
         command: java_reachability::Command,
     },
+    /// Verify signed function analysis against the selected deployed inventory.
+    FunctionReachability {
+        #[command(subcommand)]
+        command: function_reachability::Command,
+    },
     /// Inspect Semgrep reachability evidence in a saved Supply Chain JSON report.
     SemgrepReachability(reachability_semgrep::Options),
+    /// Inspect experimental Rust symbol signals in saved OSV-Scanner JSON.
+    RustReachability(reachability_osv::Options),
     /// Simulate the CISA Coordinator decision from a saved public CVE record.
     Ssvc(ssvc::Options),
     /// Inspect CycloneDX VEX claims for an advisory against the selected inventory.
@@ -508,6 +517,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::PackageBehavior(options) => return behavior::run(options),
         Command::PackageObservations(options) => return package_observations::run(options),
         Command::Reachability(options) => return reachability::run(options),
+        Command::RustReachability(options) => return reachability_osv::run(options),
         Command::SemgrepReachability(options) => return reachability_semgrep::run(options),
         Command::LifecycleEvidence(input) => {
             return print_json(&inventory_policy::lifecycle_evidence(input)?);
@@ -890,6 +900,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::JavaReachability { .. }
+            | Command::FunctionReachability { .. }
             | Command::Exposure(_)
             | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
@@ -916,6 +927,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::JavaReachability { .. }
+            | Command::FunctionReachability { .. }
             | Command::Exposure(_)
             | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
@@ -1024,6 +1036,9 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             print_json(&store::exceptions::execute(store, command).await?)
         }
         Command::Audit { after } => print_json(&store.audit_events(after).await?),
+        Command::FunctionReachability { command } => {
+            print_json(&function_reachability::execute(store, command).await?)
+        }
         Command::JavaReachability { command } => {
             print_json(&java_reachability::execute(store, command).await?)
         }

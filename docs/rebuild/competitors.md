@@ -219,3 +219,38 @@ with licensed providers.
 python3 rust/qualification/java_reachability.py /absolute/path/to/ase \
   "$JAVA_HOME/bin/java" "$WALA_LIBS" --compare-wala
 ```
+
+### OSV-Scanner Rust report interpretation
+
+The upstream v2.7.1
+[`GroupInfo.IsCalled` implementation](https://github.com/google/osv-scanner/blob/02f96a40691c2d155fdda799af436e111231e365/pkg/models/results.go#L311-L325)
+treats a group without experimental analysis as called for reporting.
+A.S.E.'s Rust report inspector requires an explicitly present value for
+the **exact advisory ID** to expose the scanner's experimental symbol
+signal. The v2.7.1
+[upstream comparison fixture](https://github.com/google/osv-scanner/blob/02f96a40691c2d155fdda799af436e111231e365/internal/ci/testdata/vulns/test-vuln-results-b-uncalled.json)
+has a crates.io regex 1.5.1 advisory group with no experimental analysis.
+The upstream default is called. A.S.E. replayed the report and returned
+one exact finding, zero explicit call signals and `dependency_presence`
+with unknown reachability. The input SHA-256 was
+`bb6899da96fec1d73dc3c1d7831fb28c56dd375c888e5ac810cc72188401a82c`.
+See the [replay command](go-reachability.md#inspect-an-osv-scanner-rust-report).
+
+OSV-Scanner supplies advisory matching and experimental Rust symbol
+analysis. A.S.E. supplies exact-selector inspection and report hashing.
+This comparison measures interpretation of the same report, with no
+claim about detection accuracy or native Rust call-path coverage.
+
+## Runtime function provider comparisons
+
+The [release-pair table and replay procedures](function-reachability.md) cover all eight application ecosystems approved for V3-03. The December 12 controlled runs compared each retained provider result to the signed result retrieved from the selected deployment. The external observer supplied function identification. A.S.E. verified signatures, exact deployment and advisory bindings, persistence and policy selection. These are measurements of the tested workflows. They do not estimate sensitivity across untested applications.
+
+| Direct measurement | A.S.E. result on the same inputs |
+| --- | --- |
+| Callgrind recorded instruction costs in a caller chain ending in gjson.Get or shlex::quote. | The independent Callgrind formatter agreed on all seven Go/Cargo comparisons. Affected and patched calling programs retained the exact path. An unrelated invocation retained unknown. |
+| V8 sampled the release-specific lodash template function from JS and TS scripts. phpdbg stopped inside Symfony's mapped method and returned its application backtrace. | Independent V8 precise coverage counted 15,000 calls to the mapped function per positive test and zero on the unrelated inputs. A separate phpdbg run confirmed the PHP method-entry hits. The signed receipts preserved the observed paths and release roles. Unrelated scripts stayed unknown. [Input archives and commands](npm-php-runtime.md) |
+| CPython cProfile counted one idna call on the calling input and zero on the unrelated input. Ruby method coverage measured the same counts for Rack. | The CPython profile callback and Ruby TracePoint independently identified the matching call paths. The absence of an event stayed unknown. |
+| Mono's method-filtered trace counted one Newtonsoft.Json call on the calling program and zero on the unrelated invocation. Managed runtime metadata identified the release assembly and method. | The full trace supplied the application-to-method path. Current inventory and explicit risk selection fenced each receipt. |
+| WALA previously analyzed the signed Jackson deployment from original and byte-identical rebuilt JARs. | The retained Java comparison includes a model-scoped negative. The original signed evidence remains authoritative within that test scope. |
+
+SQLite, PostgreSQL, MySQL and MariaDB each exercised receipt selection, authorization, rollback, dashboard display and risk evaluation. Patched releases retained their method reachability while remaining ineligible for affected-release risk selection. Earlier lockfile and binary identification comparisons continue to describe their own inputs and costs. No licensed vendor entitlement was used for the function trials. The owner can supply an entitled export for O5.
