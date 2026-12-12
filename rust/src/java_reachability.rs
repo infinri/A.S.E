@@ -543,11 +543,13 @@ async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) 
     }
     let (build, build_proof) = read_build(&input.deployment)?;
     let (role, release) = attribution.selected_release(&build)?;
+    let purl = release.artifact.purl.clone();
+    let library_sha256 = release.artifact.sha256.clone();
     let mapping = Mapping {
         schema: attribution.schema,
         advisory: attribution.advisory,
-        purl: release.artifact.purl.clone(),
-        library_sha256: release.artifact.sha256.clone(),
+        purl,
+        library_sha256,
         advisory_reference: attribution.advisory_reference,
         methods: attribution.methods,
     };
