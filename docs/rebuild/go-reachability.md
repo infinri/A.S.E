@@ -225,17 +225,28 @@ done
 ```
 
 [Reproducible Central](https://github.com/jvm-repo-rebuild/reproducible-central/tree/master/content/com/fasterxml/jackson/databind)
-reports matching independent rebuilds for both releases. The checks above
-identify the upstream revisions and downloaded bytes. They do not
-independently reproduce the build. The [WALA adapter](../../rust/providers/AseWala.java)
+reports matching independent rebuilds for both releases. A local replay
+checked out each source revision in the table and built it with Temurin 8,
+Maven 3.9.11, and the Reproducible Central recipe at revision
+`aeb74697935e4f86b135e4312bb93ce5afde722f`:
+
+```sh
+TZ=America/Los_Angeles mvn -Prelease clean package -DskipTests -Dgpg.skip   '-Dbuildinfo.ignore=*/*.module'
+cmp "jackson-databind-${version}.jar" "target/jackson-databind-${version}.jar"
+```
+
+Both rebuilt JARs matched the corresponding Central JAR byte for byte.
+The published 2.22 security fix (`cc6756b61ed90b6b9227f670e0408d5d9bd48551`)
+was an ancestor of 2.22.2 and absent from the 2.22.1 history. OpenJDK 21
+`javap --multi-release 21 -p -s` reported the same descriptors for the
+affected class's deserialization methods in both JARs. The [WALA adapter](../../rust/providers/AseWala.java)
 now consumes both original multi-release JARs and derives their Java 21 class
 views without editing the artifacts. A static archive smoke test with an
 unmapped method produced `unknown` for both versions. Their selected class
 SHA-256 digests were `1c0f53445412646cb4ae325cd227e95ffcfdd999721326095e10c931e2fc8c9a`
 for 2.22.1 and `6328b02b08ec3754049df31c51876bfa584390428fe72dc1e1eb11c3ac77280f`
-for 2.22.2. Verifying advisory-to-method authority and replaying the
-source-to-artifact proof remain open for this pair. The archive smoke test
-produced no deployed observation or rollback receipt.
+for 2.22.2. A trusted independent attribution attestation and an affected, patched,
+and rollback deployment replay remain open for this pair.
 
 ### Independent Java attribution
 
