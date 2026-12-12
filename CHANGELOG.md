@@ -5,7 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [Unreleased] — Standalone V2 release candidate
+
+### Added
+
+- Standalone Rust CLI, embedded dashboard and authenticated API, with guided setup and native packages.
+- SQLite, PostgreSQL, MySQL and MariaDB support, portable database transfer and recovery.
+- Multi-ecosystem inventory, OSV and Grype intelligence, scheduling, notifications and verified remediation.
+- Dependency graphs, package behavior and provenance evidence, function-level evidence across eight qualified application ecosystems, policy and risk evaluation, approval-gated remediation and enterprise access controls.
+- Native qualification across five platform configurations, signed upgrade rehearsals and documented engineering completion.
+
+### Release status
+
+The internal V2 and V3 engineering milestones are qualified for their documented scope. Owner-controlled production acceptance, independent specialist review and public signed release remain pending. See the [engineering matrix](docs/rebuild/engineering-completion.md).
+
+## Historical unreleased PHP changes
 
 Post-2.0 cleanup: removed code and configuration left behind by the Dependency-Track
 rebuild, and a finding-scope fix.

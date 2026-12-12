@@ -91,8 +91,7 @@ or run delivery workers. The dashboard supports owner assignment,
 recurring schedules, worker permissions, owner routing, inventory and
 findings pagination, remediation and exception history, and named
 notification queues.
-This interface serves the local operator. Multi-user authentication, roles
-and tenant boundaries remain separate acceptance requirements.
+This interface serves the local operator. Optional multi-user access is documented in [organization deployment](organization-deployment.md) and [OIDC gateway](oidc-gateway.md). Owner-environment acceptance remains separate.
 
 ## Reproduce the constrained SQLite deployment
 

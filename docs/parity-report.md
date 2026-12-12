@@ -1,5 +1,7 @@
 # Parity report: legacy bin/ase vs Dependency-Track pipeline
 
+> Historical PHP/Dependency-Track documentation. For standalone A.S.E. V2, see [getting started](getting-started.md).
+
 Date: 2026-06-11. Input: the real Magento lockfile at
 `upgrade.2ndswing.com/composer.lock` (828 packages, Magento Enterprise 2.4.8-p3,
 edition auto-detected identically by both sides). Legacy run: `bin/ase --dry-run

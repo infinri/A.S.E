@@ -1,5 +1,7 @@
 # Installing Dependency-Track (one-time, on the chosen host)
 
+> Historical PHP/Dependency-Track documentation. For standalone A.S.E. V2, see [getting started](getting-started.md).
+
 Dependency-Track ships as containers; these are plain docker commands, no compose file.
 Run on the host infra designates. All ports bind to localhost; front with the standard
 reverse proxy for real access.

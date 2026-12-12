@@ -1,5 +1,7 @@
 # Runbook: vulnerability management platform
 
+> Historical PHP/Dependency-Track documentation. For standalone A.S.E. V2, see [getting started](getting-started.md).
+
 Audience: anyone on a team channel who receives an A.S.E alert, plus whoever operates
 the platform. Architecture: docs/planning/vulnerability-management-platform.md.
 

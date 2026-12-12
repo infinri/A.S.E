@@ -1,4 +1,4 @@
-# Rust development preview
+# A.S.E. V2 — CLI quick start
 
 For guided or unattended installation, the foreground worker and the authenticated
 local dashboard, see [local monitoring and onboarding](monitoring.md).
