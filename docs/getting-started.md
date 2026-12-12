@@ -6,22 +6,30 @@ A.S.E. helps you monitor known security problems in software. You do not need to
 
 Use a disposable development environment for the current release candidate. Signed public V2 packages are not yet published. Obtain a reviewed native candidate from the maintainer and follow the [release verification instructions](rebuild/release.md), or ask a technical administrator to [build from source](rebuild/development-testing.md). Do not install the historical V1 release expecting V2 functionality.
 
-The native candidate has been qualified on Ubuntu x64/ARM64, macOS Intel/Apple silicon and Windows x64. Install the verified executable using the platform instructions in [monitoring](rebuild/monitoring.md). The following commands assume the executable is available as `ase` on your PATH. On Windows use PowerShell and `ase.exe` as appropriate.
+Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple silicon, or Windows x64. For a local source build, check the full revision against the reviewed commit before building with the lockfile. For a supplied archive, have your administrator verify the signed manifest and expected commit before extracting it into a new directory only your account can change. A locally built candidate is for evaluation.
+
+- **Ubuntu and macOS:** Open a terminal in the extracted directory. Run `export PATH="$PWD:$PATH"` to let this terminal find the executable.
+- **Windows:** Use **Extract All** on the verified ZIP. Open PowerShell in the folder containing `ase.exe` and run `$env:Path = "$((Get-Location).Path);$env:Path"`.
+- Run `ase --version`. For this candidate, expect `ase 2.1.0-rc.1`. Repeat the path setup in each new terminal, starting in the executable directory.
+
+This guide uses SQLite, a database kept in a local file. A database administrator can instead provision PostgreSQL, MySQL or MariaDB and configure its connection and TLS certificate using [monitoring profiles](rebuild/monitoring.md).
 
 ## 1. Set up your first installation
 
-Open a terminal in a new private directory that you own. Run:
+Create a new directory for A.S.E. data under your personal account and change into it. On Ubuntu or macOS, run `mkdir -m 700 "$HOME/ase-data" && cd "$HOME/ase-data"`. On Windows, create a new folder named `ase-data` under your private user profile, then run `Set-Location (Join-Path $env:USERPROFILE ase-data)`. Keep the executable directory separate from the data directory. Run:
 
 ```sh
 ase init --setup ase.toml --driver sqlite --allow-download --enable-local-worker
 ```
 
-This initializes a local database and downloads pinned Syft and Grype providers and their required catalog. Allow network access and disk space. Keep the configuration and database private. SQLite needs no separate database server.
+This initializes a local database and downloads pinned Syft and Grype providers and their required catalog. Allow outbound network access for these downloads and several gigabytes for the catalog. Keep the configuration and database private. SQLite needs no separate database server.
 
 On Linux or macOS, select that configuration:
 
 ```sh
 export ASE_CONFIG="$PWD/ase.toml"
+ase provider verify syft
+ase provider verify grype
 ase doctor
 ```
 
@@ -29,10 +37,12 @@ On Windows PowerShell:
 
 ```powershell
 $env:ASE_CONFIG = Join-Path (Get-Location) 'ase.toml'
+ase.exe provider verify syft
+ase.exe provider verify grype
 ase.exe doctor
 ```
 
-If setup fails, see [provider setup](rebuild/local-providers.md) and [health checks](rebuild/operational-health.md). For PostgreSQL, MySQL, MariaDB or offline operation, see [monitoring profiles](rebuild/monitoring.md).
+If setup fails, see [provider setup](rebuild/local-providers.md) and [health checks](rebuild/operational-health.md). For an offline assessment, ask an administrator to supply the pinned archives and a current Grype catalog as described in [monitoring profiles](rebuild/monitoring.md).
 
 ## 2. Add software you want to monitor
 
@@ -48,29 +58,30 @@ Windows users can use a quoted path such as `"C:\Projects\MyApp"`. The command r
 
 ## 3. Open the dashboard
 
-Open another terminal, select the same configuration file using its absolute path, and set a secret API token. For a shell with OpenSSL installed:
+Open another terminal, make the executable available there, and select the same configuration file using its absolute path. Generate a random secret of at least 32 letters and digits with a password manager. Save it there and enter it at the hidden prompt below. Anyone with this token can act as the local operator.
 
-```sh
+For Bash on Ubuntu or macOS (if you use another shell, type `bash` first):
+
+```bash
 export ASE_CONFIG="/absolute/path/to/ase.toml"
-export ASE_API_TOKEN="$(openssl rand -hex 32)"
-printf '%s\n' "$ASE_API_TOKEN"
+read -rs -p "A.S.E. operator token: " ASE_API_TOKEN
+printf '\n'
+export ASE_API_TOKEN
 ase serve
+unset ASE_API_TOKEN
 ```
 
 For Windows PowerShell:
 
 ```powershell
 $env:ASE_CONFIG = 'C:\path\to\ase.toml'
-$bytes = New-Object byte[] 32
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-$rng.GetBytes($bytes)
-$rng.Dispose()
-$env:ASE_API_TOKEN = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-$env:ASE_API_TOKEN
+$secret = Read-Host 'A.S.E. operator token' -AsSecureString
+$env:ASE_API_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
 ase.exe serve
+Remove-Item Env:ASE_API_TOKEN
 ```
 
-Open the local address printed by A.S.E. in your browser and enter the token privately. Do not share the token or expose the dashboard directly to the public internet. The token is shown here only to let you sign in; clear or close the terminal when appropriate.
+Open the local address printed by A.S.E. in a browser on the same computer. Paste the token into the password field and select **Connect**. Look for your registered target and its operational health. **Disconnect** clears the browser session. Ctrl+C in this terminal stops the dashboard. Keep the dashboard on the local interface.
 
 ## 4. Keep monitoring
 
@@ -90,6 +101,14 @@ The worker continues scheduled monitoring until stopped with Ctrl+C. The dashboa
 - **Remediated:** a fix has been verified within the supported evidence workflow, rather than simply disappearing from a scan.
 
 Review the inventory, coverage and health before acting. A.S.E. does not automatically deploy or merge fixes without the required approvals. Configure [notifications](rebuild/notifications.md) and [reviewed remediation](rebuild/remediation.md) when ready.
+
+## Back up, recover and uninstall
+
+Stop the foreground worker and dashboard with Ctrl+C in their respective terminals. If you enabled a background worker, stop it too. For SQLite, close every process using the database before copying the complete private data directory, including the profile, database and any SQLite sidecar files, to protected backup storage. Keep the verified executable or archive, provider binaries, catalog and any externally stored credentials available separately. For a server database, ask its administrator to follow the [native backup and restore procedure](rebuild/server-backup.md).
+
+To check a SQLite backup, copy the entire backup to a **new** private directory. In the restored profile, check that the database path points to the restored database and update any absolute provider and cache paths that moved. Run `ase --config /absolute/path/to/restored/ase.toml doctor` and `ase --config /absolute/path/to/restored/ase.toml targets`. Compare your target list with the original before starting a worker. The saved inventory, settings and any findings are sensitive. Retain the original until recovery has been checked.
+
+For a foreground-only installation, close both processes and remove the extracted installation directory after verifying the backup. If you installed a background worker, [remove its registration first](rebuild/monitoring.md#remove-a-background-worker). Remove the A.S.E. data directory only if you intend to discard its local state. Keep monitored applications, shared provider caches, server databases and the verified backup.
 
 ## Where to go next
 

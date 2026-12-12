@@ -1,4 +1,12 @@
-# Security operations — A.S.E. V2
+# Security operations for A.S.E. V2
+
+## What leaves the host
+
+The local worker runs Syft and Grype on the operator's machine. Online installation downloads provider executables and a vulnerability catalog. The local assessment uses those files. An OSV match sends eligible package names, ecosystems and versions to OSV. Review the selected inventory before enabling provider uploads. Scheduled rematches require permission for both the selected observation and the worker. A changed observation requires fresh consent. Advisory enrichment queries external services for vulnerability identifiers. Configured notification destinations receive alert details.
+
+Keep ordinary discovery passive. Run function collectors only on trusted inputs in an isolated analysis environment. Missing provider coverage or runtime evidence leaves the result unknown. Review and approve repository changes separately from verifying that a fix reached the deployed application.
+
+## Who can access the data
 
 For read-only access to one standalone instance, set an independent random
 `ASE_AUDITOR_TOKEN` of 32 to 1024 visible ASCII characters before starting
@@ -20,7 +28,7 @@ credentials can read inventory, graph, lifecycle, correlation and update
 plans for the listed targets. Global endpoints and mutations return 403.
 Keep account files with their database deployment since target IDs are local.
 
-### API mutation audit
+## API mutation audit
 
 The authenticated API writes an intent to `api_audit` before processing a non-read request and records the returned HTTP status afterward. The journal includes denied write attempts by authenticated read-only accounts. It identifies the shared operator credential as `operator`, the shared auditor credential as `auditor` and project-scoped accounts by configured account name. Application logs cannot attribute a shared credential to an individual. Operator and auditor accounts can read up to 100 events at a time through `GET /api/audit?after=0`. The returned cursor continues the export.
 

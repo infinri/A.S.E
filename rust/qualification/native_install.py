@@ -169,6 +169,17 @@ if __name__ == "__main__":
         digest = archive.with_suffix(archive.suffix + ".sha256").read_text().split()[0]
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
         shutil.unpack_archive(archive, root / "install")
+        install = root / "install"
+        for guide in ("docs/getting-started.md", "docs/README.md", "docs/security-operations.md",
+                      "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "CHANGELOG.md"):
+            assert (install / guide).is_file(), guide
+        if args.candidate_dir:
+            binary_version = subprocess.check_output([install / args.binary.name, "--version"], text=True).strip()
+            assert binary_version == "ase " + candidate["version"], binary_version
+            sbom = args.candidate_dir / "build.cdx.json"
+            assert hashlib.sha256(sbom.read_bytes()).hexdigest() == candidate["sha256"][sbom.name]
+            application, = [c for c in json.loads(sbom.read_bytes())["components"] if c["type"] == "application"]
+            assert (application["name"], application["version"]) == ("ase", candidate["version"])
         assert (root / "install" / "bin" / "ase-cve-binary-tool.py").is_file()
         collectors = root / "install" / "rust" / "qualification"
         assert (collectors / "runtime_native_collect.py").is_file()

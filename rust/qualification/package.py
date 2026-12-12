@@ -1,4 +1,4 @@
-"""Prepare and checksum the current host's standalone A.S.E. preview archive."""
+"""Prepare and checksum the current host's standalone A.S.E. V2 native archive."""
 import argparse
 import gzip
 import hashlib
@@ -13,7 +13,10 @@ def prepare(binary, output, root=None, notices=()):
     root = root or Path(__file__).resolve().parents[2]
     files = [(binary, binary.name), (root / "LICENSE", "LICENSE"),
              (root / "README.md", "README.md"), (root / "Cargo.lock", "Cargo.lock")]
-    files.extend((p, p.relative_to(root).as_posix()) for p in sorted((root / "docs/rebuild").glob("*.md")))
+    guides = [root / name for name in ("CHANGELOG.md", "HANDBOOK.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md")]
+    guides.extend(root / "docs" / name for name in ("README.md", "getting-started.md", "security-operations.md"))
+    guides.extend(sorted((root / "docs/rebuild").glob("*.md")))
+    files.extend((p, p.relative_to(root).as_posix()) for p in guides)
     collectors = (
         "runtime_native_collect.py", "runtime_native_support.py", "runtime_nuget.py",
         "runtime_npm_php_deployment.py", "runtime_npm_php.py", "runtime_npm.py",

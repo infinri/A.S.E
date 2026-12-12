@@ -19,7 +19,7 @@ oauth2-proxy --alpha-config /etc/ase/oauth2-proxy.yaml \
 
 Open `https://audit.example.com/?sso=1` to load the dashboard through the authenticated browser session. Disconnect clears the gateway session. The identity provider controls its own sign-out and reauthentication policy. The gateway replaces the incoming Authorization header before the request reaches A.S.E. The application's existing endpoint permissions enforce the assigned role. Direct A.S.E. connections continue to use ordinary bearer credentials.
 
-Deploy an independent gateway hostname, IdP application, cookie secret and upstream credential for each organization or distinct access group. Only the TLS frontend should reach the gateway listener. Session lifetime bounds the delay before group membership is rechecked. Confirm the real tenant’s issuer, audience, group mapping, key rotation and sign-out during owner validation. [oauth2-proxy OIDC configuration](https://oauth2-proxy.github.io/oauth2-proxy/configuration/providers/oidc/) · [header injection and alpha configuration](https://oauth2-proxy.github.io/oauth2-proxy/configuration/alpha-config/)
+Deploy an independent gateway hostname, IdP application, cookie secret and upstream credential for each organization or distinct access group. Only the TLS frontend should reach the gateway listener. Session lifetime bounds the delay before group membership is rechecked. Confirm the real tenant’s issuer, audience, group mapping, key rotation and sign-out during owner validation. [oauth2-proxy OIDC configuration](https://oauth2-proxy.github.io/oauth2-proxy/configuration/providers/openid_connect) · [header injection and alpha configuration](https://oauth2-proxy.github.io/oauth2-proxy/configuration/alpha-config/)
 
 ## Optional operator SSO
 

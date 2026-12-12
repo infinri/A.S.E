@@ -14,7 +14,7 @@ The standalone release polled advisories and matched against a Composer
 lockfile. The current PHP application sends Composer and declared infrastructure
 CycloneDX inventories to Dependency-Track, which owns matching and portfolio
 state. A.S.E. scores resulting findings and sends urgent alerts to the owning
-team. The existing [parity report](../parity-report.md) observed eleven findings
+team. The existing [parity report](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/parity-report.md) observed eleven findings
 from Dependency-Track against an 828-package Magento lockfile, with six P1
 findings under that experiment's policy and no divergence within the older
 scanner's shared detection window. These are historical observations from

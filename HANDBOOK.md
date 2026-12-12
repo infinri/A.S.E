@@ -24,4 +24,4 @@ Providers operate within their documented trust and coverage boundaries. Remote 
 - [Engineering matrix](docs/rebuild/engineering-completion.md)
 - [Contributing](CONTRIBUTING.md)
 
-The internal V2/V3 milestone names identify engineering work, not separate released products. The current product is V2, with public release acceptance pending. For the older PHP/Dependency-Track architecture see the [historical handbook](docs/legacy-handbook.md).
+The internal V2/V3 milestone names identify engineering work, not separate released products. The current product is V2, with public release acceptance pending. For the older PHP/Dependency-Track architecture see the [historical handbook](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-handbook.md).

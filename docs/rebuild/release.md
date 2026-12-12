@@ -7,6 +7,8 @@ and scheduled monitoring. The package includes the platform worker definition,
 license, Cargo lockfile and operator guides. See [worker management](monitoring.md)
 for installation, supervision and shutdown on each platform.
 
+A.S.E. V2 uses the package version from `Cargo.toml`. The executable reports it with `ase --version`; the signed manifest and build SBOM identify the same version. Archive names identify the native host. Use separate staging directories for each commit and platform to avoid confusing similarly named archives. The checksum file can detect a copying error. The signature and independently obtained commit establish which build was approved.
+
 ## Prepare a private candidate
 
 Use a clean checkout of the reviewed commit, Python 3 and the Rust 1.100.1
@@ -96,6 +98,8 @@ rehearsal on all five platforms. Pull requests use the base and combined
 revision. Integrated master pushes use the previous and current master.
 
 ## Local validation
+
+The records below identify their own historical builds. Each new candidate requires its own manifest, checksums, SBOM and qualification results.
 
 On Linux x86-64, the candidate built from f4af2651 had 276 Cargo components
 in its build inventory and included notice files for all 275 dependencies. The unsigned archive SHA-256 was

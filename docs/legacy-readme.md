@@ -1,6 +1,6 @@
 # Historical PHP / Dependency-Track README
 
-> Historical architecture only. For the current standalone product, see the [main README](../README.md). Relative links below refer to the original repository root.
+> Historical architecture only. For the current standalone product, see the [main README](../README.md).
 
 [![Packagist Version](https://img.shields.io/packagist/v/infinri/ase.svg)](https://packagist.org/packages/infinri/ase)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)

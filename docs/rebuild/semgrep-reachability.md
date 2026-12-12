@@ -8,7 +8,7 @@ ase semgrep-reachability --report semgrep.json --rule fixture-pypi-marker \
   --lockfile python/requirements.txt
 ```
 
-The inspector accepts SCA finding schema 20220913 and checks the literal lockfile path in both the dependency match and the found dependency. Use the Semgrep CLI's `check_id` and package spelling as written in the report. The selector binds evidence to a rule and dependency observation. The caller supplies the advisory-to-rule mapping and retains the independently verified commit, build and original report. [Semgrep SCA output contract](https://github.com/semgrep/semgrep-interfaces/blob/dcb7960c8915022e1bab68506ca6759e640f003a/semgrep_output_v1.atd) · [Semgrep 1.166.0 match construction](https://github.com/semgrep/semgrep/blob/f0520d09fae552cbad4e5a3a831a1533c1771cdd/cli/src/semgrep/dependency_aware_rule.py)
+The inspector accepts SCA finding schema 20220913 and checks the literal lockfile path in both the dependency match and the found dependency. Use the Semgrep CLI's `check_id` and package spelling as written in the report. The selector binds evidence to a rule and dependency observation. The caller supplies the advisory-to-rule mapping and retains the independently verified commit, build and original report. [Semgrep SCA output contract](https://github.com/semgrep/semgrep-interfaces/blob/dcb7960c8915022e1bab68506ca6759e640f003a/semgrep_output_v1.atd) · [Semgrep 1.166.0 match construction](https://github.com/semgrep/semgrep/blob/v1.166.0/cli/src/semgrep/dependency_aware_rule.py)
 
 | Report evidence | Status | Qualification |
 | --- | --- | --- |

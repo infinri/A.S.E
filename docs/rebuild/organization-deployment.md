@@ -18,7 +18,7 @@ After reviewing the files, the host administrator can enable the two instances, 
 
 ## Project and auditor access
 
-The instance operator configures target owners and service accounts. Each account receives a separate token and explicit target grants. The instance auditor can export cross-target evidence. A project auditor can only read the target resources listed in its grants. Use a separate project account for automated evidence collection and rotate credentials at the organization gateway or in the service environment. [Credential configuration](../../SECURITY.md)
+The instance operator configures target owners and service accounts. Each account receives a separate token and explicit target grants. The instance auditor can export cross-target evidence. A project auditor can only read the target resources listed in its grants. Use a separate project account for automated evidence collection and rotate credentials at the organization gateway or in the service environment. [Credential configuration](../security-operations.md)
 
 The controlled fixture below uses two live loopback APIs, distinct databases and credentials. It tests colliding target IDs, cross-organization requests, worker schedule enumeration and evidence exports. Its default mode runs as one test user. A Linux container trial with networking disabled, one CPU and 2 GiB of memory also ran the two organizations under distinct unprivileged UIDs. The south process could read neither the north profile nor its database. The same fixture can reproduce the filesystem checks with `--separate-users` inside a disposable Linux container running as root.
 

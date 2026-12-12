@@ -1,8 +1,7 @@
-# A.S.E. V2 — CLI quick start
+# A.S.E. V2 CLI quick start
 
 For guided or unattended installation, the foreground worker and the authenticated
 local dashboard, see [local monitoring and onboarding](monitoring.md).
-
 
 See [notification outbox](notifications.md) for routing saved evaluations and
 [local provider setup](local-providers.md) for installing and configuring Syft and Grype.
@@ -139,12 +138,10 @@ EPSS and yes/no evidence for KEV, ransomware and installed status. Missing
 signals are preserved. Its result is a decision on the evidence supplied,
 without automatic advisory enrichment or notification.
 
-This preview covers manual registration, trusted local discovery, CycloneDX and
-SPDX JSON, OSV matching and enrichment, and persisted observations across
-SQLite, PostgreSQL, MySQL, and MariaDB. The [source guide](discovery-sources.md) covers organization and registry discovery.
-The [monitoring guide](monitoring.md) covers the operator API and dashboard.
-Additional provider support, enterprise integrations and production release
-qualification are tracked in the [implementation ledger](implementation.md).
+For private and hosted sources, see the [source guide](discovery-sources.md). The
+[monitoring guide](monitoring.md) covers continuous assessment and the operator
+dashboard. The [owner acceptance checklist](v2-owner-acceptance.md) records
+the remaining steps before production use.
 
 ## Containers and root filesystems
 
@@ -213,7 +210,7 @@ target/release/ase scan --target 2 --provider grype \
 target/release/ase findings --target 2 --provider grype
 ```
 
-The scan uses the selected CycloneDX bytes from SQLite, with the same raw
+The scan uses the selected CycloneDX bytes from the configured database, with the same raw
 snapshot and provenance links as OSV. The report includes distro identity,
 database version/build date, exact or CPE match evidence, and available fix
 versions. Grype's report counts describe its results and its ignored matches.
@@ -240,7 +237,7 @@ target/release/ase schedule pause --target 1
 
 A local service timer can call `run-due` periodically with an absolute
 database path. Each invocation claims at most the configured number of
-due evaluations and exits. Workers coordinate through SQLite leases.
+due evaluations and exits. Workers coordinate through leases in the configured database.
 A failed attempt records its outcome and retries with bounded backoff.
 Pausing prevents new claims and rejects stale evaluation commits. A lookup
 that started before the pause can finish its provider requests.
@@ -252,7 +249,7 @@ To discover newly matching advisories, opt the selected inventory observation
 into OSV package uploads. Also grant upload permission to the worker.
 
 ```sh
-target/release/ase schedule set --target 1 --every-seconds 3600 --rematch   --allow-advisory-lookup --allow-provider-upload
+target/release/ase schedule set --target 1 --every-seconds 3600 --rematch --allow-advisory-lookup --allow-provider-upload
 target/release/ase run-due --max-jobs 4 --allow-advisory-lookup --allow-provider-upload
 ```
 

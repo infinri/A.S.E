@@ -1,6 +1,6 @@
 {
     "name": "infinri/ase",
-    "description": "Legacy PHP integration (not standalone A.S.E. V2) -- Dependency-Track automation: syncs lockfile SBOMs and a declared-tech inventory, scores findings with CISA KEV + EPSS + CVSS, alerts per-team Slack channels on P0/P1.",
+    "description": "Historical PHP integration for Dependency-Track. It syncs lockfile SBOMs and a declared-tech inventory, scores findings with CISA KEV + EPSS + CVSS, alerts per-team Slack channels on P0/P1.",
     "type": "library",
     "license": "MIT",
     "keywords": [
