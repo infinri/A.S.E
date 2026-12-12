@@ -121,10 +121,39 @@ cargo test --locked --bin ase deployment_applies_only_approved_positive_java_evi
 
 The fixture signs harmless first-party builds and method maps. It checks
 transitive positive and scoped-negative results, rejection of mismatched JAR
-bytes and altered signed mappings, unsupported nested JARs,
-current-deployment selection, rollback, and API authorization.
-Independent qualification with publisher-issued mappings for real advisory
-and deployment pairs remains open.
+bytes and altered signed mappings, current-deployment selection, rollback,
+and API authorization. It also checks Java 21 multi-release selection,
+manifest classpath binding, Spring Boot nested library binding, and explicit
+rejection of unsupported archives.
+
+### Java archive coverage
+
+WALA receives a private class-only view of the verified deployment artifacts.
+Java 21's runtime-aware `JarFile` selects the effective entries. Each report
+records the runtime feature, the classpath layout and the original SHA-256
+alongside the selected-classes SHA-256 for each artifact in signed order.
+The selected-classes hash covers classes sorted by logical JVM entry name.
+Each record contains a big-endian unsigned 32-bit UTF-8 name length, a
+big-endian unsigned 64-bit class size, the name bytes, and the class bytes.
+The original application and dependency JARs remain the subjects of all
+signature, artifact and inventory checks.
+
+Relative manifest `Class-Path` references resolve against the supplied
+artifact paths. Every resolved alias must identify an artifact already
+verified against the signed list, and manifest expansion must agree with
+that order. Remote URLs, parent traversal, directories and missing entries
+produce an unsupported result. Spring Boot's declared `JarLauncher` layout
+uses `BOOT-INF/classes` and the declared `Start-Class`. Every
+`BOOT-INF/lib` archive must match a signed dependency byte for byte in loader
+order, including the classpath index when present. WALA models the declared
+application entrypoint and its class initializer. Custom launchers, WAR
+layouts, arbitrary recursive nesting, module-path deployments and other
+dynamic class-loading behavior are outside that model. No application code
+is loaded or executed by the adapter.
+
+The adapter rejects traversal entries, ambiguous archive and class names,
+unbound classpath entries and over-limit archive contents. It limits each
+archive to 100,000 entries and the total selected class bytes to 256 MiB.
 
 ### Authority for a real deployment pair
 
@@ -145,7 +174,65 @@ inventory and its exact entrypoint and runtime artifacts.
 [Maven reproducible-build procedure](https://maven.apache.org/guides/mini/guide-reproducible-builds.html)
 
 A.S.E. has no qualified real affected and fixed deployment pair with both
-method authority and build evidence. Keep that gap open alongside the
-currently unsupported deployment layouts. An operator can replay the
-first-party fixture using dedicated test profiles to verify the storage
-and API behavior on the four database engines.
+method authority and build evidence. The production recorder still requires
+the publisher signature and independently validates deployment identity and
+the signed build statement. Adding an independently verified method attribution
+path is a proposed acceptance change for owner review. A future verifier needs
+to bind an authoritative advisory or designated security fix, exact release
+revisions and JVM descriptors, verified affected and patched artifact digests,
+and reproducible build or authenticated provenance evidence. Provider reports,
+operator review and upstream signatures each need distinct recorded authority.
+The selected deployment and WALA checks apply to every qualified path.
+
+[Eclipse Steady](https://github.com/eclipse-steady/steady) supplies code-centric
+analysis based on known vulnerability changes. Its documented backend stack and
+Project KB coverage make it a candidate for offline corroboration rather than
+a replacement for the deployment-bound WALA adapter. [SAP Project KB](https://github.com/SAP/project-kb)
+identifies fix commits and advertises Apache-2.0 for the repository. Fix links
+are discovery inputs that still require confirmation from upstream. [Reproducible Central](https://github.com/jvm-repo-rebuild/reproducible-central)
+publishes build instructions and comparison reports. Replay and compare the
+output to the Central artifact before claiming independently verified lineage.
+No provider code or dataset is bundled for these supporting checks.
+
+### Published Jackson release pair
+
+The [FasterXML advisory](https://github.com/FasterXML/jackson-databind/security/advisories/GHSA-wjgm-6hv5-3cvf)
+identifies a Java method and lists jackson-databind 2.22.1 as affected and
+2.22.2 as patched. The [OSV record](https://api.osv.dev/v1/vulns/GHSA-wjgm-6hv5-3cvf)
+has affected ranges but no `ecosystem_specific` method evidence for these
+Maven entries. The advisory does not supply a detached publisher signature
+over the exact JVM method mapping and affected JAR digest.
+
+The upstream release tags resolve to the following commits. Both downloaded
+Maven Central JARs declare `Multi-Release: true` in their manifests.
+
+| Release | Resolved source tag commit | Central JAR SHA-256 |
+| --- | --- | --- |
+| 2.22.1 | `446f4ce26371980a5634cf47fedc376b5e411ac6` | `7dcd7e53bec1f56c7ad278bd1ca0840bebcc595d61ce44d6a8439abb75b965b2` |
+| 2.22.2 | `25b2a221f9aa4107e455065a74635e209418cf55` | `d0da14c12b16b5d54719aa172d83b542ff4abeb8b0fb7db476fde8ceece760ca` |
+
+```sh
+git ls-remote --tags https://github.com/FasterXML/jackson-databind.git \
+  'refs/tags/jackson-databind-2.22.[12]*'
+work=$(mktemp -d)
+for version in 2.22.1 2.22.2; do
+  artifact="jackson-databind-${version}.jar"
+  curl -fsS "https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-databind/${version}/${artifact}" \
+    -o "$work/$artifact" || break
+  sha256sum "$work/$artifact"
+  unzip -p "$work/$artifact" META-INF/MANIFEST.MF | grep -i '^Multi-Release:'
+done
+```
+
+[Reproducible Central](https://github.com/jvm-repo-rebuild/reproducible-central/tree/master/content/com/fasterxml/jackson/databind)
+reports matching independent rebuilds for both releases. The checks above
+identify the upstream revisions and downloaded bytes. They do not
+independently reproduce the build. The [WALA adapter](../../rust/providers/AseWala.java)
+now consumes both original multi-release JARs and derives their Java 21 class
+views without editing the artifacts. A static archive smoke test with an
+unmapped method produced `unknown` for both versions. Their selected class
+SHA-256 digests were `1c0f53445412646cb4ae325cd227e95ffcfdd999721326095e10c931e2fc8c9a`
+for 2.22.1 and `6328b02b08ec3754049df31c51876bfa584390428fe72dc1e1eb11c3ac77280f`
+for 2.22.2. Verifying advisory-to-method authority and replaying the
+source-to-artifact proof remain open for this pair. The archive smoke test
+produced no deployed observation or rollback receipt.

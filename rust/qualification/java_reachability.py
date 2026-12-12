@@ -6,11 +6,13 @@ import json
 import os
 from pathlib import Path
 import secrets
+import struct
 import subprocess
 import tempfile
 from time import perf_counter
 from urllib.error import HTTPError
 from urllib.parse import urlencode
+from zipfile import ZipFile
 from urllib.request import ProxyHandler, Request, build_opener
 
 
@@ -130,7 +132,13 @@ def exercise(binary, java, wala, root, profile, compare_wala):
         assert len(receipt["signature_hex"]) == 128
         assert hashlib.sha256(receipt["document"].encode()).hexdigest() == receipt["document_sha256"]
     assert proof["build"]["libraries"] == [identity(lib)] and proof["observation"] == observation
-    assert proof["function_reachability"] == {
+    runtime = proof["function_reachability"]["runtime_classpath"]
+    assert runtime["java_feature"] == 21
+    assert [artifact["artifact_sha256"] for artifact in runtime["artifacts"]] == [
+        identity(app)["sha256"], identity(lib)["sha256"],
+    ]
+    assert {key: value for key, value in proof["function_reachability"].items()
+            if key != "runtime_classpath"} == {
         "status": "reachable", "method": {"owner": "Library", "name": "called", "descriptor": "()V"},
         "call_path": ["Application.main([Ljava/lang/String;)V", "Application.bridge()V", "Library.called()V"],
     }, positive
@@ -142,7 +150,8 @@ def exercise(binary, java, wala, root, profile, compare_wala):
     start = perf_counter()
     initializer = record("ASE-FIXTURE-INITIALIZER", "initialized")
     initializer_seconds = perf_counter() - start
-    assert initializer["report"]["function_reachability"] == {
+    assert {key: value for key, value in initializer["report"]["function_reachability"].items()
+            if key != "runtime_classpath"} == {
         "status": "reachable", "method": {"owner": "Library", "name": "initialized", "descriptor": "()V"},
         "call_path": ["Application.<clinit>()V", "Library.initialized()V"],
     }, initializer["report"]["function_reachability"]
@@ -156,9 +165,12 @@ def exercise(binary, java, wala, root, profile, compare_wala):
         ):
             start = perf_counter()
             direct = run(java, "-Xmx768m", "-XX:ActiveProcessorCount=2", "--class-path", classpath,
-                         wrapper, "Application", "1", "1", "Library", method, "()V", app_jar, lib_jar)
+                         wrapper, "Application", "1", "1", "Library", method, "()V",
+                         app_jar, app_jar, lib_jar, lib_jar)
             direct_seconds = perf_counter() - start
-            verdict, *frames = direct.decode().splitlines()
+            views, verdict, *frames = direct.decode().splitlines()
+            assert views == "runtime_views\tordered_jar_classpath\t" + ",".join(
+                artifact["selected_classes_sha256"] for artifact in runtime["artifacts"])
             status, detail = verdict.split("\t")
             expected = integrated["report"]["function_reachability"]
             assert status == expected["status"], (method, direct, expected)
@@ -192,6 +204,71 @@ def exercise(binary, java, wala, root, profile, compare_wala):
         "status": "unsupported", "reason": "nested_classes_or_jars",
     }
     assert show()["evidence_id"] == unsupported["evidence_id"]
+
+    # The base entry omits unused(). Only the Java 21 variant defines it.
+    # Java 22 omits it again and must be ignored on Java 21.
+    multi = root / "multi.jar"
+    base = (root / "lib/Library.class").read_bytes()
+    with ZipFile(lib_jar) as archive:
+        selected_bytes = archive.read("Library.class")
+    with ZipFile(multi, "w") as archive:
+        archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n")
+        archive.writestr("Library.class", base)
+        archive.writestr("META-INF/versions/21/Library.class", selected_bytes)
+        archive.writestr("META-INF/versions/22/Library.class", base)
+    manifest_app = root / "manifest-app.jar"
+    with ZipFile(manifest_app, "w") as archive:
+        archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nClass-Path: multi.jar\r\n\r\n")
+        archive.write(root / "app/Application.class", "Application.class")
+    app_jar = manifest_app
+    app = component("application", APPLICATION, app_jar)
+    lib = component("library", LIBRARY, multi)
+    observation = select(target, lib)
+    build["application"] = identity(app)
+    build["libraries"] = [identity(lib)]
+    manifest, manifest_sig = signed("multi-build", build, builder)
+    result = record(NEGATIVE, "unused", artifact=multi)["report"]["function_reachability"]
+    assert result["status"] == "scoped_negative", result
+    class_name = b"Library.class"
+    digest = hashlib.sha256(struct.pack(">IQ", len(class_name), len(selected_bytes)) +
+                            class_name + selected_bytes).hexdigest()
+    assert result["runtime_classpath"]["artifacts"][1] == {
+        "artifact_sha256": identity(lib)["sha256"], "selected_classes_sha256": digest,
+    }, result
+    other_path = root / "unbound.jar"
+    other_path.write_bytes(multi.read_bytes())
+    result = record(NEGATIVE, "unused", artifact=other_path)["report"]["function_reachability"]
+    assert result == {"status": "unsupported", "reason": "unbound_manifest_classpath_reference"}, result
+
+    launcher = root / "JarLauncher.java"
+    launcher.write_text("package org.springframework.boot.loader.launch; public class JarLauncher {}\n")
+    run(javac, "-proc:none", "-d", "app", launcher)
+    boot_jar = root / "boot.jar"
+    for nested_bytes, expected in ((multi.read_bytes(), "reachable"),
+                                   (multi.read_bytes()[:-1] + b"X", "unsupported")):
+        with ZipFile(boot_jar, "w") as archive:
+            archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n"
+                             "Main-Class: org.springframework.boot.loader.launch.JarLauncher\r\n"
+                             "Start-Class: Application\r\n\r\n")
+            archive.write(root / "app/org/springframework/boot/loader/launch/JarLauncher.class",
+                          "org/springframework/boot/loader/launch/JarLauncher.class")
+            archive.write(root / "app/Application.class", "BOOT-INF/classes/Application.class")
+            archive.writestr("BOOT-INF/lib/multi.jar", nested_bytes)
+            archive.writestr("BOOT-INF/classpath.idx", '- "BOOT-INF/lib/multi.jar"\n')
+        app_jar = boot_jar
+        app = component("application", APPLICATION, app_jar)
+        observation = select(target, lib)
+        build["application"] = identity(app)
+        manifest, manifest_sig = signed("boot-build", build, builder)
+        result = record(ADVISORY, "called", artifact=multi)["report"]["function_reachability"]
+        assert result["status"] == expected, result
+        if expected == "reachable":
+            assert result["runtime_classpath"]["layout"] == "spring_boot_jar"
+            assert result["runtime_classpath"]["artifacts"][1]["selected_classes_sha256"] == digest
+        else:
+            assert result["reason"] == "boot_library_mismatch"
+
+
 
 
 def qualify_api(binary, root, config, target, another, proof):
