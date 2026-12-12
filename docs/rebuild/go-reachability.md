@@ -174,10 +174,10 @@ inventory and its exact entrypoint and runtime artifacts.
 [Maven reproducible-build procedure](https://maven.apache.org/guides/mini/guide-reproducible-builds.html)
 
 A.S.E. has no qualified real affected and fixed deployment pair with both
-method authority and build evidence. The production recorder still requires
-the publisher signature and independently validates deployment identity and
-the signed build statement. Adding an independently verified method attribution
-path is a proposed acceptance change for owner review. A future verifier needs
+method authority and build evidence. The recorder supports both publisher and explicitly trusted independent
+verifier identities. Both paths validate deployment identity and the signed
+build statement. Counting the independent path toward V3-03 acceptance
+requires an owner decision. A future verifier needs
 to bind an authoritative advisory or designated security fix, exact release
 revisions and JVM descriptors, verified affected and patched artifact digests,
 and reproducible build or authenticated provenance evidence. Provider reports,
@@ -284,11 +284,90 @@ The signed deployment classpath must select one release of the pair.
 Records use the same inventory, observation, bytecode, and runtime-class
 binding as publisher mappings. Reports label the result
 `independently_attested_exact_artifact` and retain the signed document and
-verification receipt. Only an affected independent record with a verified
-runtime class view is eligible to influence reachability policy. A method
+verification receipt. Only an affected independent record with verified archived review evidence
+and a verified runtime class view is eligible to influence reachability policy. A method
 may remain reachable on the patched release, so the patched record retains
 its static result for comparison while remaining outside the affected
 policy path.
 
 Full qualification still requires an independently attested public case
 and execution of the affected, patched, and rollback observations.
+
+
+#### Operate an independent review
+
+1. Collect the OSV advisory response as `advisory.json` and archive the
+   publisher's advisory as `publisher-advisory.json` and retain the fix references. For Jackson, use the advisory,
+   release tags and Central URLs in the published release-pair procedure
+   above. Verify that the advisory identifies the same Maven coordinates,
+   that the two versions are respectively affected and fixed, and that the
+   publisher links the security change to the selected fix commit. Retain
+   the relevant upstream evidence in `method-review.md`, including resolved
+   tag objects and commits, source review and the advisory-to-fix rationale.
+   The Jackson OSV snapshot can be collected with:
+
+   ```sh
+   mkdir -p evidence
+   curl --fail --silent --show-error \
+     https://api.osv.dev/v1/vulns/GHSA-wjgm-6hv5-3cvf \
+     --output evidence/advisory.json
+   ```
+2. Inspect the advisory-named class in both artifacts with Java 21
+   `javap --multi-release 21 -p -s -classpath <archive> <binary-class-name>`.
+   Record the complete relevant output and explain which exact overloads
+   the advisory and fix establish. Place the distributor JARs in
+   `affected-original.jar` and `patched-original.jar`. Produce the rebuilds
+   in an isolated build environment and save them as `affected-rebuild.jar`
+   and `patched-rebuild.jar`. Retain the exact commands, tool and recipe
+   versions, dependency sources and environment settings in
+   `reproduction-commands.txt`. Retain separate `affected-build.log` and
+   `patched-build.log` files.
+3. Prepare an unsigned JSON draft using the fields above and run the
+   preparation command from the repository root. Supply the full, upstream
+   source clone. The command checks the OSV advisory ID and Maven package,
+   checks fix ancestry, and compares both original
+   and rebuilt digests for each release. The signed statement will bind the
+   index and the index will bind the retained evidence files.
+
+   ```sh
+   python3 rust/qualification/java_attribution_review.py prepare \
+     --draft draft.json --evidence evidence --source upstream --output review
+   ```
+
+4. Transfer the source and evidence to the authorized verifier. The verifier
+   independently checks the upstream claims, package identities, tags,
+   artifact origins, exact methods and rebuild procedure. The verifier
+   replays the build in isolation as needed and checks the byte inventory
+   before giving explicit approval. Keep approval tied to the exact
+   `attribution.json` SHA-256. Preparation and replay perform consistency
+   checks. Factual approval requires the upstream and build review.
+
+   ```sh
+   python3 rust/qualification/java_attribution_review.py replay \
+     --evidence evidence --source upstream --output review
+   ```
+
+5. An approved verifier signs the exact reviewed bytes using the
+   organization-authorized Sigstore identity and service. Confirm that the
+   selected service's transparency logging is suitable for the statement
+   before signing. For example, with the approved Cosign executable:
+
+   ```sh
+   cosign sign-blob --bundle review/attribution.sigstore.json review/attribution.json
+   ```
+
+6. Set the identity, issuer, trusted root, Cosign executable digest and
+   optional workflow commit from the operator's trust configuration.
+   Invoke `record-independent` with `--attribution review/attribution.json`,
+   `--review-index review/review-index.json --review-evidence evidence`, the
+   bundle and deployment inputs. A.S.E. verifies the signature and checks the
+   retained files and archive digests against the signed index. Replay also
+   checks the source history and advisory identity. Archive
+   the complete review set, including the approval record, signed bytes,
+   bundle and evidence files, for later verification.
+
+The owner approved organization-appointed independent method authority for
+V3-03 development qualification on December 12, 2026. The appointed identity,
+the signed statement and its supporting review must satisfy the checks above.
+Publisher-authenticated mappings remain supported. Production trust and release
+acceptance require their own owner-controlled decisions.
