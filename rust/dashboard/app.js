@@ -1,4 +1,10 @@
 "use strict";
+function reachabilityRoute(purl) {
+  if (purl?.startsWith("pkg:maven/")) return "java-reachability";
+  if (/^pkg:(golang|cargo|npm|pypi|composer|nuget|gem)\//.test(purl)) return "function-reachability";
+  return null;
+}
+
 let role = "";
 const el = id => document.getElementById(id);
 let token = "", generation = 0, profileSettings = null;
@@ -160,10 +166,11 @@ async function detail() {
       inventoryPage(0);
       dependencyGraph(container, target, inventory.snapshot, current);
     } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
-    const maven = (inventory?.inventory?.components || []).filter(component => component.purl?.startsWith("pkg:maven/"));
-    if (inventory?.snapshot?.provenance?.context === "deployed" && maven.length) {
+    const packages = (inventory?.inventory?.components || []).filter(component => reachabilityRoute(component.purl));
+    const javaOnly = packages.every(component => component.purl.startsWith("pkg:maven/"));
+    if (inventory?.snapshot?.provenance?.context === "deployed" && packages.length) {
       const java = document.createElement("details"), heading = document.createElement("summary");
-      heading.textContent = "Java reachability";
+      heading.textContent = javaOnly ? "Java reachability" : "Function reachability";
       const form = document.createElement("form"), advisory = document.createElement("input");
       advisory.required = true;
       advisory.maxLength = 128;
@@ -171,8 +178,8 @@ async function detail() {
       advisoryLabel.textContent = "Mapped advisory";
       advisoryLabel.append(advisory);
       const selectedPackage = document.createElement("select"), packageLabel = document.createElement("label");
-      packageLabel.textContent = "Maven package";
-      for (const purl of new Set(maven.map(component => component.purl))) selectedPackage.add(new Option(purl));
+      packageLabel.textContent = javaOnly ? "Maven package" : "Deployed package";
+      for (const purl of new Set(packages.map(component => component.purl))) selectedPackage.add(new Option(purl));
       packageLabel.append(selectedPackage);
       const submit = document.createElement("button"), result = document.createElement("div");
       submit.textContent = "Show reachability";
@@ -182,7 +189,7 @@ async function detail() {
         submit.disabled = true;
         try {
           const query = new URLSearchParams({advisory: advisory.value, purl: selectedPackage.value});
-          const report = await api("targets/" + target + "/java-reachability?" + query);
+          const report = await api("targets/" + target + "/" + reachabilityRoute(selectedPackage.value) + "?" + query);
           if (current === generation) {
             result.replaceChildren();
             const status = report.report?.function_reachability?.status || report.function_reachability?.status;
@@ -231,10 +238,10 @@ async function detail() {
           const plan = await api("targets/" + target + "/remediation-plan?" + query);
           if (current === generation) evidence(history, "Dependency update plan", plan);
         });
-        if (row.purl?.startsWith("pkg:maven/")) button(action, "Java reachability", async () => {
+        if (reachabilityRoute(row.purl)) button(action, row.purl.startsWith("pkg:maven/") ? "Java reachability" : "Function reachability", async () => {
           const query = new URLSearchParams({advisory: row.advisory_id, purl: row.purl});
-          const report = await api("targets/" + target + "/java-reachability?" + query);
-          if (current === generation) evidence(history, "Java reachability for " + row.advisory_id, report);
+          const report = await api("targets/" + target + "/" + reachabilityRoute(row.purl) + "?" + query);
+          if (current === generation) evidence(history, "Function reachability for " + row.advisory_id, report);
         });
         const exceptions = document.createElement("span");
         async function showExceptions(after = 0) {

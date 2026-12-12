@@ -14,6 +14,14 @@ def prepare(binary, output, root=None, notices=()):
     files = [(binary, binary.name), (root / "LICENSE", "LICENSE"),
              (root / "README.md", "README.md"), (root / "Cargo.lock", "Cargo.lock")]
     files.extend((p, p.relative_to(root).as_posix()) for p in sorted((root / "docs/rebuild").glob("*.md")))
+    collectors = (
+        "runtime_native_collect.py", "runtime_native_support.py", "runtime_nuget.py",
+        "runtime_npm_php_deployment.py", "runtime_npm_php.py", "runtime_npm.py",
+        "runtime_php.py", "runtime_php_release_index.json", "runtime_python.py", "runtime_ruby.rb",
+    )
+    for name in collectors:
+        relative = Path("rust/qualification") / name
+        files.append((root / relative, relative.as_posix()))
     system = platform.system().lower()
     supervisor = {"linux":"ase-monitor.service", "darwin":"org.infinri.ase.monitor.plist",
                   "windows":"register-worker.ps1"}.get(system)

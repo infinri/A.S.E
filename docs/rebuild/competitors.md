@@ -240,3 +240,17 @@ OSV-Scanner supplies advisory matching and experimental Rust symbol
 analysis. A.S.E. supplies exact-selector inspection and report hashing.
 This comparison measures interpretation of the same report, with no
 claim about detection accuracy or native Rust call-path coverage.
+
+## Runtime function provider comparisons
+
+The [release-pair table and replay procedures](function-reachability.md) cover all eight application ecosystems approved for V3-03. The December 12 controlled runs compared each retained provider result to the signed result retrieved from the selected deployment. The external observer supplied function identification. A.S.E. verified signatures, exact deployment and advisory bindings, persistence and policy selection. These are measurements of the tested workflows. They do not estimate sensitivity across untested applications.
+
+| Direct measurement | A.S.E. result on the same inputs |
+| --- | --- |
+| Callgrind recorded instruction costs in a caller chain ending in gjson.Get or shlex::quote. | Affected and patched calling programs retained the exact path. An unrelated invocation retained unknown. |
+| V8 sampled the release-specific lodash template function from JS and TS scripts. phpdbg stopped inside Symfony's mapped method and returned its application backtrace. | Both languages in the npm scope and the PHP scope preserved the observed path and release role. Unrelated scripts stayed unknown. [Input archives and commands](npm-php-runtime.md) |
+| CPython cProfile counted one idna call on the calling input and zero on the unrelated input. Ruby method coverage measured the same counts for Rack. | The CPython profile callback and Ruby TracePoint independently identified the matching call paths. The absence of an event stayed unknown. |
+| Mono's method-filtered trace counted one Newtonsoft.Json call on the calling program and zero on the unrelated invocation. Managed runtime metadata identified the release assembly and method. | The full trace supplied the application-to-method path. Current inventory and explicit risk selection fenced each receipt. |
+| WALA previously analyzed the signed Jackson deployment from original and byte-identical rebuilt JARs. | The retained Java comparison includes a model-scoped negative. The original signed evidence remains authoritative within that test scope. |
+
+SQLite, PostgreSQL, MySQL and MariaDB each exercised receipt selection, authorization, rollback, dashboard display and risk evaluation. Patched releases retained their method reachability while remaining ineligible for affected-release risk selection. Earlier lockfile and binary identification comparisons continue to describe their own inputs and costs. No licensed vendor entitlement was used for the function trials. The owner can supply an entitled export for O5.

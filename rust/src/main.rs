@@ -12,6 +12,7 @@ mod discovery_sources;
 mod doctor;
 mod enrollment;
 mod evaluation;
+mod function_reachability;
 mod graph;
 mod grype;
 mod grype_remediation;
@@ -196,6 +197,11 @@ enum Command {
     JavaReachability {
         #[command(subcommand)]
         command: java_reachability::Command,
+    },
+    /// Verify signed function analysis against the selected deployed inventory.
+    FunctionReachability {
+        #[command(subcommand)]
+        command: function_reachability::Command,
     },
     /// Inspect Semgrep reachability evidence in a saved Supply Chain JSON report.
     SemgrepReachability(reachability_semgrep::Options),
@@ -894,6 +900,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::JavaReachability { .. }
+            | Command::FunctionReachability { .. }
             | Command::Exposure(_)
             | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
@@ -920,6 +927,7 @@ async fn run(cli: Cli) -> Result<()> {
             | Command::Audit { .. }
             | Command::RiskHistory { .. }
             | Command::JavaReachability { .. }
+            | Command::FunctionReachability { .. }
             | Command::Exposure(_)
             | Command::PackageBehaviorReview { .. }
             | Command::RemediationPlan { .. }
@@ -1028,6 +1036,9 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             print_json(&store::exceptions::execute(store, command).await?)
         }
         Command::Audit { after } => print_json(&store.audit_events(after).await?),
+        Command::FunctionReachability { command } => {
+            print_json(&function_reachability::execute(store, command).await?)
+        }
         Command::JavaReachability { command } => {
             print_json(&java_reachability::execute(store, command).await?)
         }

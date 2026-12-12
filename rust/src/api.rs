@@ -430,6 +430,17 @@ async fn java_reachability(
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
+async fn function_reachability(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(selector): Query<crate::java_reachability::Selector>,
+) -> ApiResult {
+    crate::function_reachability::show(app.db.advisory(), target, &selector)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
+
 async fn risk_history(
     State(app): State<Shared>,
     Path(target): Path<i64>,
@@ -888,6 +899,10 @@ pub async fn serve(
         )
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
+        .route(
+            "/targets/{target}/function-reachability",
+            get(function_reachability),
+        )
         .route("/targets/{target}/risk-history", get(risk_history))
         .route(
             "/targets/{target}/java-reachability",

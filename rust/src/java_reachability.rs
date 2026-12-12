@@ -117,13 +117,13 @@ struct Deployment {
 #[derive(Args, Deserialize)]
 pub struct Selector {
     #[arg(long)]
-    advisory: String,
+    pub(crate) advisory: String,
     #[arg(long)]
-    purl: String,
+    pub(crate) purl: String,
 }
 
 impl Selector {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate_advisory(&self) -> Result<()> {
         ensure!(
             (1..=128).contains(&self.advisory.len())
                 && self
@@ -132,6 +132,11 @@ impl Selector {
                     .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
             "expected an exact advisory identifier"
         );
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.validate_advisory()?;
         exact_maven(&self.purl)
     }
 
@@ -165,9 +170,9 @@ struct Mapping {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Artifact {
-    purl: String,
-    sha256: String,
+pub(crate) struct Artifact {
+    pub(crate) purl: String,
+    pub(crate) sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -205,7 +210,7 @@ fn class_name(value: &str) -> bool {
         })
 }
 
-fn digest_valid(digest: &str) -> bool {
+pub(crate) fn digest_valid(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -225,7 +230,7 @@ fn method_valid(method: &Method) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"()[]/$;_".contains(&b))
 }
 
-fn read_signed<T: serde::de::DeserializeOwned>(
+pub(crate) fn read_signed<T: serde::de::DeserializeOwned>(
     document: &Path,
     signature: &Path,
     pinned_key: &str,
@@ -247,7 +252,7 @@ fn read_signed<T: serde::de::DeserializeOwned>(
     ))
 }
 
-fn inventory_identifies(component: &Component, artifact: &Artifact) -> bool {
+pub(crate) fn inventory_identifies(component: &Component, artifact: &Artifact) -> bool {
     if component.purl.as_deref() != Some(artifact.purl.as_str()) {
         return false;
     }
@@ -394,7 +399,7 @@ async fn analyze(
     Ok(evidence)
 }
 
-async fn selected(store: AdvisoryStore<'_>, target: i64) -> Result<Option<Snapshot>> {
+pub(crate) async fn selected(store: AdvisoryStore<'_>, target: i64) -> Result<Option<Snapshot>> {
     ensure!(target > 0, "expected a positive target ID");
     Ok(store
         .current_snapshot(target)

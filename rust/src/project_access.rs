@@ -140,6 +140,7 @@ impl Credential {
                 | "lifecycle"
                 | "risk-history"
                 | "java-reachability"
+                | "function-reachability"
                 | "correlation"
                 | "remediation-plan"
         ) && target

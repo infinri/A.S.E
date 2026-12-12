@@ -1,0 +1,21 @@
+{
+  "schema": "ase.packagist-release-index.v1",
+  "source": "https://repo.packagist.org/p2/symfony/http-foundation.json",
+  "source_sha256": "17dc5d9c37d2ea40266f54af7ada413d15d868d9753e0e7719b6b8a75cfa8de2",
+  "releases": [
+    {
+      "name": "symfony/http-foundation",
+      "version": "6.4.28",
+      "dist_reference": "1ba1d5fe6465b0fa39c8627ba552b2c29301aa81",
+      "dist_url": "https://api.github.com/repos/symfony/http-foundation/zipball/1ba1d5fe6465b0fa39c8627ba552b2c29301aa81",
+      "archive_sha256": "3769e22bf896849a45c04bc7f37393d42c4f1395589ceaf41ea0b6bfb2762797"
+    },
+    {
+      "name": "symfony/http-foundation",
+      "version": "6.4.29",
+      "dist_reference": "b03d11e015552a315714c127d8d1e0f9e970ec88",
+      "dist_url": "https://api.github.com/repos/symfony/http-foundation/zipball/b03d11e015552a315714c127d8d1e0f9e970ec88",
+      "archive_sha256": "a08dabed4d60aa87c671f0b21c09a6fb6a0a45d6b71ce6fde77f690202e65612"
+    }
+  ]
+}

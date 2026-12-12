@@ -170,4 +170,7 @@ if __name__ == "__main__":
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
         shutil.unpack_archive(archive, root / "install")
         assert (root / "install" / "bin" / "ase-cve-binary-tool.py").is_file()
+        collectors = root / "install" / "rust" / "qualification"
+        assert (collectors / "runtime_native_collect.py").is_file()
+        assert (collectors / "runtime_php_release_index.json").is_file()
         qualify(root / "install" / args.binary.name, root, offline, args.verify_service)

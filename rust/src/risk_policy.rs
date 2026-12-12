@@ -357,6 +357,8 @@ pub(crate) struct Activation {
     pub package_purl: Option<String>,
     evidence: Option<PinnedEvidence>,
     pub java_reachability_evidence: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function_reachability_evidence: Option<i64>,
     approved_by: String,
     evidence_reference: String,
     expires_at: String,
@@ -396,7 +398,7 @@ struct ProviderEvidence {
 pub(crate) struct DeploymentEvidence<'a> {
     pub inventory: Option<&'a [u8]>,
     pub portfolio: Option<&'a crate::store::exposure::ConfirmedExposure>,
-    pub java: Option<&'a Value>,
+    pub reachability: Option<&'a Value>,
 }
 
 impl Activation {
@@ -415,7 +417,7 @@ impl Activation {
         let DeploymentEvidence {
             inventory,
             portfolio,
-            java,
+            reachability,
         } = evidence;
         let digest = format!("{:x}", Sha256::digest(self.policy.as_bytes()));
         let mut review = json!({"target":self.target,"observation":self.observation,"advisory":self.advisory,
@@ -424,6 +426,9 @@ impl Activation {
             "evidence_sha256":self.evidence.as_ref().map(|p| &p.sha256)});
         if let Some(id) = self.java_reachability_evidence {
             review["java_reachability_evidence"] = json!(id);
+        }
+        if let Some(id) = self.function_reachability_evidence {
+            review["function_reachability_evidence"] = json!(id);
         }
         review["binding_sha256"] = json!(format!("{:x}", Sha256::digest(review.to_string())));
         let checked = || -> Result<Value> {
@@ -462,16 +467,25 @@ impl Activation {
             if policy.uses_portfolio() {
                 context.portfolio = portfolio.cloned();
             }
-            if let Some(id) = self.java_reachability_evidence {
+            ensure!(
+                self.java_reachability_evidence.is_none()
+                    || self.function_reachability_evidence.is_none(),
+                "a package can select one reachability provider"
+            );
+            if let Some(id) = self
+                .java_reachability_evidence
+                .or(self.function_reachability_evidence)
+            {
                 let purl = self
                     .package_purl
                     .as_deref()
-                    .context("Java evidence requires an exact package URL")?;
-                let java =
-                    java.context("approved Java evidence does not match the deployed observation")?;
-                let report = &java["report"];
+                    .context("Function evidence requires an exact package URL")?;
+                let reachability = reachability.context(
+                    "approved function evidence does not match the deployed observation",
+                )?;
+                let report = &reachability["report"];
                 ensure!(
-                    java["evidence_id"] == id
+                    reachability["evidence_id"] == id
                         && report["target"] == self.target
                         && report["snapshot"] == scan.snapshot_id
                         && report["observation"] == self.observation
@@ -479,7 +493,7 @@ impl Activation {
                         && report["advisory"].as_str().is_some_and(|id| {
                             advisory.id == id || advisory.aliases.iter().any(|alias| alias == id)
                         }),
-                    "approved Java evidence does not match the selected package and advisory"
+                    "approved function evidence does not match the selected package and advisory"
                 );
                 if report["function_reachability"]["status"] == "reachable" {
                     context.reachable = Some(true);
@@ -518,7 +532,8 @@ impl Activation {
             context.mission = bundle.mission;
             if bundle.govulncheck.is_some() {
                 ensure!(
-                    self.java_reachability_evidence.is_none(),
+                    self.java_reachability_evidence.is_none()
+                        && self.function_reachability_evidence.is_none(),
                     "a package can select one reachability provider"
                 );
                 let id = bundle
@@ -562,11 +577,16 @@ impl Activation {
         };
         match checked() {
             Ok(mut decision) => {
-                if let Some(java) = java.filter(|_| self.java_reachability_evidence.is_some()) {
-                    decision["java_reachability"] = json!({
-                        "evidence_id":java["evidence_id"],
-                        "applicability":java["report"]["applicability"],
-                        "function_reachability":java["report"]["function_reachability"],
+                if let Some(reachability) = reachability {
+                    let key = if self.function_reachability_evidence.is_some() {
+                        "function_reachability"
+                    } else {
+                        "java_reachability"
+                    };
+                    decision[key] = json!({
+                        "evidence_id":reachability["evidence_id"],
+                        "applicability":reachability["report"]["applicability"],
+                        "function_reachability":reachability["report"]["function_reachability"],
                     });
                 }
                 baseline.apply_business_priority(decision["priority"].as_str());
@@ -789,7 +809,7 @@ mod tests {
                 DeploymentEvidence {
                     inventory: Some(&serde_json::to_vec(i)?),
                     portfolio: None,
-                    java: None,
+                    reachability: None,
                 },
                 &mut baseline,
             );
@@ -853,7 +873,7 @@ mod tests {
             withdrawn: None,
             severity: vec![],
         };
-        let assess = |java: Option<&Value>| -> Result<_> {
+        let assess = |reachability: Option<&Value>| -> Result<_> {
             let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
             let decision = activation.apply(
                 &scan,
@@ -862,7 +882,7 @@ mod tests {
                 DeploymentEvidence {
                     inventory: Some(&inventory),
                     portfolio: None,
-                    java,
+                    reachability,
                 },
                 &mut baseline,
             );
