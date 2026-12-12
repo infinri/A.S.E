@@ -225,14 +225,70 @@ done
 ```
 
 [Reproducible Central](https://github.com/jvm-repo-rebuild/reproducible-central/tree/master/content/com/fasterxml/jackson/databind)
-reports matching independent rebuilds for both releases. The checks above
-identify the upstream revisions and downloaded bytes. They do not
-independently reproduce the build. The [WALA adapter](../../rust/providers/AseWala.java)
+reports matching independent rebuilds for both releases. A local replay
+checked out each source revision in the table and built it with Temurin 8,
+Maven 3.9.11, and the Reproducible Central recipe at revision
+`aeb74697935e4f86b135e4312bb93ce5afde722f`:
+
+```sh
+TZ=America/Los_Angeles mvn -Prelease clean package -DskipTests -Dgpg.skip   '-Dbuildinfo.ignore=*/*.module'
+cmp "jackson-databind-${version}.jar" "target/jackson-databind-${version}.jar"
+```
+
+Both rebuilt JARs matched the corresponding Central JAR byte for byte.
+The published 2.22 security fix (`cc6756b61ed90b6b9227f670e0408d5d9bd48551`)
+was an ancestor of 2.22.2 and absent from the 2.22.1 history. OpenJDK 21
+`javap --multi-release 21 -p -s` reported the same descriptors for the
+affected class's deserialization methods in both JARs. The [WALA adapter](../../rust/providers/AseWala.java)
 now consumes both original multi-release JARs and derives their Java 21 class
 views without editing the artifacts. A static archive smoke test with an
 unmapped method produced `unknown` for both versions. Their selected class
 SHA-256 digests were `1c0f53445412646cb4ae325cd227e95ffcfdd999721326095e10c931e2fc8c9a`
 for 2.22.1 and `6328b02b08ec3754049df31c51876bfa584390428fe72dc1e1eb11c3ac77280f`
-for 2.22.2. Verifying advisory-to-method authority and replaying the
-source-to-artifact proof remain open for this pair. The archive smoke test
-produced no deployed observation or rollback receipt.
+for 2.22.2. A trusted independent attribution attestation and an affected, patched,
+and rollback deployment replay remain open for this pair.
+
+### Independent Java attribution
+
+Use `java-reachability record-independent` with the existing deployment,
+classpath, and builder-signature arguments. Pass `--attribution` and the
+Sigstore bundle, trusted root, exact verifier certificate identity and
+issuer, and pinned Cosign executable shown by the command's help. Obtain
+these trust settings independently of the evidence file. Select a verifier
+authorized to attest upstream identity, method attribution, and reproduction.
+Retain the original bundle and trust root with the report for later replay.
+
+The signed JSON document uses schema
+`ase.maven-independent-attribution.v1`. It contains:
+
+- `advisory` and `advisory_reference` for the upstream advisory.
+- `source_repository` and `fix_revision` for the upstream repository and
+  full security fix commit.
+- `method_evidence_reference` and `reproduction_reference` for the source
+  of the method attribution and the recorded rebuild procedure and result.
+- `affected` and `patched` entries with a full Git `revision` and an
+  `artifact` object containing exact Maven `purl` and `sha256` fields.
+- `methods` with JVM internal `owner`, exact `name`, and `descriptor`.
+
+The verifier is responsible for validating the referenced upstream records,
+source revisions and rebuild execution before issuing this document. A.S.E.
+verifies the Sigstore signature and exact signer policy, then verifies the
+original and rebuilt bytes for **both** releases against the attested
+digests. Supply these with `--affected-archive`, `--patched-archive`,
+`--affected-rebuild`, and `--patched-rebuild`. Use separate files produced
+by the published artifact distributor and the independent rebuild. The CLI
+checks byte equality. The verifier's attestation supplies the provenance
+of those bytes.
+
+The signed deployment classpath must select one release of the pair.
+Records use the same inventory, observation, bytecode, and runtime-class
+binding as publisher mappings. Reports label the result
+`independently_attested_exact_artifact` and retain the signed document and
+verification receipt. Only an affected independent record with a verified
+runtime class view is eligible to influence reachability policy. A method
+may remain reachable on the patched release, so the patched record retains
+its static result for comparison while remaining outside the affected
+policy path.
+
+Full qualification still requires an independently attested public case
+and execution of the affected, patched, and rollback observations.
