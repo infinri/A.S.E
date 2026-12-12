@@ -32,6 +32,7 @@ mod provider_install;
 mod provider_setup;
 mod providers;
 mod reachability;
+mod reachability_osv;
 mod reachability_semgrep;
 mod remediation;
 mod remediation_plan;
@@ -198,6 +199,8 @@ enum Command {
     },
     /// Inspect Semgrep reachability evidence in a saved Supply Chain JSON report.
     SemgrepReachability(reachability_semgrep::Options),
+    /// Inspect experimental Rust symbol signals in saved OSV-Scanner JSON.
+    RustReachability(reachability_osv::Options),
     /// Simulate the CISA Coordinator decision from a saved public CVE record.
     Ssvc(ssvc::Options),
     /// Inspect CycloneDX VEX claims for an advisory against the selected inventory.
@@ -508,6 +511,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::PackageBehavior(options) => return behavior::run(options),
         Command::PackageObservations(options) => return package_observations::run(options),
         Command::Reachability(options) => return reachability::run(options),
+        Command::RustReachability(options) => return reachability_osv::run(options),
         Command::SemgrepReachability(options) => return reachability_semgrep::run(options),
         Command::LifecycleEvidence(input) => {
             return print_json(&inventory_policy::lifecycle_evidence(input)?);

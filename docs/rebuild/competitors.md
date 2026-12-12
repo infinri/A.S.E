@@ -219,3 +219,24 @@ with licensed providers.
 python3 rust/qualification/java_reachability.py /absolute/path/to/ase \
   "$JAVA_HOME/bin/java" "$WALA_LIBS" --compare-wala
 ```
+
+### OSV-Scanner Rust report interpretation
+
+The upstream v2.7.1
+[`GroupInfo.IsCalled` implementation](https://github.com/google/osv-scanner/blob/02f96a40691c2d155fdda799af436e111231e365/pkg/models/results.go#L311-L325)
+treats a group without experimental analysis as called for reporting.
+A.S.E.'s Rust report inspector requires an explicitly present value for
+the **exact advisory ID** to expose the scanner's experimental symbol
+signal. The v2.7.1
+[upstream comparison fixture](https://github.com/google/osv-scanner/blob/02f96a40691c2d155fdda799af436e111231e365/internal/ci/testdata/vulns/test-vuln-results-b-uncalled.json)
+has a crates.io regex 1.5.1 advisory group with no experimental analysis.
+The upstream default is called. A.S.E. replayed the report and returned
+one exact finding, zero explicit call signals and `dependency_presence`
+with unknown reachability. The input SHA-256 was
+`bb6899da96fec1d73dc3c1d7831fb28c56dd375c888e5ac810cc72188401a82c`.
+See the [replay command](go-reachability.md#inspect-an-osv-scanner-rust-report).
+
+OSV-Scanner supplies advisory matching and experimental Rust symbol
+analysis. A.S.E. supplies exact-selector inspection and report hashing.
+This comparison measures interpretation of the same report, with no
+claim about detection accuracy or native Rust call-path coverage.
