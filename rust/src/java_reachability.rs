@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -67,6 +68,12 @@ pub struct IndependentRecord {
     /// JSON attribution and reproduction record from a trusted independent verifier.
     #[arg(long)]
     attribution: PathBuf,
+    /// SHA-256-bound evidence index of the independent verifier's review evidence.
+    #[arg(long)]
+    review_index: Option<PathBuf>,
+    /// Directory containing the archived advisory, method review, and build records.
+    #[arg(long, requires = "review_index")]
+    review_evidence: Option<PathBuf>,
     #[command(flatten)]
     trust: crate::artifact::Trust,
     /// Original affected release artifact.
@@ -412,6 +419,7 @@ struct IndependentAttribution {
     fix_revision: String,
     method_evidence_reference: String,
     reproduction_reference: String,
+    review_index_sha256: Option<String>,
     affected: UpstreamRelease,
     patched: UpstreamRelease,
     methods: Vec<Method>,
@@ -516,6 +524,21 @@ async fn record_publisher(store: AdvisoryStore<'_>, input: Record) -> Result<Val
     .await
 }
 
+fn verify_indexed_record(
+    records: &mut BTreeMap<String, String>,
+    name: &str,
+    path: &Path,
+    limit: usize,
+) -> Result<()> {
+    let bytes = crate::input::read_limited(path, limit)?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    ensure!(
+        !bytes.is_empty() && records.remove(name).as_deref() == Some(&actual),
+        "{name} differs from the signed review index"
+    );
+    Ok(())
+}
+
 async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let bytes = crate::input::read_limited(&input.attribution, 128 * 1024)?;
@@ -529,18 +552,76 @@ async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) 
     .await?;
     let attribution: IndependentAttribution = serde_json::from_slice(&bytes)?;
     attribution.validate()?;
-    for (path, release) in [
-        (&input.affected_archive, &attribution.affected),
-        (&input.patched_archive, &attribution.patched),
-        (&input.affected_rebuild, &attribution.affected),
-        (&input.patched_rebuild, &attribution.patched),
+    let indexed_evidence = match (
+        &attribution.review_index_sha256,
+        &input.review_index,
+        &input.review_evidence,
+    ) {
+        (Some(expected), Some(path), Some(evidence)) => {
+            let index = crate::input::read_limited(path, 128 * 1024)?;
+            ensure!(
+                format!("{:x}", Sha256::digest(&index)) == *expected,
+                "review evidence index differs from the independently attested SHA-256"
+            );
+            let mut records: BTreeMap<String, String> = serde_json::from_slice(&index)?;
+            for name in [
+                "advisory.json",
+                "publisher-advisory.json",
+                "method-review.md",
+                "reproduction-commands.txt",
+                "affected-build.log",
+                "patched-build.log",
+            ] {
+                verify_indexed_record(&mut records, name, &evidence.join(name), 32 * 1024 * 1024)?;
+            }
+            Some(records)
+        }
+        (None, None, None) => None,
+        _ => anyhow::bail!(
+            "review evidence directory, index and its signed SHA-256 must be supplied together"
+        ),
+    };
+    let mut indexed_evidence = indexed_evidence;
+    for (name, path, release) in [
+        (
+            "affected-original.jar",
+            &input.affected_archive,
+            &attribution.affected,
+        ),
+        (
+            "patched-original.jar",
+            &input.patched_archive,
+            &attribution.patched,
+        ),
+        (
+            "affected-rebuild.jar",
+            &input.affected_rebuild,
+            &attribution.affected,
+        ),
+        (
+            "patched-rebuild.jar",
+            &input.patched_rebuild,
+            &attribution.patched,
+        ),
     ] {
         let bytes = crate::input::read_limited(path, 128 * 1024 * 1024)?;
+        let actual = format!("{:x}", Sha256::digest(&bytes));
         ensure!(
-            format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&release.artifact.sha256),
+            actual.eq_ignore_ascii_case(&release.artifact.sha256),
             "release or rebuild bytes differ from the independently attested SHA-256"
         );
+        if let Some(records) = &mut indexed_evidence {
+            ensure!(
+                records.remove(name).as_deref() == Some(&actual),
+                "{name} differs from the signed review index"
+            );
+        }
     }
+    ensure!(
+        indexed_evidence.as_ref().is_none_or(BTreeMap::is_empty),
+        "review index contains unexpected evidence records"
+    );
+    let review_evidence_verified = indexed_evidence.is_some();
     let (build, build_proof) = read_build(&input.deployment)?;
     let (role, release) = attribution.selected_release(&build)?;
     let purl = release.artifact.purl.clone();
@@ -562,6 +643,8 @@ async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) 
             "document":std::str::from_utf8(&bytes)?,
             "document_sha256":format!("{:x}", Sha256::digest(&bytes)),
             "verification":proof,
+            "review_index_sha256":attribution.review_index_sha256,
+            "review_evidence_verified":review_evidence_verified,
             "release_bytes":"both_rebuild_sha256_match",
         })),
         (build, build_proof),
@@ -736,6 +819,8 @@ pub(crate) async fn for_policy<'a>(
                 Some("publisher_mapped_exact_artifact") => return Ok(Some(report)),
                 Some("independently_attested_exact_artifact")
                     if evidence["independent_attribution"]["release_role"] == "affected"
+                        && evidence["independent_attribution"]["review_evidence_verified"]
+                            == true
                         && evidence["function_reachability"]["runtime_classpath"].is_object() =>
                 {
                     return Ok(Some(report));
@@ -759,6 +844,20 @@ pub async fn execute(store: AdvisoryStore<'_>, command: Command) -> Result<Value
 mod tests {
     use super::*;
 
+    #[test]
+    fn indexed_review_record_rejects_tampering() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let name = "advisory.json";
+        let original = b"archived advisory";
+        let digest = format!("{:x}", Sha256::digest(original));
+        let mut records = BTreeMap::from([(name.into(), digest)]);
+        std::fs::write(file.path(), b"modified advisory").unwrap();
+        assert!(verify_indexed_record(&mut records.clone(), name, file.path(), 1024).is_err());
+        std::fs::write(file.path(), original).unwrap();
+        verify_indexed_record(&mut records, name, file.path(), 1024).unwrap();
+        assert!(records.is_empty());
+    }
+
     fn release(version: u8, hash: &str) -> UpstreamRelease {
         UpstreamRelease {
             revision: hash.repeat(40),
@@ -779,6 +878,7 @@ mod tests {
             fix_revision: "c".repeat(40),
             method_evidence_reference: "https://example.invalid/evidence".into(),
             reproduction_reference: "https://example.invalid/reproduction".into(),
+            review_index_sha256: None,
             affected: release(1, "a"),
             patched: release(2, "b"),
             methods: vec![],
@@ -800,6 +900,7 @@ mod tests {
             fix_revision: String::new(),
             method_evidence_reference: String::new(),
             reproduction_reference: String::new(),
+            review_index_sha256: None,
             affected: release(1, "a"),
             patched: release(2, "b"),
             methods: vec![],
