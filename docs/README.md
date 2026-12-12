@@ -21,7 +21,11 @@ Start with the [beginner's guide](getting-started.md). The standalone V2 product
 | Verify packages and upgrades | [Release verification](rebuild/release.md) |
 | Development installation and live acceptance | [Development guide](rebuild/development-testing.md) |
 
+SQLite is bundled with the executable. Database transfer and recovery tests covered PostgreSQL 17.12, 18.1 and 18.4, MySQL 8.0.44 and 8.4.10, and MariaDB 11.4.14 and 11.8.9. Server deployments require a dedicated database, scoped credentials and verified TLS. [Tested database configurations](rebuild/database-transfer.md#reproducing-the-populated-contract)
+
 ## Engineering and historical records
+
+Engineering guides refer to source code, CI definitions and test fixtures in the reviewed source checkout. The native archive contains the customer guides and runtime files.
 
 [Technical handbook](../HANDBOOK.md) · [Engineering completion](rebuild/engineering-completion.md) · [Implementation ledger](rebuild/implementation.md) · [Validation](rebuild/validation.md) · [Competitive comparisons](rebuild/competitors.md)
 
