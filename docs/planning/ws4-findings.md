@@ -1,5 +1,7 @@
 # WS4 findings: canary verification and KEV/policy experiment
 
+> Historical PHP and Dependency-Track qualification. For current installation, see [A.S.E. V2](../../README.md).
+
 Date: 2026-06-10. All results from a live local Dependency-Track 5.0.0 instance
 (install per docs/dependency-track-install.md), canary project with deliberately
 vulnerable composer packages, admin REST API.

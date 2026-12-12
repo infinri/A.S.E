@@ -2,9 +2,7 @@
 
 > Historical PHP/Dependency-Track documentation. For standalone A.S.E. V2, see [getting started](getting-started.md).
 
-Date: 2026-06-11. Input: the real Magento lockfile at
-`upgrade.2ndswing.com/composer.lock` (828 packages, Magento Enterprise 2.4.8-p3,
-edition auto-detected identically by both sides). Legacy run: `bin/ase --dry-run
+On June 11, 2026, both pipelines assessed the same 828-package Composer lockfile and identified the same application edition. The original parity record is retained at commit `75bb5524349ced5f3f350e5177872873eff26ae1`. Legacy run: `bin/ase --dry-run
 --format=json` with default 30-day backfill, all four feeds polled live (KEV 1617,
 GHSA 5870, Packagist 225, NVD 16 in window). New pipeline: `bin/ase-sync` upload to
 the local Dependency-Track 5.0 instance (NVD + OSV/Packagist + EPSS sources).
@@ -19,10 +17,7 @@ the local Dependency-Track 5.0 instance (NVD + OSV/Packagist + EPSS sources).
 | In CISA KEV | 0 | 0 |
 | Max EPSS | n/a | 0.0024 (all findings near-zero exploit probability) |
 
-The 11 Dependency-Track findings: composer/composer 2.9.3 (2 HIGH), phpseclib 3.0.48
-(2 HIGH, 1 LOW), webonyx/graphql-php 15.29.4 (2 HIGH), aws-sdk-php 3.369.15 (1 HIGH),
-phpunit 10.5.60 (1 HIGH, dev dependency), firebase/php-jwt 6.11.1 (1 MEDIUM),
-psy/psysh 0.12.18 (1 MEDIUM).
+The 11 findings spanned seven packages, including a development dependency.
 
 ## Reconciliation
 
@@ -35,7 +30,7 @@ The 11-finding difference is the designed coverage gain, not a discrepancy: the 
 tool never reports advisories older than its backfill window, so long-standing
 unpatched HIGHs are invisible to it. Dependency-Track matches the full advisory
 history. Six of those findings meet the same P1 bar the legacy tool uses
-("affects installed version AND CVSS >= 7"); they are real, currently unpatched HIGHs.
+("affects installed version AND CVSS >= 7"); they remained open on the assessment date.
 
 ## Residual difference to track
 
@@ -43,8 +38,7 @@ NVD publishes Adobe Commerce advisories against the CPE `adobe:commerce`; the GH
 Packagist feed usually carries the same advisories against `magento/*` composer
 packages, which is the path Dependency-Track matches here. The legacy tool queried NVD
 by CPE directly. Mitigation so the NVD path is not lost: add an Adobe Commerce entry
-with its CPE to inventory/declared-tech.yaml (owner: ecommerce) during the population
-workshop. KEV coverage is unaffected either way (ase-alert checks KEV itself).
+with its CPE to the historical declared-technology inventory. KEV coverage is unaffected either way (ase-alert checks KEV itself).
 
 ## Adoption note: first-run behavior
 
@@ -58,5 +52,4 @@ legacy tool's silent first-run import.
 ## Verdict
 
 Cutover criterion met: zero missed alerts in the legacy tool's scope, strict coverage
-superset beyond it. The six open P1 findings transfer to the ecommerce team as the
-first real work items of the new pipeline.
+superset beyond it. Six P1 findings were recorded for follow-up on the assessment date.
