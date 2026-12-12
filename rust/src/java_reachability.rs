@@ -37,6 +37,8 @@ const WALA_LIBRARIES: &[(&str, &str)] = &[
 pub enum Command {
     /// Analyze signed, locally staged Java build artifacts against deployed inventory.
     Record(Box<Record>),
+    /// Analyze Java artifacts using independently attested upstream attribution.
+    RecordIndependent(Box<IndependentRecord>),
     /// Show method reachability for the currently selected deployed inventory.
     Show {
         #[arg(long)]
@@ -48,6 +50,41 @@ pub enum Command {
 
 #[derive(Args)]
 pub struct Record {
+    #[command(flatten)]
+    deployment: Deployment,
+    #[arg(long)]
+    mapping: PathBuf,
+    #[arg(long)]
+    mapping_signature: PathBuf,
+    #[arg(long)]
+    publisher_key: String,
+}
+
+#[derive(Args)]
+pub struct IndependentRecord {
+    #[command(flatten)]
+    deployment: Deployment,
+    /// JSON attribution and reproduction record from a trusted independent verifier.
+    #[arg(long)]
+    attribution: PathBuf,
+    #[command(flatten)]
+    trust: crate::artifact::Trust,
+    /// Original affected release artifact.
+    #[arg(long)]
+    affected_archive: PathBuf,
+    /// Original patched release artifact.
+    #[arg(long)]
+    patched_archive: PathBuf,
+    /// Independently rebuilt affected release artifact.
+    #[arg(long)]
+    affected_rebuild: PathBuf,
+    /// Independently rebuilt patched release artifact.
+    #[arg(long)]
+    patched_rebuild: PathBuf,
+}
+
+#[derive(Args)]
+struct Deployment {
     #[arg(long)]
     target: i64,
     #[arg(long)]
@@ -62,12 +99,6 @@ pub struct Record {
     /// Runtime library JARs supplied in signed classpath order.
     #[arg(long)]
     library: Vec<PathBuf>,
-    #[arg(long)]
-    mapping: PathBuf,
-    #[arg(long)]
-    mapping_signature: PathBuf,
-    #[arg(long)]
-    publisher_key: String,
     #[arg(long)]
     build_manifest: PathBuf,
     #[arg(long)]
@@ -234,7 +265,7 @@ fn stage(path: &Path, dest: &Path, expected: &str, limit: usize) -> Result<()> {
 }
 
 async fn analyze(
-    input: &Record,
+    input: &Deployment,
     build: &BuildManifest,
     mapping: &Mapping,
     match_index: usize,
@@ -364,7 +395,193 @@ async fn selected(store: AdvisoryStore<'_>, target: i64) -> Result<Option<Snapsh
         .filter(|snapshot| snapshot.provenance.context == "deployed"))
 }
 
-async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UpstreamRelease {
+    revision: String,
+    artifact: Artifact,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndependentAttribution {
+    schema: String,
+    advisory: String,
+    advisory_reference: String,
+    source_repository: String,
+    fix_revision: String,
+    method_evidence_reference: String,
+    reproduction_reference: String,
+    affected: UpstreamRelease,
+    patched: UpstreamRelease,
+    methods: Vec<Method>,
+}
+
+fn upstream_url(value: &str) -> bool {
+    value.len() <= 1024
+        && !value.chars().any(char::is_whitespace)
+        && reqwest::Url::parse(value).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+}
+
+fn revision_valid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl IndependentAttribution {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.schema == "ase.maven-independent-attribution.v1"
+                && [
+                    &self.advisory_reference,
+                    &self.source_repository,
+                    &self.method_evidence_reference,
+                    &self.reproduction_reference,
+                ]
+                .into_iter()
+                .all(|reference| upstream_url(reference))
+                && [
+                    &self.affected.revision,
+                    &self.patched.revision,
+                    &self.fix_revision,
+                ]
+                .into_iter()
+                .all(|revision| revision_valid(revision))
+                && self.affected.revision != self.patched.revision,
+            "invalid independent upstream attribution or source revisions"
+        );
+        let affected = &self.affected.artifact;
+        let patched = &self.patched.artifact;
+        exact_maven(&affected.purl)?;
+        exact_maven(&patched.purl)?;
+        ensure!(
+            affected.purl != patched.purl
+                && affected.purl.rsplit_once('@').map(|(package, _)| package)
+                    == patched.purl.rsplit_once('@').map(|(package, _)| package)
+                && digest_valid(&affected.sha256)
+                && digest_valid(&patched.sha256)
+                && !affected.sha256.eq_ignore_ascii_case(&patched.sha256),
+            "independent attribution requires two distinct releases of the same Maven package"
+        );
+        Ok(())
+    }
+
+    fn selected_release(&self, build: &BuildManifest) -> Result<(&'static str, &UpstreamRelease)> {
+        let contains = |release: &UpstreamRelease| {
+            build
+                .libraries
+                .iter()
+                .any(|artifact| artifact.purl == release.artifact.purl)
+        };
+        match (contains(&self.affected), contains(&self.patched)) {
+            (true, false) => Ok(("affected", &self.affected)),
+            (false, true) => Ok(("patched", &self.patched)),
+            _ => anyhow::bail!(
+                "signed build must contain exactly one independently attributed release"
+            ),
+        }
+    }
+}
+
+enum AttributionProof {
+    Publisher(Value),
+    Independent(Value),
+}
+
+async fn record_publisher(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
+    let (mapping, proof): (Mapping, _) = read_signed(
+        &input.mapping,
+        &input.mapping_signature,
+        &input.publisher_key,
+    )?;
+    ensure!(
+        mapping.schema == "ase.maven-advisory-methods.v1",
+        "invalid signed Maven advisory-to-method mapping schema"
+    );
+    let build = read_build(&input.deployment)?;
+    record(
+        store,
+        input.deployment,
+        mapping,
+        AttributionProof::Publisher(proof),
+        build,
+    )
+    .await
+}
+
+async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) -> Result<Value> {
+    let dir = tempfile::tempdir()?;
+    let bytes = crate::input::read_limited(&input.attribution, 128 * 1024)?;
+    std::fs::write(dir.path().join("attribution.json"), &bytes)?;
+    let (_, proof) = crate::artifact::verify(
+        &input.trust,
+        dir.path(),
+        "verify-blob",
+        &["attribution.json"],
+    )
+    .await?;
+    let attribution: IndependentAttribution = serde_json::from_slice(&bytes)?;
+    attribution.validate()?;
+    for (path, release) in [
+        (&input.affected_archive, &attribution.affected),
+        (&input.patched_archive, &attribution.patched),
+        (&input.affected_rebuild, &attribution.affected),
+        (&input.patched_rebuild, &attribution.patched),
+    ] {
+        let bytes = crate::input::read_limited(path, 128 * 1024 * 1024)?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&release.artifact.sha256),
+            "release or rebuild bytes differ from the independently attested SHA-256"
+        );
+    }
+    let (build, build_proof) = read_build(&input.deployment)?;
+    let (role, release) = attribution.selected_release(&build)?;
+    let mapping = Mapping {
+        schema: attribution.schema,
+        advisory: attribution.advisory,
+        purl: release.artifact.purl.clone(),
+        library_sha256: release.artifact.sha256.clone(),
+        advisory_reference: attribution.advisory_reference,
+        methods: attribution.methods,
+    };
+    record(
+        store,
+        input.deployment,
+        mapping,
+        AttributionProof::Independent(json!({
+            "release_role":role,
+            "document":std::str::from_utf8(&bytes)?,
+            "document_sha256":format!("{:x}", Sha256::digest(&bytes)),
+            "verification":proof,
+            "release_bytes":"both_rebuild_sha256_match",
+        })),
+        (build, build_proof),
+    )
+    .await
+}
+
+fn read_build(input: &Deployment) -> Result<(BuildManifest, Value)> {
+    read_signed(
+        &input.build_manifest,
+        &input.build_signature,
+        &input.builder_key,
+    )
+}
+
+async fn record(
+    store: AdvisoryStore<'_>,
+    input: Deployment,
+    mapping: Mapping,
+    attribution: AttributionProof,
+    (build, build_proof): (BuildManifest, Value),
+) -> Result<Value> {
     let snapshot = selected(store, input.target)
         .await?
         .context("current inventory is not deployed")?;
@@ -372,29 +589,18 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
         snapshot.provenance.id == input.observation,
         "deployed observation changed"
     );
-    let (mapping, mapping_proof): (Mapping, _) = read_signed(
-        &input.mapping,
-        &input.mapping_signature,
-        &input.publisher_key,
-    )?;
-    let (build, build_proof): (BuildManifest, _) = read_signed(
-        &input.build_manifest,
-        &input.build_signature,
-        &input.builder_key,
-    )?;
     let selector = Selector {
         advisory: mapping.advisory.clone(),
         purl: mapping.purl.clone(),
     };
     selector.validate()?;
     ensure!(
-        mapping.schema == "ase.maven-advisory-methods.v1"
-            && (1..=64).contains(&mapping.methods.len())
+        (1..=64).contains(&mapping.methods.len())
             && mapping.methods.iter().all(method_valid)
             && digest_valid(&mapping.library_sha256)
             && (1..=1024).contains(&mapping.advisory_reference.len())
             && !mapping.advisory_reference.chars().any(char::is_control),
-        "invalid signed Maven advisory-to-method mapping"
+        "invalid Maven advisory-to-method attribution"
     );
     let repository = reqwest::Url::parse(&build.source_repository).ok();
     ensure!(
@@ -432,7 +638,7 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
             library.purl == mapping.purl
                 && library.sha256.eq_ignore_ascii_case(&mapping.library_sha256)
         })
-        .context("signed mapping does not identify a library in the signed build")?;
+        .context("verified attribution does not identify a library in the signed build")?;
     let raw = store.inventory_for_snapshot(snapshot.id).await?;
     let inventory = crate::parse_inventory(&raw)?;
     ensure!(
@@ -457,16 +663,14 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
     }
 
     let analysis = analyze(&input, &build, &mapping, match_index).await?;
-    let report = json!({
+    let mut report = json!({
         "provider":"wala",
         "provider_version":"1.6.12",
         "analysis":"java_bytecode_zero_cfa",
         "scope":"signed_classpath_main_and_entry_class_initialization_static_model",
         "advisory":selector.advisory, "purl":selector.purl,
-        "applicability":"publisher_mapped_exact_artifact",
         "advisory_reference":mapping.advisory_reference,
         "mapped_methods":mapping.methods,
-        "mapping_signature":mapping_proof,
         "source_to_artifact":"builder_signature_verified",
         "build_signature":build_proof,
         "build":build,
@@ -476,6 +680,16 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
         "observation":snapshot.provenance.id,
         "function_reachability":analysis,
     });
+    match attribution {
+        AttributionProof::Publisher(proof) => {
+            report["applicability"] = json!("publisher_mapped_exact_artifact");
+            report["mapping_signature"] = proof;
+        }
+        AttributionProof::Independent(proof) => {
+            report["applicability"] = json!("independently_attested_exact_artifact");
+            report["independent_attribution"] = proof;
+        }
+    }
     let id = storage::record(store, &snapshot, &selector, &report).await?;
     Ok(json!({"evidence_id":id, "report":report}))
 }
@@ -515,7 +729,17 @@ pub(crate) async fn for_policy<'a>(
         if let Some(report) =
             storage::selected(store, observation, &selector, Some(evidence_id)).await?
         {
-            return Ok(Some(report));
+            let evidence = &report["report"];
+            match evidence["applicability"].as_str() {
+                Some("publisher_mapped_exact_artifact") => return Ok(Some(report)),
+                Some("independently_attested_exact_artifact")
+                    if evidence["independent_attribution"]["release_role"] == "affected"
+                        && evidence["function_reachability"]["runtime_classpath"].is_object() =>
+                {
+                    return Ok(Some(report));
+                }
+                _ => {}
+            }
         }
     }
     Ok(None)
@@ -523,7 +747,75 @@ pub(crate) async fn for_policy<'a>(
 
 pub async fn execute(store: AdvisoryStore<'_>, command: Command) -> Result<Value> {
     match command {
-        Command::Record(input) => record(store, *input).await,
+        Command::Record(input) => record_publisher(store, *input).await,
+        Command::RecordIndependent(input) => record_independent(store, *input).await,
         Command::Show { target, selector } => show(store, target, &selector).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(version: u8, hash: &str) -> UpstreamRelease {
+        UpstreamRelease {
+            revision: hash.repeat(40),
+            artifact: Artifact {
+                purl: format!("pkg:maven/example/library@{version}"),
+                sha256: hash.repeat(64),
+            },
+        }
+    }
+
+    #[test]
+    fn independent_attribution_requires_distinct_releases_of_one_package() {
+        let mut attribution = IndependentAttribution {
+            schema: "ase.maven-independent-attribution.v1".into(),
+            advisory: "ASE-EXAMPLE".into(),
+            advisory_reference: "https://example.invalid/advisory".into(),
+            source_repository: "https://example.invalid/source".into(),
+            fix_revision: "c".repeat(40),
+            method_evidence_reference: "https://example.invalid/evidence".into(),
+            reproduction_reference: "https://example.invalid/reproduction".into(),
+            affected: release(1, "a"),
+            patched: release(2, "b"),
+            methods: vec![],
+        };
+        assert!(attribution.validate().is_ok());
+        attribution.patched.artifact.purl = "pkg:maven/example/other@2".into();
+        assert!(attribution.validate().is_err());
+        attribution.patched = release(2, "a");
+        assert!(attribution.validate().is_err());
+    }
+
+    #[test]
+    fn independent_attribution_rejects_a_mixed_release_classpath() {
+        let attribution = IndependentAttribution {
+            schema: String::new(),
+            advisory: String::new(),
+            advisory_reference: String::new(),
+            source_repository: String::new(),
+            fix_revision: String::new(),
+            method_evidence_reference: String::new(),
+            reproduction_reference: String::new(),
+            affected: release(1, "a"),
+            patched: release(2, "b"),
+            methods: vec![],
+        };
+        let mut build = BuildManifest {
+            schema: String::new(),
+            source_repository: String::new(),
+            source_revision: String::new(),
+            entrypoint_class: String::new(),
+            application: release(3, "c").artifact,
+            libraries: vec![release(1, "a").artifact],
+        };
+        assert_eq!(attribution.selected_release(&build).unwrap().0, "affected");
+        build.libraries.push(release(2, "c").artifact);
+        assert!(attribution.selected_release(&build).is_err());
+        build.libraries.remove(0);
+        assert_eq!(attribution.selected_release(&build).unwrap().0, "patched");
+        build.libraries.clear();
+        assert!(attribution.selected_release(&build).is_err());
     }
 }

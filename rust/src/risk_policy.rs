@@ -565,6 +565,7 @@ impl Activation {
                 if let Some(java) = java.filter(|_| self.java_reachability_evidence.is_some()) {
                     decision["java_reachability"] = json!({
                         "evidence_id":java["evidence_id"],
+                        "applicability":java["report"]["applicability"],
                         "function_reachability":java["report"]["function_reachability"],
                     });
                 }

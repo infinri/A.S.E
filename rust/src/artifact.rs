@@ -38,7 +38,7 @@ pub struct ProvenanceOptions {
 }
 
 #[derive(Args)]
-struct Trust {
+pub(crate) struct Trust {
     #[arg(long)]
     bundle: PathBuf,
     /// Independently authenticated Sigstore trusted_root.json.
@@ -81,7 +81,7 @@ fn checksum<'a>(manifest: &'a [u8], filename: &str) -> Result<&'a str> {
     expected.context("artifact basename absent from signed checksum manifest")
 }
 
-async fn verify(
+pub(crate) async fn verify(
     options: &Trust,
     dir: &Path,
     command: &str,
