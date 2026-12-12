@@ -275,7 +275,7 @@ async fn analyze(
     for (index, (path, signed)) in artifacts.enumerate() {
         let dest = dir.join(format!("artifact-{index}.jar"));
         stage(path, &dest, &signed.sha256, 128 * 1024 * 1024)?;
-        command.arg(dest);
+        command.arg(dest).arg(std::path::absolute(path)?);
     }
     let Ok(bytes) =
         crate::discovery::run_bounded(&mut command, Duration::from_secs(90), "WALA").await
@@ -283,11 +283,48 @@ async fn analyze(
         return Ok(json!({"status":"unknown", "reason":"wala_did_not_complete"}));
     };
     let mut lines = std::str::from_utf8(&bytes)?.lines();
-    let (status, detail) = lines
-        .next()
-        .and_then(|line| line.split_once('\t'))
-        .context("invalid WALA result")?;
-    let evidence = match status {
+    let mut result = lines.next().context("missing WALA result")?;
+    let runtime_views = if let Some(header) = result.strip_prefix("runtime_views\t") {
+        let (layout, digests) = header
+            .split_once('\t')
+            .context("invalid WALA runtime view")?;
+        ensure!(
+            matches!(
+                layout,
+                "spring_boot_jar" | "manifest_classpath" | "ordered_jar_classpath"
+            ),
+            "unknown WALA runtime layout"
+        );
+        let digests = digests.split(',').collect::<Vec<_>>();
+        ensure!(
+            digests.len() == build.libraries.len() + 1
+                && digests.iter().all(|digest| {
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                }),
+            "invalid WALA runtime class digest list"
+        );
+        result = lines.next().context("missing WALA graph result")?;
+        Some(json!({
+            "java_feature":21,
+            "layout":layout,
+            "digest_format":"sha256_class_name_length_u32_size_u64_name_and_bytes_v1",
+            "artifacts":std::iter::once(&build.application)
+                .chain(&build.libraries)
+                .zip(digests)
+                .map(|(artifact, digest)| json!({
+                    "artifact_sha256":artifact.sha256,
+                    "selected_classes_sha256":digest,
+                }))
+                .collect::<Vec<_>>(),
+        }))
+    } else {
+        None
+    };
+    let (status, detail) = result.split_once('\t').context("invalid WALA result")?;
+    let mut evidence = match status {
         "reachable" => {
             let method = mapping
                 .methods
@@ -313,6 +350,9 @@ async fn analyze(
         }
         _ => anyhow::bail!("unknown WALA status"),
     };
+    if let Some(runtime_views) = runtime_views {
+        evidence["runtime_classpath"] = runtime_views;
+    }
     Ok(evidence)
 }
 
