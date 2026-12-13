@@ -1,7 +1,11 @@
 FROM rust:1.100.1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
-COPY rust/ rust/
+COPY src/ src/
+COPY dashboard/ dashboard/
+COPY data/ data/
+COPY migrations/ migrations/
+COPY providers/ providers/
 RUN cargo build --locked --release --bin ase
 
 FROM debian:bookworm-slim

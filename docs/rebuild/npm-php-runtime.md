@@ -11,17 +11,17 @@ PHP's phpdbg provider sets a named method-entry breakpoint. The observer verifie
 The arguments below are an application script, its original library archive, the matching installed library directory, the archive-relative target source file and an empty directory for the observation. For npm, the final two flags identify function origins in V8's script coordinates. For PHP, the flag identifies the class and method. The application and package paths remain available to the application during this trusted execution.
 
 ```sh
-python3 rust/qualification/runtime_npm_php_deployment.py npm \
+python3 qualification/runtime_npm_php_deployment.py npm \
   /stage/app.ts /archives/lodash-4.17.20.tgz /stage/node_modules/lodash \
   lodash.js /evidence/npm-observation \
   --entry-function main:2:14 --function template:14796:22
 
-python3 rust/qualification/runtime_npm_php_deployment.py composer \
+python3 qualification/runtime_npm_php_deployment.py composer \
   /stage/app.php /archives/http-foundation-6.4.28.zip /stage/vendor/symfony/http-foundation \
   Request.php /evidence/composer-observation \
   --method 'Symfony\Component\HttpFoundation\Request::preparePathInfo' \
   --installed-json /stage/vendor/composer/installed.json \
-  --release-index rust/qualification/runtime_php_release_index.json \
+  --release-index qualification/runtime_php_release_index.json \
   --release-index-sha256 fe3b0e4eb579feaf90d309457b7d37397076d6e13b40758b3fc432151f470d6c
 ```
 
@@ -45,11 +45,11 @@ Install each package in its own disposable project. For npm, use `npm install --
 Run the helper once per release. A new output directory holds ordinary and unrelated scripts and direct results. Supply `--ase` to exercise the signed CLI, risk policy, rollback and authenticated API on a disposable SQLite database. Each additional `--profile` adds a disposable server database. Set `ASE_FUNCTION_BROWSER=1` for Chromium; the Node runtime needs Playwright and the separate `ASE_CHROMIUM` executable override is optional. Set `ASE_FUNCTION_EVIDENCE_DIR` to a private directory to retain signed records, deployment inputs and provider results.
 
 ```sh
-python3 rust/qualification/runtime_npm_php_releases.py 4.17.20 \
+python3 qualification/runtime_npm_php_releases.py 4.17.20 \
   /archives/lodash-4.17.20.tgz /stage/npm-4.17.20/node_modules/lodash \
   /evidence/lodash-4.17.20 --ase target/debug/ase
 
-python3 rust/qualification/runtime_npm_php_releases.py 6.4.28 \
+python3 qualification/runtime_npm_php_releases.py 6.4.28 \
   /archives/http-foundation-6.4.28.zip /stage/php-6.4.28/vendor/symfony/http-foundation \
   /evidence/symfony-6.4.28 --ase target/debug/ase
 ```

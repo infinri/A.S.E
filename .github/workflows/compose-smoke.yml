@@ -8,7 +8,11 @@ on:
       - .dockerignore
       - Cargo.*
       - build.rs
-      - 'rust/**'
+      - 'src/**'
+      - 'dashboard/**'
+      - 'data/**'
+      - 'migrations/**'
+      - 'providers/**'
       - '.github/workflows/compose-smoke.yml'
   workflow_dispatch:
 

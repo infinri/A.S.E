@@ -27,7 +27,7 @@ With Semgrep OSS 1.166.0 installed as a separate tool, use the source fixtures a
 ```sh
 cargo +1.100.1 build --locked
 cargo +1.100.1 test --locked --bin ase reachability_semgrep::
-python3 rust/qualification/semgrep_reachability.py \
+python3 qualification/semgrep_reachability.py \
   target/debug/ase /absolute/path/to/semgrep
 ```
 

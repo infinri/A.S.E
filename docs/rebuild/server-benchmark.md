@@ -41,7 +41,7 @@ for exe in postgres initdb createdb pg_ctl psql; do
         done
 done
 sed -e 's@init --setup "$ASE_CONFIG"@init --setup "$ASE_CONFIG" --driver postgresql --tls-ca /tls/ca.pem@' \
-    -e 's@ /tmp/ase.db@ /tmp/db@' rust/bench/local-monitor.sh > "$bench/bench.sh"
+    -e 's@ /tmp/ase.db@ /tmp/db@' bench/local-monitor.sh > "$bench/bench.sh"
 cat > "$bench/server.sh" <<'SH'
 set -eu
 umask 077
@@ -90,7 +90,7 @@ for trial in 1 2; do
         -v "$FIXTURE/syft.tgz:/fixture/syft.tgz:ro" -v "$FIXTURE/grype.tgz:/fixture/grype.tgz:ro" \
         -v "$CACHE:/cache:ro" -v "$ARCHIVE:/fixture/fixture.oci.tar:ro" -v "$out:/evidence" \
         "$image" /bin/sh /server.sh > "$out/metrics.log"
-    python3 rust/bench/compare.py affected "$out/report.json" "$NATIVE_AFFECTED/report.json"
+    python3 bench/compare.py affected "$out/report.json" "$NATIVE_AFFECTED/report.json"
 done
 ```
 
@@ -110,7 +110,7 @@ Both Debian trials matched the 55 native Grype finding keys, including the expec
 To reproduce on Linux x86-64, use the pinned local provider archives, Grype cache, TLS fixture and native binary from the PostgreSQL procedure above. Set `OUTPUT` to a new directory name. The harness uses the host loader and libc for the Ubuntu-built binary in the database image. It mounts each input read-only.
 
 ```sh
-python3 rust/bench/mysql_monitor.py mysql "$ASE" "$FIXTURE" "$CACHE" "$TLS" "$OUTPUT" --image "$ARCHIVE"
+python3 bench/mysql_monitor.py mysql "$ASE" "$FIXTURE" "$CACHE" "$TLS" "$OUTPUT" --image "$ARCHIVE"
 ```
 
 Select `mariadb` for the other engine. For the large input, pass `--project "$PROJECT"` in place of the image argument. Generate its npm v3 lockfile in an empty project directory:
@@ -151,7 +151,7 @@ a monotonic clock. Compare the original schedule's `next_due_at` with the
 post-run `last_started_at` to measure queue lag at scheduler resolution.
 Count unique target IDs, completed attempts, errors and retries. Inspect
 `ase findings --target ID --provider grype` and compare advisory, namespace,
-and package identity to the direct run using `rust/bench/compare.py` on
+and package identity to the direct run using `bench/compare.py` on
 the documented Debian fixture. Record individual provider scan timings
 separately from worker wall time.
 

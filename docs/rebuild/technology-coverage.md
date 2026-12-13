@@ -56,7 +56,7 @@ contain eligible and ineligible components together.
 cargo test --locked --bin ase live_osv_distinguishes_affected_and_fixed_versions -- --ignored
 cargo test --locked --bin ase inventory::tests
 cargo test --locked --test cli reports_missing_coverage_and_requires_explicit_network_consent
-python3 rust/qualification/technology_coverage.py target/debug/ase \
+python3 qualification/technology_coverage.py target/debug/ase \
   --syft "$ASE_TEST_SYFT_EXE" --syft-sha256 "$ASE_TEST_SYFT_SHA256" --query-public-osv
 ```
 
@@ -81,10 +81,10 @@ offline regression stores those reports and invokes the ordinary
 `correlate` CLI. It requires exactly one correlation covering both OSV
 finding indexes and the direct Grype match, and no unmatched findings.
 The OSV pin covers these responses and revisions. It supplies no offline
-catalog for unrelated packages. [Captured reports](../../rust/tests/fixtures/regex-provider-snapshot.json).
+catalog for unrelated packages. [Captured reports](../../tests/fixtures/regex-provider-snapshot.json).
 
 ```sh
-sha256sum rust/tests/fixtures/regex-provider-snapshot.json
+sha256sum tests/fixtures/regex-provider-snapshot.json
 cargo test --locked --test cli correlates_pinned_osv_and_grype_snapshots_offline
 ```
 

@@ -20,13 +20,13 @@ Syft coverage depends on catalogers and evidence present in each artifact. The f
 The native qualification runs the fixture with the pinned provider installed by A.S.E. To repeat it independently, use the verified provider executable and its expected executable SHA-256. The fixture requires Python 3. On Linux the compiled ELF case also requires a C compiler and GNU objcopy.
 
 ```sh
-python3 rust/qualification/binary_inventory.py /absolute/path/to/ase \
+python3 qualification/binary_inventory.py /absolute/path/to/ase \
   --syft /absolute/path/to/syft --syft-sha256 "$SYFT_SHA256"
 ```
 
 ## Reproduce the Syft and Trivy comparison
 
-The [qualification harness](../../rust/qualification/binary_inventory.py)
+The [qualification harness](../../qualification/binary_inventory.py)
 runs Syft through A.S.E. and Trivy in catalog-only mode against separate
 copies of the same files. Provision the Trivy Java index before scanning.
 The comparison turns off index updates, dependency lookups, version checks
@@ -35,7 +35,7 @@ and telemetry. Missing Java index input is reported as an unrun comparison.
 ```sh
 trivy --cache-dir "$TRIVY_CACHE" rootfs --download-java-db-only \
   --skip-version-check --disable-telemetry --no-progress
-python3 rust/qualification/binary_inventory.py target/debug/ase \
+python3 qualification/binary_inventory.py target/debug/ase \
   --syft "$SYFT" --syft-sha256 "$SYFT_SHA256" \
   --trivy "$TRIVY" --trivy-sha256 "$TRIVY_SHA256" --trivy-cache "$TRIVY_CACHE"
 ```
@@ -88,7 +88,7 @@ component.
 ```sh
 python3 -m venv /tmp/ase-cve-binary-qualification
 /tmp/ase-cve-binary-qualification/bin/pip install cve-bin-tool==3.4
-/tmp/ase-cve-binary-qualification/bin/python rust/qualification/openssl_catalog.py \
+/tmp/ase-cve-binary-qualification/bin/python qualification/openssl_catalog.py \
   target/debug/ase --syft "$SYFT" --syft-sha256 "$SYFT_SHA256" \
   /usr/bin/openssl /usr/lib/x86_64-linux-gnu/libcrypto.so.3 /usr/lib/x86_64-linux-gnu/libssl.so.3
 ```
@@ -141,7 +141,7 @@ with both static and shared libraries. Supply a JDK compiler for the nested
 application package fixture.
 
 ```sh
-python3 rust/qualification/binary_signatures.py target/debug/ase \
+python3 qualification/binary_signatures.py target/debug/ase \
   --syft "$SYFT" --syft-sha256 "$SYFT_SHA256" \
   --launcher "$SIGNATURE_LAUNCHER" --launcher-sha256 "$SIGNATURE_LAUNCHER_SHA256" \
   --openssl-shared /usr/lib/x86_64-linux-gnu/libcrypto.so.3 \

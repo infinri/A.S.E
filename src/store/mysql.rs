@@ -16,7 +16,7 @@ mod schedule;
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
 
 pub(crate) fn migrator() -> sqlx::migrate::Migrator {
-    sqlx::migrate!("./rust/migrations/mysql")
+    sqlx::migrate!("./migrations/mysql")
 }
 
 pub struct MysqlInventory {

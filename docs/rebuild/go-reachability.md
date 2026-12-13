@@ -55,7 +55,7 @@ and JSpecify 1.0.0. The tested SHA-256 values were:
 
 ```sh
 work=$(mktemp -d)
-"$JAVA_HOME/bin/java" --class-path "$WALA_LIBS/*" rust/qualification/WalaCallGraph.java "$work"
+"$JAVA_HOME/bin/java" --class-path "$WALA_LIBS/*" qualification/WalaCallGraph.java "$work"
 ```
 
 The negative result is scoped to the signed classpath, selected entrypoint
@@ -115,7 +115,7 @@ preserves all results for review.
 
 ```sh
 cargo build --locked
-python3 rust/qualification/java_reachability.py target/debug/ase "$JAVA_HOME/bin/java" "$WALA_LIBS"
+python3 qualification/java_reachability.py target/debug/ase "$JAVA_HOME/bin/java" "$WALA_LIBS"
 cargo test --locked --bin ase deployment_applies_only_approved_positive_java_evidence
 ```
 
@@ -239,7 +239,7 @@ Both rebuilt JARs matched the corresponding Central JAR byte for byte.
 The published 2.22 security fix (`cc6756b61ed90b6b9227f670e0408d5d9bd48551`)
 was an ancestor of 2.22.2 and absent from the 2.22.1 history. OpenJDK 21
 `javap --multi-release 21 -p -s` reported the same descriptors for the
-affected class's deserialization methods in both JARs. The [WALA adapter](../../rust/providers/AseWala.java)
+affected class's deserialization methods in both JARs. The [WALA adapter](../../providers/AseWala.java)
 now consumes both original multi-release JARs and derives their Java 21 class
 views without editing the artifacts. A static archive smoke test with an
 unmapped method produced `unknown` for both versions. Their selected class
@@ -330,7 +330,7 @@ and execution of the affected, patched, and rollback observations.
    index and the index will bind the retained evidence files.
 
    ```sh
-   python3 rust/qualification/java_attribution_review.py prepare \
+   python3 qualification/java_attribution_review.py prepare \
      --draft draft.json --evidence evidence --source upstream --output review
    ```
 
@@ -343,7 +343,7 @@ and execution of the affected, patched, and rollback observations.
    checks. Factual approval requires the upstream and build review.
 
    ```sh
-   python3 rust/qualification/java_attribution_review.py replay \
+   python3 qualification/java_attribution_review.py replay \
      --evidence evidence --source upstream --output review
    ```
 

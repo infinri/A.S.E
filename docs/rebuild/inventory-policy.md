@@ -34,8 +34,8 @@ Keep the output's target, snapshot ID, inventory digest, acquisition provenance,
 Run the focused CLI qualification against an isolated SQLite file or an initialized disposable server profile. The fixture writes synthetic target and inventory records during setup.
 
 ```sh
-python3 rust/qualification/inventory_policy.py /path/to/ase
-python3 rust/qualification/inventory_policy.py /path/to/ase --config test-monitor.toml
+python3 qualification/inventory_policy.py /path/to/ase
+python3 qualification/inventory_policy.py /path/to/ase --config test-monitor.toml
 ```
 
 Local qualification passed on SQLite and TLS server profiles for PostgreSQL 18, MySQL 8.0.44 and MariaDB 11.4.14. A second server run created a separate SELECT-only account on each initialized database and successfully evaluated an existing target through that account. The SQLite fixture also verified that requesting a missing database leaves the path absent.
@@ -66,4 +66,4 @@ jq -e --slurpfile review reviewed-cycle.json \
 
 On December 8, 2026 the saved Python product document had SHA-256 `f03ba349cdcb6d6d3956b11416530cd6aede4524125561179253c18020a98322` and generation time 18:01:34 UTC. Cycle 3.11 reported an end date of October 31, 2027. Only the explicitly reviewed selector receives that evidence. A product's vendor support contract, extended support and distribution backports may differ. [endoflife.date API](https://endoflife.date/docs/api/v1/) · [Python product](https://endoflife.date/python)
 
-Run `python3 rust/qualification/inventory_policy.py /path/to/ase --api` to check operator API parity with the CLI and the read-only auditor boundary using a temporary local database.
+Run `python3 qualification/inventory_policy.py /path/to/ase --api` to check operator API parity with the CLI and the read-only auditor boundary using a temporary local database.

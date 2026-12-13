@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
-loader = SourceFileLoader("ase_ticket_sync", str(Path(__file__).resolve().parents[2] / "bin/ase-sync-tickets"))
+loader = SourceFileLoader("ase_ticket_sync", str(Path(__file__).resolve().parents[1] / "bin/ase-sync-tickets"))
 tickets = module_from_spec(spec_from_loader(loader.name, loader))
 loader.exec_module(tickets)
 

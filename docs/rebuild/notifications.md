@@ -215,7 +215,7 @@ Run on Linux with Docker and an A.S.E. binary compatible with the container. The
 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
   --add-host hooks.slack.com:127.0.0.1 --add-host teams.test:127.0.0.1 \
   --add-host audit.test:127.0.0.1 --add-host smtp.test:127.0.0.1 \
-  -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/rust/qualification/notification_delivery.py:/fixture.py:ro" \
+  -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/qualification/notification_delivery.py:/fixture.py:ro" \
   mcr.microsoft.com/playwright/python:v1.51.0-noble python3 /fixture.py /ase
 ```
 

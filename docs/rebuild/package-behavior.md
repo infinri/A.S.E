@@ -66,10 +66,10 @@ curl -fsS "$base/pypi/requests/2.32.3.json" -o "$reports/pypi-requests-2.32.3.js
 curl -fsS "$base/rubygems/rake/13.2.0.json" -o "$reports/rubygems-rake-13.2.0.json"
 curl -fsS "$base/crates.io/serde/1.0.145.json" -o "$reports/crates.io-serde-1.0.145.json"
 curl -fsS "$base/packagist/monolog/monolog/2.11.0.json" -o "$reports/packagist-monolog-monolog-2.11.0.json"
-python3 rust/qualification/package_observations.py target/debug/ase "$reports"
+python3 qualification/package_observations.py target/debug/ase "$reports"
 ```
 
-The [replay script](../../rust/qualification/package_observations.py) checks
+The [replay script](../../qualification/package_observations.py) checks
 the original report digests, exact package bindings, successful, failed and
 absent phases, legacy field coverage and rejection of wrong versions. All five
 replays passed on Linux x86-64.
@@ -135,12 +135,12 @@ audit events record the authenticated principal and HTTP outcome.
 
 ```sh
 cargo build --locked
-python3 rust/qualification/package_behavior.py target/debug/ase \
+python3 qualification/package_behavior.py target/debug/ase \
   /absolute/path/postgresql.toml /absolute/path/mysql.toml /absolute/path/mariadb.toml \
   --transport
-python3 rust/qualification/package_behavior.py target/debug/ase --dashboard
-python3 rust/tests/fixtures/database_transfer.py target/debug/ase
-python3 rust/qualification/organizations.py target/debug/ase
+python3 qualification/package_behavior.py target/debug/ase --dashboard
+python3 tests/fixtures/database_transfer.py target/debug/ase
+python3 qualification/organizations.py target/debug/ase
 ```
 
 Use empty disposable databases with verified TLS for server profiles. The

@@ -97,7 +97,7 @@ stage('A.S.E. dependency gate') {
 ## Local qualification
 
 ```sh
-python3 rust/qualification/ci.py /absolute/path/to/ase --config /etc/ase/ci.toml
+python3 qualification/ci.py /absolute/path/to/ase --config /etc/ase/ci.toml
 ```
 
 The fixture creates two local commits and exercises the providers against a versioned Cargo lockfile. It requires the Grype database to contain GHSA-m5pq-gvj9-9vr8.
@@ -121,7 +121,7 @@ The additional gate rechecks the direct advisory, package, fix and Renovate rule
 The repository fixture exercises a passing fixed commit and a blocked unchanged affected commit using a separately generated plan. It also exercises ordinary comparison with an unchanged baseline. Replay with the configured pinned tools and an up-to-date offline catalog.
 
 ```sh
-python3 rust/qualification/ci.py target/debug/ase --config /absolute/path/to/providers.toml
+python3 qualification/ci.py target/debug/ase --config /absolute/path/to/providers.toml
 ```
 
 ## Required master check
@@ -158,7 +158,7 @@ event metadata. Provision the `ase-ephemeral` runner with the reviewed binary
 at `/opt/ase/bin/ase` and its pinned provider profile at `/etc/ase/ci.toml`.
 Restrict runner access to approved repositories and use disposable runners
 for pull request jobs. The GitLab template is
-[`rust/integrations/ci/gitlab.yml`](../../rust/integrations/ci/gitlab.yml).
+[`integrations/ci/gitlab.yml`](../../integrations/ci/gitlab.yml).
 
 For a protected push, optionally supply `inventory_origin` as the HTTPS
 origin of the approved ASE gateway, `target_id` as the pre-registered target,

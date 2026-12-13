@@ -2,5 +2,13 @@
 !Cargo.toml
 !Cargo.lock
 !build.rs
-!rust/
-!rust/**
+!src/
+!src/**
+!dashboard/
+!dashboard/**
+!data/
+!data/**
+!migrations/
+!migrations/**
+!providers/
+!providers/**

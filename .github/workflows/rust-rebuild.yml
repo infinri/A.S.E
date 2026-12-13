@@ -47,9 +47,9 @@ jobs:
           PY
       - name: Validate qualification scripts and packaged operator guides
         run: |
-          python3 -m compileall -q rust/qualification
-          python3 rust/qualification/ticket_sync_test.py
-          python3 rust/qualification/package_guides.py
+          python3 -m compileall -q qualification
+          python3 qualification/ticket_sync_test.py
+          python3 qualification/package_guides.py
       - name: Validate the standalone Compose plan
         env:
           ASE_UID: "1000"
@@ -90,15 +90,15 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
-          python3 rust/qualification/runtime_npm_php_identity_test.py
+          python3 qualification/runtime_npm_php_identity_test.py
           fixture="$RUNNER_TEMP/ase-function-fixture"
-          python3 rust/qualification/runtime_python_fixture.py "$fixture"
-          python3 rust/qualification/function_reachability.py target/debug/ase \
+          python3 qualification/runtime_python_fixture.py "$fixture"
+          python3 qualification/function_reachability.py target/debug/ase \
             "$fixture/app.py" "$fixture/ase_fixture-1.0.0-py3-none-any.whl" \
             "$fixture/call/raw.json" "$fixture/call/report.json" --expect reachable
       - name: Prepare private native release candidate
         shell: bash
-        run: python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-candidate"
+        run: python3 qualification/release.py build "$RUNNER_TEMP/ase-candidate"
       - name: Resolve exact candidate executable
         id: candidate
         run: |
@@ -107,42 +107,42 @@ jobs:
           echo "ASE_QUALIFICATION_BINARY=$executable" >> "$GITHUB_ENV"
       - name: Dependency graph
         id: graph
-        run: python3 rust/qualification/graph.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/graph.py "$ASE_QUALIFICATION_BINARY"
       - name: Inventory policy
         id: inventory_policy
-        run: python3 rust/qualification/inventory_policy.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/inventory_policy.py "$ASE_QUALIFICATION_BINARY"
       - name: Exposure and SLA
         id: exposure
-        run: python3 rust/qualification/exposure.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/exposure.py "$ASE_QUALIFICATION_BINARY"
       - name: Renovate integration
         id: renovate
-        run: python3 rust/qualification/renovate.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/renovate.py "$ASE_QUALIFICATION_BINARY"
       - name: API authorization and audit
         id: api_audit
-        run: python3 rust/qualification/api_audit.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/api_audit.py "$ASE_QUALIFICATION_BINARY"
       - name: Evidence export
         id: evidence_export
-        run: python3 rust/qualification/evidence_export.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/evidence_export.py "$ASE_QUALIFICATION_BINARY"
       - name: Organization isolation
         id: organizations
-        run: python3 rust/qualification/organizations.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/organizations.py "$ASE_QUALIFICATION_BINARY"
       - name: Package behavior
         id: package_behavior
-        run: python3 rust/qualification/package_behavior.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 qualification/package_behavior.py "$ASE_QUALIFICATION_BINARY"
       - name: Database transfer
         id: database_transfer
-        run: python3 rust/tests/fixtures/database_transfer.py "$ASE_QUALIFICATION_BINARY"
+        run: python3 tests/fixtures/database_transfer.py "$ASE_QUALIFICATION_BINARY"
       - name: Native installation, scheduled monitoring and service restart
         id: native_install
         run: |
           args=()
           if [ "$RUNNER_OS" = Linux ]; then args+=(--qualify-noble); fi
-          python3 rust/qualification/native_install.py "$ASE_QUALIFICATION_BINARY" \
+          python3 qualification/native_install.py "$ASE_QUALIFICATION_BINARY" \
             --candidate-dir "$RUNNER_TEMP/ase-candidate" --verify-service "${args[@]}"
       - name: Verify catalog registration against local TLS fixtures
         if: runner.os == 'Linux'
         run: |
-          python3 rust/tests/fixtures/catalog_batch.py "$ASE_QUALIFICATION_BINARY"
+          python3 tests/fixtures/catalog_batch.py "$ASE_QUALIFICATION_BINARY"
 
       - name: Check out the previous revision for the native upgrade rehearsal
         id: previous
@@ -183,8 +183,10 @@ jobs:
             export PATH="$(cygpath -u "$program_files")/OpenSSL/bin:$PATH"
           fi
           openssl version | grep '^OpenSSL 3\.'
-          python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-prior"
-          python3 ../rust/qualification/signed_upgrade.py \
+          prior_release=qualification/release.py
+          if [ ! -f "$prior_release" ]; then prior_release=rust/qualification/release.py; fi
+          python3 "$prior_release" build "$RUNNER_TEMP/ase-prior"
+          python3 ../qualification/signed_upgrade.py \
             "$RUNNER_TEMP/ase-prior" "$ASE_PRIOR_REVISION" "$RUNNER_TEMP/ase-candidate" "$ASE_CANDIDATE_SHA"
 
       - name: Record qualification evidence

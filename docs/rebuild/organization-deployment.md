@@ -4,7 +4,7 @@ Run one database, service identity, API and worker per organization. Inside one 
 
 ## Standalone Linux deployment
 
-The optional systemd templates in `rust/integrations/systemd` use a dedicated local account named `ase-<organization>`. Use a short lowercase organization slug. Provision a service account and group without interactive login for each slug. Set up an organization-private state directory at `/var/lib/ase-<organization>`, owned by that account and group with mode 0700. Install the reviewed native binary as root at `/usr/local/bin/ase`. As the service account initialize the profile:
+The optional systemd templates in `integrations/systemd` use a dedicated local account named `ase-<organization>`. Use a short lowercase organization slug. Provision a service account and group without interactive login for each slug. Set up an organization-private state directory at `/var/lib/ase-<organization>`, owned by that account and group with mode 0700. Install the reviewed native binary as root at `/usr/local/bin/ase`. As the service account initialize the profile:
 
 ```sh
 ase init --setup /var/lib/ase-north/monitor.toml
@@ -23,7 +23,7 @@ The instance operator configures target owners and service accounts. Each accoun
 The controlled fixture below uses two live loopback APIs, distinct databases and credentials. It tests colliding target IDs, cross-organization requests, worker schedule enumeration and evidence exports. Its default mode runs as one test user. A Linux container trial with networking disabled, one CPU and 2 GiB of memory also ran the two organizations under distinct unprivileged UIDs. The south process could read neither the north profile nor its database. The same fixture can reproduce the filesystem checks with `--separate-users` inside a disposable Linux container running as root.
 
 ```sh
-python3 rust/qualification/organizations.py /absolute/path/to/ase
+python3 qualification/organizations.py /absolute/path/to/ase
 ```
 
 Define shared project grants once with a team directory in the same accounts
@@ -62,4 +62,4 @@ Verification runs offline and requires no token. Add `--organization-wide` durin
 
 The manifest records the interval covered by separate live API reads. Concurrent changes may appear between pages. For a point-in-time database snapshot use the database backup workflow. Member hashes enable offline integrity checks. Authenticate the ZIP separately through an approved signing or transfer channel when provenance is required.
 
-Collection requires a selected inventory and fails if any required page is missing, authorization fails, a cursor is invalid, or limits exceed 64 MiB per response, 2 GiB of evidence or 10,000 members. It publishes the completed archive using a same-directory hard link and requires a new output filename on a filesystem supporting hard links. Reproduce the scoped, denied and paginated export fixture with `python3 rust/qualification/evidence_export.py /absolute/path/to/ase`.
+Collection requires a selected inventory and fails if any required page is missing, authorization fails, a cursor is invalid, or limits exceed 64 MiB per response, 2 GiB of evidence or 10,000 members. It publishes the completed archive using a same-directory hard link and requires a new output filename on a filesystem supporting hard links. Reproduce the scoped, denied and paginated export fixture with `python3 qualification/evidence_export.py /absolute/path/to/ase`.

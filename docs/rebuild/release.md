@@ -21,7 +21,7 @@ generated files together and record which host and commit produced each set.
 Use a separate directory per platform.
 
 ```sh
-python3 rust/qualification/release.py build /private/staging/ase-candidate
+python3 qualification/release.py build /private/staging/ase-candidate
 ```
 
 The builder records the full commit, native target, compiler and Cargo versions,
@@ -59,7 +59,7 @@ independently obtained public key and expected commit. Stage files
 in a directory writable only by the operator.
 
 ```sh
-python3 rust/qualification/release.py verify /private/staging/ase-candidate /etc/ase/release-public.pem FULL_GIT_COMMIT
+python3 qualification/release.py verify /private/staging/ase-candidate /etc/ase/release-public.pem FULL_GIT_COMMIT
 ```
 
 Verification checks the manifest signature, release commit,
@@ -88,7 +88,7 @@ tamper rejection, binary upgrade and SQLite restore using a disposable
 local signing identity:
 
 ```sh
-python3 rust/qualification/signed_upgrade.py PRIOR_DIR PRIOR_FULL_COMMIT CANDIDATE_DIR CANDIDATE_FULL_COMMIT
+python3 qualification/signed_upgrade.py PRIOR_DIR PRIOR_FULL_COMMIT CANDIDATE_DIR CANDIDATE_FULL_COMMIT
 ```
 
 The rehearsal signs temporary copies and removes the test key when it exits.

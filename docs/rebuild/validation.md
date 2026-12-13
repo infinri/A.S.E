@@ -40,7 +40,7 @@ and SQLite I/O. It excludes Syft, OSV and all background services.
 
 ```sh
 cargo build --release --locked
-taskset -c 0 python3 rust/bench/inventory.py target/release/ase
+taskset -c 0 python3 bench/inventory.py target/release/ase
 ```
 
 | Measure | Observed |
@@ -93,7 +93,7 @@ Recreate the local inventory fixtures with Python 3.
 
 ```sh
 ase_fixture_dir="$(mktemp -d)/fixture"
-python3 rust/tests/fixtures/local_oci.py "$ase_fixture_dir"
+python3 tests/fixtures/local_oci.py "$ase_fixture_dir"
 export ASE_TEST_OCI_ARCHIVE="$ase_fixture_dir/fixture.oci.tar"
 export ASE_TEST_ROOTFS="$ase_fixture_dir/rootfs"
 export ASE_TEST_SYFT_EXE=/absolute/path/to/syft
@@ -129,7 +129,7 @@ Generate the second OCI fixture and export the verified local provider paths
 and digests before the opt-in run.
 
 ```sh
-python3 rust/tests/fixtures/local_oci.py "$ase_fixture_dir-fixed" \
+python3 tests/fixtures/local_oci.py "$ase_fixture_dir-fixed" \
   --openssl-version '3.0.14-1~deb12u1'
 export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$ase_fixture_dir-fixed/fixture.oci.tar"
 export ASE_TEST_GRYPE_EXE=/absolute/path/to/grype

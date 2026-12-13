@@ -34,10 +34,10 @@ and [MySQL and MariaDB](mysql-inventory.md) guides.
 
 ```sh
 cargo build --release --locked
-python3 rust/tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase"
-python3 rust/tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase" --config "$postgres_fixture"
-python3 rust/tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase" --config "$mysql_fixture"
-python3 rust/tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase" --config "$mariadb_fixture"
+python3 tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase"
+python3 tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase" --config "$postgres_fixture"
+python3 tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase" --config "$mysql_fixture"
+python3 tests/fixtures/operational_upgrade.py "$previous_ase" "$current_ase" --config "$mariadb_fixture"
 ```
 
 ## CLI and API evidence

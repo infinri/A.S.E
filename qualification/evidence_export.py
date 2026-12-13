@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 
 def qualify(binary):
-    tool = Path(__file__).resolve().parents[2] / "bin/ase-export-evidence"
+    tool = Path(__file__).resolve().parents[1] / "bin/ase-export-evidence"
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         directory = root / "accounts.json"

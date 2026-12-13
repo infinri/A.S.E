@@ -43,4 +43,4 @@ Thumbs.db
 /ase.db-shm
 /ase.db-wal
 /ase.db.migrate.lock
-/rust/qualification/__pycache__/
+/qualification/__pycache__/

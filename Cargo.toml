@@ -7,10 +7,6 @@ description = "A.S.E. software inventory and vulnerability management"
 license = "MIT"
 publish = false
 
-[[bin]]
-name = "ase"
-path = "rust/src/main.rs"
-
 [dependencies]
 base64 = "0.22"
 anyhow = "1"
@@ -46,10 +42,6 @@ git2 = { version = "0.21.0", default-features = false }
 gix-packetline = { version = "0.24.2", default-features = false, features = ["blocking-io"] }
 toml_edit = { version = "0.23", features = ["serde"] }
 petgraph = { version = "0.8.3", default-features = false, features = ["graphmap", "std"] }
-
-[[test]]
-name = "cli"
-path = "rust/tests/cli.rs"
 
 [profile.release]
 strip = "symbols"
