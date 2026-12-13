@@ -185,16 +185,13 @@ pub async fn import(
         "normalized provider receipt is too large"
     );
     let purl = package.to_string();
-    let release_key = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&registry_key(&package))?)
-    );
+    let release_key = crate::input::sha256_hex(serde_json::to_vec(&registry_key(&package))?);
     let hash_input = serde_json::to_vec(&(
         provider.name(),
         registry_key(&package),
         &evidence["report_sha256"],
     ))?;
-    let key = format!("{:x}", Sha256::digest(hash_input));
+    let key = crate::input::sha256_hex(hash_input);
     let recorded_at = crate::runtime::unix_seconds()?;
 
     macro_rules! save {

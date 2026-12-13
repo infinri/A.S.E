@@ -303,7 +303,7 @@ async fn scan(
     }
     Ok(Evidence {
         rows,
-        sha256: format!("{:x}", hash.finalize()),
+        sha256: hex::encode(hash.finalize()),
     })
 }
 

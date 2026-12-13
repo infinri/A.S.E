@@ -6,7 +6,6 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::config::{Config, MAX_CONFIG_BYTES, OwnerRoute};
@@ -68,7 +67,7 @@ fn table<'a>(document: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn Tab
 }
 
 pub(crate) fn revision(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::input::sha256_hex(bytes)
 }
 
 pub(crate) fn describe(config: &Config, revision: &str) -> Value {

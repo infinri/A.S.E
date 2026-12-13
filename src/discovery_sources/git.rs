@@ -219,7 +219,7 @@ pub(crate) fn stage_manifests(
                     && total <= 32 * 1024 * 1024,
                 "Git manifest exceeds acquisition limits"
             );
-            let staged = format!("{:x}", path.clone().finalize());
+            let staged = hex::encode(path.clone().finalize());
             let dir = dest.join(&staged);
             if collect_paths && let Ok(prefix) = std::str::from_utf8(&prefix) {
                 path_bytes = path_bytes.saturating_add(prefix.len() + name.len());

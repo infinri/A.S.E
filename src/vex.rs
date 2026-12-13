@@ -6,7 +6,6 @@ use clap::Args;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::inventory::{Component, Inventory};
 
@@ -41,7 +40,7 @@ pub fn authenticate(document: &[u8], trusted_key: &str, signature: &[u8]) -> Res
         .verify(document, signature)
         .ok()
         .context("VEX document signature verification failed")?;
-    Ok(format!("{:x}", Sha256::digest(key)))
+    Ok(crate::input::sha256_hex(key))
 }
 
 #[derive(Deserialize)]
@@ -140,7 +139,7 @@ pub fn evaluate(inventory: &Inventory, raw: &[u8], advisory: &str) -> Result<Val
             "detail":analysis.detail, "last_updated":analysis.last_updated}));
     }
     Ok(
-        json!({"advisory":advisory,"document_sha256":format!("{:x}",Sha256::digest(raw)),
+        json!({"advisory":advisory,"document_sha256":crate::input::sha256_hex(raw),
         "serial_number":declared.serial_number, "document_version":declared.document_version,
         "timestamp":declared.timestamp,"document_subject":claimed_subject,"selected_subject":subject,
         "authority":"operator_supplied_unverified","package_references":references,"statements":evidence}),

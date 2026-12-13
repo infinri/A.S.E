@@ -6,7 +6,6 @@ use crate::{runtime::Database, ticket};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     fmt::Write,
@@ -73,7 +72,7 @@ impl Route {
             row["purl"],
             row["advisory_id"]
         ]);
-        let hash = format!("{:x}", Sha256::digest(legacy_json(&identity)));
+        let hash = crate::input::sha256_hex(legacy_json(&identity));
         format!("ase-ticket-{}", &hash[..48])
     }
     async fn batch(&self, db: &Database, after: i64, limit: u16) -> Result<Value> {

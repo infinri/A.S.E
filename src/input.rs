@@ -46,6 +46,14 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(input)
 }
 
+pub(crate) fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+pub(crate) fn hash_reader(reader: impl Read) -> Result<(u64, String)> {
+    hash_stream(reader, u64::MAX, std::io::sink())
+}
+
 pub(crate) fn hash_limited(path: &Path, limit: usize) -> Result<(usize, String)> {
     copy_and_hash(path, limit, std::io::sink())
 }
@@ -54,23 +62,35 @@ pub(crate) fn hash_limited(path: &Path, limit: usize) -> Result<(usize, String)>
 pub(crate) fn copy_and_hash(
     path: &Path,
     limit: usize,
-    mut destination: impl Write,
+    destination: impl Write,
 ) -> Result<(usize, String)> {
-    let (mut file, _) = open_limited(path, limit)?;
+    let (file, _) = open_limited(path, limit)?;
+    let (size, digest) = hash_stream(file, limit as u64, destination)?;
+    Ok((size as usize, digest))
+}
+
+fn hash_stream(
+    mut reader: impl Read,
+    limit: u64,
+    mut destination: impl Write,
+) -> Result<(u64, String)> {
     let mut hash = Sha256::new();
     let mut chunk = [0; 16 * 1024];
     let mut total = 0;
     loop {
-        let count = file.read(&mut chunk)?;
+        let count = match reader.read(&mut chunk) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         if count == 0 {
             break;
         }
-        ensure!(count <= limit - total, "input exceeds {limit} bytes");
-        total += count;
+        ensure!(count as u64 <= limit - total, "input exceeds {limit} bytes");
+        total += count as u64;
         hash.update(&chunk[..count]);
         destination.write_all(&chunk[..count])?;
     }
-    Ok((total, format!("{:x}", hash.finalize())))
+    Ok((total, hex::encode(hash.finalize())))
 }
 
 pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
@@ -143,4 +163,15 @@ pub(crate) async fn read_success_body(
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+#[test]
+fn in_memory_and_streamed_sha256_match_the_million_a_vector() -> Result<()> {
+    let bytes = vec![b'a'; 1_000_000];
+    let expected = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+    assert_eq!(sha256_hex(&bytes), expected);
+    let (size, digest) = hash_reader(bytes.as_slice())?;
+    assert_eq!(size, bytes.len() as u64);
+    assert_eq!(digest, expected);
+    Ok(())
 }

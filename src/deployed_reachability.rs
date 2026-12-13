@@ -68,7 +68,7 @@ pub(crate) fn read_signed<T: serde::de::DeserializeOwned>(
             "signer_sha256":signer,
             "public_key":pinned_key.to_ascii_lowercase(),
             "signature_hex":signature.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
-            "document_sha256":format!("{:x}", Sha256::digest(&bytes)),
+            "document_sha256":crate::input::sha256_hex(&bytes),
             "document":std::str::from_utf8(&bytes)?,
 
         }),

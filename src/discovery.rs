@@ -443,7 +443,6 @@ async fn read_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
 
     #[test]
     fn verifies_the_exact_executable_bytes_before_selecting_the_copy() -> Result<()> {
@@ -455,7 +454,7 @@ mod tests {
             stage_verified_provider(&provider, &"0".repeat(64), working.path(), "syft").is_err()
         );
         let working = tempfile::tempdir()?;
-        let digest = format!("{:x}", Sha256::digest(fs::read(&provider)?));
+        let digest = crate::input::sha256_hex(fs::read(&provider)?);
         let executable = stage_verified_provider(&provider, &digest, working.path(), "syft")?;
         fs::write(provider, b"changed after verification")?;
         assert_eq!(fs::read(executable)?, b"operator-supplied executable bytes");

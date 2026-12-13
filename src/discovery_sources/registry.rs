@@ -4,7 +4,6 @@ use oci_spec::{
     image::{Descriptor, ImageIndex, ImageManifest, MediaType},
 };
 use reqwest::{Client, header::ACCEPT};
-use sha2::{Digest, Sha256};
 
 use crate::input::{read_json, read_response, read_response_body};
 use crate::provider_setup::{LocalProvider, LocalProviders};
@@ -117,7 +116,7 @@ async fn image_inventory(
     let raw = read_response(client.get(format!("{base}/manifests/{subject}"))
         .header(ACCEPT, "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"), METADATA_LIMIT).await?;
     ensure!(
-        format!("{:x}", Sha256::digest(&raw)) == digest,
+        crate::input::sha256_hex(&raw) == digest,
         "image manifest digest mismatch"
     );
     let manifest = ImageManifest::from_reader(&raw[..])
@@ -237,7 +236,7 @@ async fn verified_content(
         .header(ACCEPT, descriptor.media_type().as_ref());
     let raw = read_response(request, descriptor.size() as usize).await?;
     ensure!(
-        raw.len() as u64 == descriptor.size() && format!("{:x}", Sha256::digest(&raw)) == digest,
+        raw.len() as u64 == descriptor.size() && crate::input::sha256_hex(&raw) == digest,
         "OCI content failed size or digest verification"
     );
     Ok(raw)
@@ -317,7 +316,7 @@ pub(super) async fn resolve_tag(client: &Client, reference: &Reference) -> Resul
             || ImageManifest::from_reader(&raw[..]).is_ok_and(|m| m.schema_version() == 2),
         "registry returned an unsupported image manifest"
     );
-    let digest = format!("sha256:{:x}", Sha256::digest(&raw));
+    let digest = format!("sha256:{}", crate::input::sha256_hex(&raw));
     Ok(reference.clone_with_digest(digest))
 }
 

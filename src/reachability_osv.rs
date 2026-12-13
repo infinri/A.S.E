@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 #[derive(Args)]
 pub struct Options {
@@ -129,7 +128,7 @@ fn evaluate(raw: &[u8], advisory: &str, package: &str, version: &str) -> Result<
         "reachability": "unknown",
         "deployment_binding": "unknown",
         "authority": "operator_supplied_unverified",
-        "report_sha256": format!("{:x}", Sha256::digest(raw)),
+        "report_sha256": crate::input::sha256_hex(raw),
     }))
 }
 

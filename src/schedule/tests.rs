@@ -396,8 +396,7 @@ internet_exposed = true
     let bundle = serde_json::json!({"go_advisory":"GO-2025-1000","govulncheck":go_report});
     let bytes = serde_json::to_vec(&bundle)?;
     std::fs::write(&evidence_file, &bytes)?;
-    use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = crate::input::sha256_hex(&bytes);
     let observation = new_snapshot.provenance.id;
     let package_profile = format!(
         r#"

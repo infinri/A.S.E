@@ -17,6 +17,8 @@ cargo +1.100.1 test --locked
 cargo +1.100.1 build --release --locked
 ```
 
+CI disables incremental compilation and uses limited debug information to reduce the build cache on disposable runners. To reproduce the test build locally, run `CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=1 cargo +1.100.1 test --locked` in a POSIX shell. Debug assertions and overflow checks remain enabled. Local development and release profiles keep their usual settings.
+
 Run relevant opt-in contracts and native qualification when affected. See the [development guide](docs/rebuild/development-testing.md) and [engineering matrix](docs/rebuild/engineering-completion.md). Historical PHP tests remain separate.
 
 Open a pull request describing behavior, tests, compatibility and known limitations. Do not silently weaken coverage, trust controls or migrations. Never commit credentials, production data or private signing material. Do not publish releases or deploy to production without maintainer authorization.

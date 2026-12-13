@@ -3,7 +3,6 @@ use std::{borrow::Cow, time::SystemTime};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{grype, grype_remediation, inventory::parse_cyclonedx, store::advisory::AdvisoryStore};
 
@@ -109,12 +108,12 @@ pub async fn renovate_config(
     }
     let mut rule = plan["renovate_package_rule"].clone();
     rule["enabled"] = json!(true);
-    let hash = Sha256::digest(serde_json::to_vec(&(&query.advisory, &query.purl))?);
+    let hash = crate::input::sha256_hex(serde_json::to_vec(&(&query.advisory, &query.purl))?);
     let mut config = json!({
         "platform":platform,"repositories":[repository],"autodiscover":false,
         "requireConfig":"ignored","inheritConfig":false,"onboarding":false,
         "automerge":false,"platformAutomerge":false,"pruneStaleBranches":false,
-        "branchPrefix":format!("ase-remediation/{target}/{hash:x}/"),
+        "branchPrefix":format!("ase-remediation/{target}/{hash}/"),
         "dependencyDashboard":{"enabled":true,"title":format!("A.S.E. remediation approval for {} ({})", query.advisory, query.purl)},
         "enabledManagers":rule["matchManagers"],"vulnerabilityAlerts":{"enabled":false},
         "osvVulnerabilityAlerts":false,"lockFileMaintenance":{"enabled":false},

@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 #[derive(Args)]
 pub struct Options {
@@ -128,7 +127,7 @@ pub fn evaluate(raw: &[u8], advisory: &str, module: &str, version: &str) -> Resu
     Ok(json!({
         "advisory": advisory, "aliases": aliases, "module": module, "version": version, "configuration": config,
         "reachability": status, "reason": reason, "matching_findings": matches, "called_findings": called,
-        "authority": "operator_supplied_unverified", "report_sha256": format!("{:x}", Sha256::digest(raw)),
+        "authority": "operator_supplied_unverified", "report_sha256": crate::input::sha256_hex(raw),
     }))
 }
 
