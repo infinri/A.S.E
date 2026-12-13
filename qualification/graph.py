@@ -35,7 +35,11 @@ def qualify(binary, config, api):
         assert summary["dependency_edges"] == 6 and summary["cyclic_groups"] == 1
         assert summary["components_without_reference"] == 1 and summary["unresolved_references"] == 1
         cursor = overview["graph"]["next_after"]
-        assert run(*graph, "--limit", "2", "--after", cursor)["graph"]["nodes"][0]["reference"] > cursor
+        assert [node["reference"] for node in overview["graph"]["nodes"]] == ["a", "app"]
+        assert cursor == "app"
+        last = run(*graph, "--limit", "3", "--after", cursor)["graph"]
+        assert [node["reference"] for node in last["nodes"]] == ["b", "leaf", "unknown"]
+        assert last["next_after"] is None
         forward = run(*graph, "--root", "app")["graph"]
         paths = {n["reference"]: [forward["nodes"][i]["reference"] for i in n["path"]] for n in forward["nodes"]}
         assert paths["leaf"] == ["app", "a", "leaf"] and paths["unknown"][-2:] == ["leaf", "unknown"]

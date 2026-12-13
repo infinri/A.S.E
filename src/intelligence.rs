@@ -98,10 +98,10 @@ struct EpssEntry {
 }
 
 /// Call only after the caller authorizes disclosure of these CVE identifiers
-/// to FIRST. At most 200 distinct identifiers are sent in input order. CISA
+/// to FIRST. At most 200 distinct identifiers are sent in lexical order. CISA
 /// KEV supplies a complete catalog without receiving any identifiers.
-pub async fn fetch_signals(cves: &[String]) -> Result<Intelligence> {
-    let cves = unique_cves(cves)?;
+pub async fn fetch_signals(cves: BTreeSet<&str>) -> Result<Intelligence> {
+    let cves = validated_cves(cves)?;
     if cves.is_empty() {
         return Ok(Intelligence::default());
     }
@@ -123,20 +123,15 @@ pub async fn fetch_signals(cves: &[String]) -> Result<Intelligence> {
     Ok(merge_signals(&cves, kev, kev_checked_at, first_epss, epss))
 }
 
-fn unique_cves(cves: &[String]) -> Result<Vec<&str>> {
+fn validated_cves(cves: BTreeSet<&str>) -> Result<Vec<&str>> {
     ensure!(
         cves.len() <= MAX_CVES,
         "intelligence lookup exceeds {MAX_CVES} CVE IDs"
     );
-    let mut seen = BTreeSet::new();
-    let mut unique = Vec::new();
-    for (index, cve) in cves.iter().map(String::as_str).enumerate() {
+    for (index, cve) in cves.iter().enumerate() {
         ensure!(is_cve(cve), "invalid CVE ID at position {}", index + 1);
-        if seen.insert(cve) {
-            unique.push(cve);
-        }
     }
-    Ok(unique)
+    Ok(cves.into_iter().collect())
 }
 
 pub(crate) fn is_cve(cve: &str) -> bool {
@@ -486,18 +481,18 @@ mod tests {
     }
 
     #[test]
-    fn bounds_and_deduplicates_provider_input_in_order() -> Result<()> {
-        let input = vec![ABSENT.to_owned(), KNOWN.to_owned(), ABSENT.to_owned()];
-        assert_eq!(unique_cves(&input)?, [ABSENT, KNOWN]);
-        assert!(unique_cves(&[format!("{KNOWN},other")]).is_err());
-        assert!(unique_cves(&["CVE-2026-123".into()]).is_err());
+    fn validates_sorted_provider_input() -> Result<()> {
+        let input = BTreeSet::from([KNOWN, ABSENT, KNOWN]);
+        assert_eq!(validated_cves(input)?, [KNOWN, ABSENT]);
+        assert!(validated_cves(BTreeSet::from([format!("{KNOWN},other").as_str()])).is_err());
+        assert!(validated_cves(BTreeSet::from(["CVE-2026-123"])).is_err());
         assert!(MAX_EPSS_CVES.is_multiple_of(EPSS_BATCH_SIZE));
         Ok(())
     }
 
     #[tokio::test]
     async fn empty_lookup_skips_networking() -> Result<()> {
-        let signals = fetch_signals(&[]).await?;
+        let signals = fetch_signals(BTreeSet::new()).await?;
         assert_eq!(signals.cisa_kev.state, SourceState::NotRequested);
         assert_eq!(signals.first_epss.state, SourceState::NotRequested);
         Ok(())
@@ -507,7 +502,7 @@ mod tests {
     #[ignore = "contacts the official CISA KEV and FIRST EPSS public endpoints"]
     async fn live_intelligence_uses_official_sources() -> Result<()> {
         let cve = "CVE-2021-44228";
-        let signals = fetch_signals(&[cve.to_owned()]).await?;
+        let signals = fetch_signals(BTreeSet::from([cve])).await?;
         assert_eq!(
             signals.cisa_kev.state,
             SourceState::Available,

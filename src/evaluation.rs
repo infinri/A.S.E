@@ -133,7 +133,12 @@ pub async fn evaluate<'a>(
         })
         .collect::<Result<_>>()?;
     let mut updates = Vec::with_capacity(findings.len());
+    let mut matched_packages = BTreeMap::<&str, BTreeSet<&str>>::new();
     for matched in findings {
+        matched_packages
+            .entry(&matched.id)
+            .or_default()
+            .insert(&matched.purl);
         let withdrawn = by_id
             .get(matched.id.as_str())
             .context("advisory provider omitted metadata for a stored match")?;
@@ -144,26 +149,17 @@ pub async fn evaluate<'a>(
         });
     }
 
-    let cves: Vec<String> = details
+    let cves = details
         .iter()
         .filter(|advisory| !by_id[advisory.id.as_str()])
-        .flat_map(|advisory| identifiers(advisory, intelligence::is_cve))
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
+        .flat_map(advisory_ids)
+        .filter(|id| intelligence::is_cve(id))
         .collect();
-    let sources = intelligence::fetch_signals(&cves).await?;
+    let sources = intelligence::fetch_signals(cves).await?;
     let mut advisories = details
         .iter()
         .map(|advisory| assess(advisory, &sources, by_id[advisory.id.as_str()]))
         .collect::<Result<Vec<_>>>()?;
-    let mut matched_packages = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for finding in findings {
-        matched_packages
-            .entry(&finding.id)
-            .or_default()
-            .insert(&finding.purl);
-    }
     let mut policies = BTreeMap::<_, Vec<_>>::new();
     for binding in active_policies {
         if binding.target == target && binding.observation == scan.provenance.id {
@@ -230,8 +226,7 @@ pub async fn evaluate<'a>(
                             &store.inventory_for_snapshot(scan.snapshot_id).await?,
                         ));
                     }
-                    let identifiers = std::iter::once(entry.advisory.id.as_str())
-                        .chain(entry.advisory.aliases.iter().map(String::as_str));
+                    let identifiers = advisory_ids(entry.advisory);
                     let reachability = match (
                         binding.java_reachability_evidence,
                         binding.function_reachability_evidence,
@@ -310,16 +305,18 @@ pub async fn evaluate<'a>(
     };
     let raw = serde_json::to_vec(&report)?;
     let mut priorities = BTreeMap::<&str, BTreeMap<&str, i64>>::new();
-    for entry in &report.advisories {
-        let id = entry.advisory.id.as_str();
-        for purl in matched_packages.get(id).into_iter().flatten() {
-            let assessment = entry
-                .package_policies
-                .get(*purl)
-                .map(|policy| &policy.assessment)
-                .or(entry.assessment.as_ref());
-            if let Some(rank) = assessment.and_then(Assessment::urgent_rank) {
-                priorities.entry(id).or_default().insert(*purl, rank);
+    if schedule.is_some() {
+        for entry in &report.advisories {
+            let id = entry.advisory.id.as_str();
+            for purl in matched_packages.get(id).into_iter().flatten() {
+                let assessment = entry
+                    .package_policies
+                    .get(*purl)
+                    .map(|policy| &policy.assessment)
+                    .or(entry.assessment.as_ref());
+                if let Some(rank) = assessment.and_then(Assessment::urgent_rank) {
+                    priorities.entry(id).or_default().insert(*purl, rank);
+                }
             }
         }
     }
@@ -464,9 +461,12 @@ fn assess<'a>(
     })
 }
 
+fn advisory_ids(advisory: &Advisory) -> impl Iterator<Item = &str> {
+    std::iter::once(advisory.id.as_str()).chain(advisory.aliases.iter().map(String::as_str))
+}
+
 fn identifiers(advisory: &Advisory, accepts: fn(&str) -> bool) -> Vec<&str> {
-    std::iter::once(advisory.id.as_str())
-        .chain(advisory.aliases.iter().map(String::as_str))
+    advisory_ids(advisory)
         .filter(|id| accepts(id))
         .collect::<BTreeSet<_>>()
         .into_iter()
