@@ -59,10 +59,13 @@ struct Sources {
 }
 
 impl Scan {
-    fn evaluation(&self, provider: &str) -> Option<Evaluation> {
-        let summary: Evaluation = serde_json::from_slice(self.evaluation.as_deref()?).ok()?;
-        (summary.provider == provider && summary.scan_id.as_i64() == Some(self.id))
-            .then_some(summary)
+    fn evaluation(&self, provider: &str) -> Result<Evaluation, &'static str> {
+        let raw = self.evaluation.as_deref().ok_or("missing")?;
+        let summary: Evaluation = serde_json::from_slice(raw).map_err(|_| "unreadable")?;
+        if summary.provider != provider || summary.scan_id.as_i64() != Some(self.id) {
+            return Err("scan_mismatch");
+        }
+        Ok(summary)
     }
 }
 
@@ -79,6 +82,14 @@ pub(super) fn scan_health(scan: Option<Scan>, grype: bool, now: DateTime<Utc>) -
     );
     let mut check =
         json!({"scan_id":scan.id, "completed_at":scan.completed_at, "scan_freshness":age});
+    let provider = if grype { crate::grype::NAME } else { "OSV" };
+    let evaluation = match scan.evaluation(provider) {
+        Ok(summary) => Some(summary),
+        Err(issue) => {
+            check["evaluation_issue"] = json!(issue);
+            None
+        }
+    };
     let healthy = if grype {
         if let Ok(report) = read_report(&scan.report) {
             let current = require_current_catalog(&report, now).is_ok();
@@ -94,7 +105,6 @@ pub(super) fn scan_health(scan: Option<Scan>, grype: bool, now: DateTime<Utc>) -
             } else {
                 "provider_report_only"
             });
-            let evaluation = scan.evaluation(crate::grype::NAME);
             let untracked = evaluation
                 .as_ref()
                 .and_then(|value| value.untracked_matches.as_u64());
@@ -105,10 +115,14 @@ pub(super) fn scan_health(scan: Option<Scan>, grype: bool, now: DateTime<Utc>) -
                 && report.coverage.provider_ignored_matches == 0
                 && untracked == Some(0)
         } else {
+            check["report_issue"] = json!("invalid");
             false
         }
     } else {
-        let report: OsvSummary = serde_json::from_slice(&scan.report).unwrap_or_default();
+        let report: OsvSummary = serde_json::from_slice(&scan.report).unwrap_or_else(|_| {
+            check["report_issue"] = json!("invalid");
+            OsvSummary::default()
+        });
         let skipped = report.coverage.skipped.as_ref().map(Vec::len);
         let queried = report.coverage.package_queries;
         let exact = report
@@ -128,7 +142,7 @@ pub(super) fn scan_health(scan: Option<Scan>, grype: bool, now: DateTime<Utc>) -
         });
         check["skipped_components"] = json!(skipped);
         check["queried_selectors"] = json!(queried);
-        let evaluation = scan.evaluation("OSV").unwrap_or_default();
+        let evaluation = evaluation.unwrap_or_default();
         let evaluation_age = freshness(
             evaluation.observed_at_unix_seconds.as_i64(),
             now.timestamp(),

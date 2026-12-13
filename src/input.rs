@@ -5,9 +5,20 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
+/// Only absence permits a fallback. A dangling link still occupies its path.
+pub(crate) fn entry_exists(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("could not inspect {}", path.display())),
+    }
+}
+
 fn open_limited(path: &Path, limit: usize) -> Result<(File, usize)> {
     ensure!(
-        path.is_file(),
+        path.metadata()
+            .with_context(|| format!("could not inspect {}", path.display()))?
+            .is_file(),
         "expected a regular file: {}",
         path.display()
     );

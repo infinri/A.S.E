@@ -32,10 +32,14 @@ pub(crate) async fn refresh(
                 "Dockerfile",
                 ".git",
             ];
-            if !manifests
-                .iter()
-                .any(|name| path.join(name).symlink_metadata().is_ok())
-            {
+            let mut found = false;
+            for name in manifests {
+                if crate::input::entry_exists(&path.join(name))? {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
                 continue;
             }
             let source = discovery::registration_source(

@@ -196,6 +196,39 @@ fn reports_missing_coverage_and_requires_explicit_network_consent() {
     assert_eq!(findings["status"], "no_stored_scan");
 }
 
+#[cfg(unix)]
+#[test]
+fn broken_default_profile_cannot_redirect_writes_to_a_new_database() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join(".ase/monitor.toml");
+    let add = || {
+        Command::new(env!("CARGO_BIN_EXE_ase"))
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env_remove("ASE_CONFIG")
+            .args(["add", "demo"])
+            .output()
+    };
+    fs::create_dir_all(&profile)?;
+    assert!(!add()?.status.success());
+    assert!(!dir.path().join("ase.db").exists());
+    fs::remove_dir(&profile)?;
+    std::os::unix::fs::symlink("active.toml", &profile)?;
+    let failed = add()?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("monitor.toml"));
+    assert!(!dir.path().join("ase.db").exists());
+
+    fs::write(
+        profile.with_file_name("active.toml"),
+        "[database]\npath = 'state.db'\n",
+    )?;
+    json_output(add()?);
+    assert!(profile.with_file_name("state.db").is_file());
+    assert!(!dir.path().join("ase.db").exists());
+    Ok(())
+}
+
 #[test]
 fn concurrent_first_runs_initialize_one_database() {
     let temp = tempdir().unwrap();
@@ -1873,6 +1906,13 @@ async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Re
     let current = json!({"status":"queried","coverage":{"package_queries":1, "skipped":[]},"queried_purls":["pkg:npm/example@1.0.0"]});
     let scan: i64 = sqlx::query_scalar("INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(1,?,'OSV',?) RETURNING id")
         .bind(observation).bind(serde_json::to_vec(&current)?).fetch_one(&pool).await?;
+    let degraded_osv = || {
+        let output = run(dir, &["doctor"]);
+        assert!(!output.status.success());
+        let health: Value = serde_json::from_slice(&output.stdout).unwrap();
+        health["operations"]["targets"][0]["providers"]["OSV"].clone()
+    };
+    assert_eq!(degraded_osv()["evaluation_issue"], "missing");
     let now = std::time::UNIX_EPOCH.elapsed()?.as_secs();
     let eval = json!({"provider":"OSV","scan_id":scan,"observed_at_unix_seconds":now,"sources":{
         "first_epss":{"state":"not_requested"},"cisa_kev":{"state":"available","checked_at_unix_seconds":now}
@@ -1896,6 +1936,25 @@ async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Re
         good["operations"]["targets"][0]["providers"]["OSV"]["status"],
         "current"
     );
+    for (raw, issue) in [
+        (b"invalid JSON".as_slice(), "unreadable"),
+        (br#"{"provider":"OSV","scan_id":-1}"#, "scan_mismatch"),
+    ] {
+        sqlx::query("UPDATE advisory_evaluations SET report=?")
+            .bind(raw)
+            .execute(&pool)
+            .await?;
+        assert_eq!(degraded_osv()["evaluation_issue"], issue);
+    }
+    sqlx::query("UPDATE provider_scans SET report=?")
+        .bind(b"invalid JSON".as_slice())
+        .execute(&pool)
+        .await?;
+    assert_eq!(degraded_osv()["report_issue"], "invalid");
+    sqlx::query("UPDATE provider_scans SET report=?")
+        .bind(serde_json::to_vec(&current)?)
+        .execute(&pool)
+        .await?;
     sqlx::query("UPDATE inventory_heads SET refreshed_at=1")
         .execute(&pool)
         .await?;
