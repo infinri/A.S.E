@@ -31,9 +31,15 @@ async function main() {
     await page.getByRole("button", {name: "Connect", exact: true}).click();
     await page.locator("#target").selectOption(target);
     await page.getByText("Target loaded.", {exact: true}).waitFor();
-    await page.locator("summary").filter({hasText: /^Function reachability$/}).click();
+    const panel = page.locator("summary").filter({hasText: /^Function reachability$/});
+    const packages = page.getByLabel("Deployed package");
+    assert.equal(await packages.locator("option").count(), 0);
+    await panel.click();
+    await packages.selectOption(purl);
+    await panel.click();
+    await panel.click();
+    assert.equal(await packages.inputValue(), purl);
     await page.getByLabel("Mapped advisory").fill(advisory);
-    await page.getByLabel("Deployed package").selectOption(purl);
     await page.getByRole("button", {name: "Show reachability", exact: true}).click();
     const summary = page.getByText("Method reachability · " + expected, {exact: true});
     await summary.click();
