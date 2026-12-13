@@ -522,9 +522,9 @@ async fn save_inventory(
     origin: InventoryOrigin,
     context: InventoryContext,
 ) -> Result<()> {
-    let inventory = parse_inventory(raw)?;
+    let count = parse_inventory(raw)?.components.len();
     let snapshot = store
-        .import_inventory(target, raw, inventory.components.len(), origin, context)
+        .import_inventory(target, raw, count, origin, context)
         .await?;
     print_json(&snapshot)
 }

@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::deployed_reachability::{
     Artifact, Selector, digest_valid, read_signed, selected, show_selected, verify_inventory,
@@ -131,9 +130,9 @@ fn label(value: &str) -> bool {
 }
 
 fn verify_bytes(path: &Path, expected: &str) -> Result<()> {
-    let bytes = crate::input::read_limited(path, 256 * 1024 * 1024)?;
+    let (length, actual) = crate::input::hash_limited(path, 256 * 1024 * 1024)?;
     ensure!(
-        !bytes.is_empty() && format!("{:x}", Sha256::digest(&bytes)) == expected,
+        length > 0 && actual == expected,
         "staged bytes differ from the signed digest"
     );
     Ok(())

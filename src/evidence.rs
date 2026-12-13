@@ -81,7 +81,7 @@ impl Api {
                 .build()?,
         })
     }
-    async fn get(&self, path: &str) -> Result<(Vec<u8>, Value)> {
+    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<(Vec<u8>, T)> {
         let response = self
             .client
             .get(self.base.join(&format!("/api/{path}"))?)
@@ -148,7 +148,7 @@ impl Bundle<'_> {
         let mut after = 0;
         loop {
             let path = format!("{endpoint}?after={after}");
-            let (raw, page) = api.get(&path).await?;
+            let (raw, page) = api.get::<Value>(&path).await?;
             if let Some(id) = target {
                 ensure!(page["target"] == id, "response target changed");
             }
@@ -186,7 +186,7 @@ pub async fn run(command: Command) -> Result<()> {
     ensure!(!output.try_exists()?, "output already exists");
     let api = Api::new(&origin)?;
     let started = utc();
-    let (_, session) = api.get("session").await?;
+    let (_, session) = api.get::<Value>("session").await?;
     let role = session["role"].as_str().context("missing role")?;
     match role {
         "operator" | "auditor" => {}
@@ -211,10 +211,19 @@ pub async fn run(command: Command) -> Result<()> {
         };
         let prefix = format!("targets/{target}");
         {
+            // Archive the response verbatim. Only its target is needed for the scope check.
+            #[derive(serde::Deserialize)]
+            struct InventoryPage {
+                snapshot: SnapshotTarget,
+            }
+            #[derive(serde::Deserialize)]
+            struct SnapshotTarget {
+                target_id: i64,
+            }
             let path = format!("{prefix}/inventory");
-            let (raw, page) = api.get(&path).await?;
+            let (raw, page) = api.get::<InventoryPage>(&path).await?;
             ensure!(
-                page["snapshot"]["target_id"] == target,
+                page.snapshot.target_id == target,
                 "inventory target changed"
             );
             bundle.append(&path, "inventory.json", &raw)?;
@@ -240,7 +249,7 @@ pub async fn run(command: Command) -> Result<()> {
             )
             .await?;
         if organization_wide {
-            let (raw, page) = api.get("access").await?;
+            let (raw, page) = api.get::<Value>("access").await?;
             ensure!(
                 page["project_accounts"].is_array(),
                 "invalid access response"

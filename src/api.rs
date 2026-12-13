@@ -432,7 +432,10 @@ async fn import(
     Path(target): Path<i64>,
     raw: Bytes,
 ) -> ApiResult<crate::store::Snapshot> {
-    let inventory = parse_inventory(&raw).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let count = parse_inventory(&raw)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?
+        .components
+        .len();
     let db = app.db.advisory();
     db.target_source(target)
         .await
@@ -441,7 +444,7 @@ async fn import(
         .import_inventory(
             target,
             &raw,
-            inventory.components.len(),
+            count,
             InventoryOrigin::Import,
             InventoryContext::Unknown,
         )
