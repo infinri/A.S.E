@@ -135,7 +135,6 @@ pub async fn match_osv<'a>(
     }
 
     let previous = store.latest_osv_scan_id(snapshot.provenance.id).await?;
-    let inputs = inputs.into_iter().collect::<Vec<_>>();
     if let Some(lease) = lease {
         let now = crate::runtime::unix_seconds()?;
         let schedule = store.evaluation_schedule(target).await?;
@@ -162,7 +161,7 @@ pub async fn match_osv<'a>(
             && output
                 .findings
                 .iter()
-                .all(|finding| inputs.binary_search(&finding.purl).is_ok()),
+                .all(|finding| inputs.contains(&finding.purl)),
         "provider response does not match the queried inventory"
     );
     let report = json!({

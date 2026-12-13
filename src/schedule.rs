@@ -409,7 +409,7 @@ mod tests {
             purl.starts_with("pkg:npm/") || purl.starts_with("pkg:golang/")
         }
 
-        async fn scan(&self, purls: &[String]) -> Result<ScanReport> {
+        async fn scan(&self, purls: &std::collections::BTreeSet<String>) -> Result<ScanReport> {
             let previous = self.0.replace(self.0.get() + 1);
             let findings = if previous == 0 {
                 Vec::new()

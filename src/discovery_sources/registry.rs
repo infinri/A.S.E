@@ -163,7 +163,7 @@ async fn image_inventory(
         ),
         &bytes,
     )?;
-    let mut written = std::collections::HashSet::new();
+    let mut written = std::collections::HashMap::new();
     for layer in manifest.layers() {
         let media = layer.media_type().as_ref();
         let compressed = match media {
@@ -172,21 +172,32 @@ async fn image_inventory(
             | "application/vnd.docker.image.rootfs.diff.tar.gzip" => true,
             _ => anyhow::bail!("unsupported image layer type"),
         };
-        let bytes = verified_content(client, base, "blobs", layer, remaining).await?;
-        remaining -= bytes.len();
-        let size = if compressed {
-            let decoder = flate2::read::MultiGzDecoder::new(&bytes[..]);
-            std::io::copy(&mut decoder.take(expanded + 1), &mut std::io::sink())?
+        let hash = layer.as_digest_sha256().context("expected SHA-256 layer")?;
+        // The archive stores each blob once, but every reference counts against both limits.
+        let size = if let Some(&(length, gzip, size)) = written.get(hash) {
+            ensure!(
+                length == layer.size() && gzip == compressed,
+                "conflicting OCI layer descriptors"
+            );
+            size
         } else {
-            bytes.len() as u64
+            let bytes = verified_content(client, base, "blobs", layer, remaining).await?;
+            let size = if compressed {
+                let decoder = flate2::read::MultiGzDecoder::new(&bytes[..]);
+                std::io::copy(&mut decoder.take(expanded + 1), &mut std::io::sink())?
+            } else {
+                bytes.len() as u64
+            };
+            append_blob(&mut tar, &format!("blobs/sha256/{hash}"), &bytes)?;
+            written.insert(hash, (layer.size(), compressed, size));
+            size
         };
+        remaining = remaining
+            .checked_sub(usize::try_from(layer.size())?)
+            .context("OCI descriptor exceeds its size limit")?;
         expanded = expanded
             .checked_sub(size)
             .context("expanded image exceeds its size limit")?;
-        let hash = layer.as_digest_sha256().context("expected SHA-256 layer")?;
-        if written.insert(hash) {
-            append_blob(&mut tar, &format!("blobs/sha256/{hash}"), &bytes)?;
-        }
     }
     tar.into_inner()?;
     crate::discovery::discover_local(

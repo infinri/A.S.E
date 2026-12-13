@@ -163,6 +163,7 @@ fn source_client(source: &str) -> Result<Client> {
         .default_headers(headers)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .user_agent(concat!(
             "ase/",

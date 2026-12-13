@@ -141,7 +141,7 @@ def qualify(binary, root, config, syft=None):
             previous_config = config
             fixture = root / "image"
             subprocess.run(["python3", Path(__file__).resolve().parents[1] / "tests/fixtures/local_oci.py",
-                            fixture], check=True)
+                            fixture, "--repeat-layer"], check=True)
             with tarfile.open(fixture / "fixture.oci.tar") as archive:
                 index = json.load(archive.extractfile("index.json"))
                 manifest_digest = index["manifests"][0]["digest"]
@@ -174,7 +174,11 @@ def qualify(binary, root, config, syft=None):
             before = len(requests)
             run(*command, error="authorize")
             assert requests[before:] == [f"{prefix}/referrers/{manifest_digest}"]
+            layers = json.loads(routes[f"{prefix}/manifests/{manifest_digest}"])["layers"]
+            assert len(layers) == 2 and layers[0] == layers[1]
+            layer_path = f"{prefix}/blobs/{layers[0]['digest']}"
             snapshot = run(*command, "--trusted-source")
+            assert requests[before:].count(layer_path) == 1
             assert snapshot["provenance"]["origin"] == "syft" and snapshot["provenance"]["context"] == "unknown"
             inventory = run("inventory", "--target", tid)
             assert inventory["subject"]["version"] == manifest_digest
@@ -183,6 +187,7 @@ def qualify(binary, root, config, syft=None):
             run("schedule", "set", "--target", tid, "--every-seconds", "300", "--refresh-inventory", "--allow-source-lookup")
             refreshed = run("start", "--once", "--refresh-source", env["ASE_SOURCE_SCOPE"], "--trusted-local-providers")
             assert refreshed["attempts"][0]["status"] == "succeeded", refreshed
+            assert requests[before:].count(layer_path) == 2
             routes[f"{prefix}/manifests/{manifest_digest}"] = b"{}"
             run(*command, "--trusted-source", error="digest mismatch")
             assert run("inventory", "--target", tid)["snapshot"]["id"] == refreshed["attempts"][0]["refreshed_snapshot_id"]

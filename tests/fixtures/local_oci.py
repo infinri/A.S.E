@@ -28,6 +28,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--openssl-version", default="3.0.11-1~deb12u2")
     parser.add_argument("--distro", choices=("debian-12", "ubuntu-22.04", "ubuntu-24.04"), default="debian-12")
+    parser.add_argument("--repeat-layer", action="store_true")
     args = parser.parse_args()
     if not args.openssl_version or not all(
         char.isascii() and (char.isalnum() or char in ".+~:-")
@@ -64,15 +65,16 @@ def main():
         return {"mediaType": f"application/vnd.oci.image.{media_type}", "digest": f"sha256:{digest}", "size": len(data)}
 
     layer = blob("layer.v1.tar", pack(metadata))
+    layers = [layer, layer] if args.repeat_layer else [layer]
     config = blob("config.v1+json", encode({
         "architecture": "amd64",
         "os": "linux",
-        "rootfs": {"type": "layers", "diff_ids": [layer["digest"]]},
+        "rootfs": {"type": "layers", "diff_ids": [entry["digest"] for entry in layers]},
     }))
     manifest = blob("manifest.v1+json", encode({
         "schemaVersion": 2,
         "config": config,
-        "layers": [layer],
+        "layers": layers,
     }))
     image["index.json"] = encode({"schemaVersion": 2, "manifests": [manifest]})
     (args.output / "fixture.oci.tar").write_bytes(pack(image))
