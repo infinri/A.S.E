@@ -46,7 +46,7 @@ def check(archive, root, revision):
 
 
 if __name__ == "__main__":
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[1]
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)

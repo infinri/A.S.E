@@ -91,7 +91,7 @@ and its compressed layer SHA-256 was
 [Official release](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0)
 and [database distribution](https://trivy.dev/docs/latest/configuration/db/).
 
-Generate both archives with `rust/tests/fixtures/local_oci.py` and the
+Generate both archives with `tests/fixtures/local_oci.py` and the
 versions above. The affected and fixed archive SHA-256 values were
 `4a98dbc18f026e08808b3e3f615022fbfbc067a06acc0b5ecd8af55e0a9b45de`
 and `8b5096fe010b4af892855a5aaafad2e647af3aa82047c4916a3095b7174cfd39`.
@@ -149,7 +149,7 @@ The host trial used a local RustSec checkout at `35cac1c5054654c38bccc4e77818412
 Run the fixture with a profile containing absolute Syft, Grype and cache paths. The script creates an isolated temporary SQLite database and checks both advertised identities.
 
 ```sh
-python3 rust/bench/rustsec.py --ase /path/to/ase --config /path/to/providers.toml \
+python3 bench/rustsec.py --ase /path/to/ase --config /path/to/providers.toml \
   --cargo-audit /path/to/cargo-audit --rustsec /path/to/advisory-db
 ```
 
@@ -179,7 +179,7 @@ The direct arm read lockfiles extracted from the Git objects. The A.S.E. arm rea
 Each row is one host observation during development with shared OS caches and an A.S.E. debug build. GNU time reports elapsed time and maximum RSS for each command. Direct time sums the four sequential commands and the RSS value is their maximum. Measurements exclude Git fixture creation, installation and catalog downloads. The native path requires A.S.E., two configured executable pins, Git objects and a local Grype cache. The direct path requires the two provider executables, input directories and the same cache. Neither arm requires a running database server. This single labelled advisory does not estimate ecosystem-wide detection accuracy.
 
 ```sh
-python3 rust/qualification/ci.py /absolute/path/to/ase --config /absolute/path/to/providers.toml --benchmark
+python3 qualification/ci.py /absolute/path/to/ase --config /absolute/path/to/providers.toml --benchmark
 ```
 
 ### Open-source binary catalog comparison
@@ -216,7 +216,7 @@ receipt retrieval. These runs do not measure real-advisory coverage or parity
 with licensed providers.
 
 ```sh
-python3 rust/qualification/java_reachability.py /absolute/path/to/ase \
+python3 qualification/java_reachability.py /absolute/path/to/ase \
   "$JAVA_HOME/bin/java" "$WALA_LIBS" --compare-wala
 ```
 

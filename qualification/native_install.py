@@ -219,7 +219,7 @@ if __name__ == "__main__":
             assert notice_dirs <= {f'{c["name"]}-{c["version"]}' for c in libraries}
             print(f"Verified manifest, checksum, SBOM and dependency notice inventory ({len(missing)} missing).", flush=True)
         assert (root / "install" / "bin" / "ase-cve-binary-tool.py").is_file()
-        collectors = root / "install" / "rust" / "qualification"
+        collectors = root / "install" / "qualification"
         assert (collectors / "runtime_native_collect.py").is_file()
         assert (collectors / "runtime_php_release_index.json").is_file()
         qualify(root / "install" / args.binary.name, root, offline, args.verify_service, args.qualify_noble)

@@ -130,7 +130,7 @@ remediation. Run it only against a disposable recovery-test source.
 
 ```sh
 cargo build --locked
-python3 rust/tests/fixtures/database_transfer.py target/debug/ase source.toml
+python3 tests/fixtures/database_transfer.py target/debug/ase source.toml
 ```
 
 Run the vendor backup and restore commands above. Compare the entire

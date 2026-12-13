@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{FromRow, Row, SqlitePool};
 
-pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./rust/migrations");
+pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Target {

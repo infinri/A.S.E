@@ -27,7 +27,7 @@ Graph paths describe declared package relationships. Runtime reachability remain
 ```sh
 cargo test --locked graph::tests
 cargo build --locked
-python3 rust/qualification/graph.py target/debug/ase --api
+python3 qualification/graph.py target/debug/ase --api
 ```
 
 Pass `--config PROFILE` for a dedicated PostgreSQL, MySQL or MariaDB test database. The qualification adds a separate fixture target and verifies the selected snapshot, cycles, deterministic paths, missing references, reverse traversal, bounds and overview paging. SQLite, PostgreSQL 18, MySQL 8.0.44 and MariaDB 11.4.14 passed the CLI fixture. The SQLite loopback API returned the same graph as the CLI and rejected an unauthenticated request.

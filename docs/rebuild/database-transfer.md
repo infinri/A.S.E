@@ -24,8 +24,8 @@ The destination transaction covers all business rows. Its schema and migration l
 
 ```sh
 cargo build --locked
-python3 rust/tests/fixtures/database_transfer.py target/debug/ase
-python3 rust/tests/fixtures/database_transfer.py target/debug/ase pg.toml mysql.toml mariadb.toml
+python3 tests/fixtures/database_transfer.py target/debug/ase
+python3 tests/fixtures/database_transfer.py target/debug/ase pg.toml mysql.toml mariadb.toml
 ```
 
 Each server profile must point to a fresh, disposable, empty database. The contract adds a target on each server after comparing the round trip. Run all six permutations of those three profiles with fresh databases to exercise all twelve directed cross-engine combinations. The fixture seeds every application table, includes mixed-case keys and non-UTF-8 binary evidence, checks a concurrent source update, a killed process and a late constraint failure, retries, compares every SQLite field after the round trip, verifies refusal to overwrite, detects drift and checks generated IDs.
@@ -43,7 +43,7 @@ cargo test --locked --test cli "${engine}_inventory_database_contract" -- --igno
 SQLite migration 0014 and server migration 0010 add the API audit journal. The populated transfer fixture includes a completed denial and an intent with no recorded outcome. The portable manifest covers both. The following fixture exercises actual authenticated and denied HTTP requests, secret redaction, audit cursors and target-scoped policy history. Supply an empty disposable database for each server profile.
 
 ```sh
-python3 rust/qualification/api_audit.py target/debug/ase pg.toml mysql.toml mariadb.toml
+python3 qualification/api_audit.py target/debug/ase pg.toml mysql.toml mariadb.toml
 ```
 
 To check a live worker applying an approved deployment policy, point `ASE_RISK_TEST_PROFILE` at a separate empty disposable server profile. The fixture uses a deterministic advisory provider, runs scheduled evaluations, checks the notification outbox and reads two historical policy versions:

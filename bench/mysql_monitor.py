@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 
 def run(args, work):
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[1]
     runtime = work / "runtime"
     runtime.mkdir()
     for name in ("ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libgcc_s.so.1"):
@@ -24,8 +24,8 @@ def run(args, work):
            "--memory", "2g", "--memory-swap", "2g", "--user", f"{os.getuid()}:{os.getgid()}",
            "--entrypoint", "sh"]
     mounts = [(runtime, "/runtime"), (launcher, "/opt/ase"), (args.binary, "/opt/native-ase"),
-              (repo / "rust/bench/mysql-monitor.sh", "/server.sh"),
-              (repo / "rust/bench/local-monitor.sh", "/monitor.sh"), (args.cache, "/cache")]
+              (repo / "bench/mysql-monitor.sh", "/server.sh"),
+              (repo / "bench/local-monitor.sh", "/monitor.sh"), (args.cache, "/cache")]
     for name in ("syft.tgz", "grype.tgz"):
         mounts.append((args.archives / name, "/fixture/" + name))
     for name in ("ca.pem", "server.pem", "server.key"):

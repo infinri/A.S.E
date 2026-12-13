@@ -7,12 +7,12 @@ Run these collectors on a trusted, isolated development host with operator-contr
 Install Valgrind with Callgrind, GNU binutils, Python 3.12 or later, and the original build toolchain. The tested provider is Callgrind 3.22.0 on Linux x86-64. Set `GO`, `CARGO` or `VALGRIND` to select nonstandard tool locations. Use symbols from the retained development build.
 
 ```sh
-python3 rust/qualification/runtime_native_collect.py go "$WORK/go" \
+python3 qualification/runtime_native_collect.py go "$WORK/go" \
   --application "$APP" --archive "$MODULE_ZIP" --project "$GO_SOURCE" --proxy "$LOCAL_PROXY" \
   --package github.com/tidwall/gjson --version v1.6.5 --entrypoint main.main \
   --symbol github.com/tidwall/gjson.Get
 
-python3 rust/qualification/runtime_native_collect.py cargo "$WORK/cargo" \
+python3 qualification/runtime_native_collect.py cargo "$WORK/cargo" \
   --application "$APP" --archive "$SHLEX_CRATE" --project "$CARGO_PROJECT" --bin ase-shlex \
   --package shlex --version 1.2.0 --entrypoint ase_shlex::main --symbol shlex::quote
 ```
@@ -37,7 +37,7 @@ For the harmless published release comparisons, run `runtime_go_gjson.py` with t
 Install Mono with its C# compiler and .NET Framework assemblies, plus `unzip`. The tested runtime is Mono 6.8.0.105 and the qualified asset layout is a single runtime DLL beneath `lib/net45/`. Supply the original package, installed DLL and managed application. The exact version and selected package URL spelling are retained. Package ID matching uses NuGet's case-insensitive identity.
 
 ```sh
-python3 rust/qualification/runtime_nuget.py collect "$WORK/nuget" \
+python3 qualification/runtime_nuget.py collect "$WORK/nuget" \
   --application "$APP" --package "$NUPKG" --member lib/net45/Newtonsoft.Json.dll \
   --dll "$INSTALLED_DLL" --purl pkg:nuget/Newtonsoft.Json@12.0.3 \
   --entrypoint 'Application:Main (string[])' \
@@ -54,10 +54,10 @@ The collector checks the nuspec identity and the installed assembly against the 
 The runtime provider supplies the observed function path. A.S.E. verifies the observer and advisory signatures, selected inventory, application/package/report digests and target-scoped replay. The standalone collector's JSON is input to the signed workflow. For a disposable development profile, replay the CLI, risk and API checks with the prepared files:
 
 ```sh
-python3 rust/qualification/function_reachability.py "$ASE" \
+python3 qualification/function_reachability.py "$ASE" \
   "$WORK/go/application.bin" "$WORK/go/library.bin" "$WORK/go/report.raw" "$WORK/go/analysis.json" \
   --advisory GO-2021-0054 --advisory-reference https://pkg.go.dev/vuln/GO-2021-0054 \
   --release-role affected --expect reachable
 ```
 
-Run `python3 rust/qualification/runtime_native_regression.py` with all three toolchains installed to check acceptance of clean inputs, rejection of altered Go and Cargo sources, independent Mono staging and rejection of an incorrect installed assembly. The fixture signing keys used in development replays confer no production authority.
+Run `python3 qualification/runtime_native_regression.py` with all three toolchains installed to check acceptance of clean inputs, rejection of altered Go and Cargo sources, independent Mono staging and rejection of an incorrect installed assembly. The fixture signing keys used in development replays confer no production authority.

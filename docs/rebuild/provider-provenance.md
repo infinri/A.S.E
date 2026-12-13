@@ -3,7 +3,7 @@
 On December 8, 2026, Cosign verified Anchore's signed checksum manifests
 for Syft 1.57.2 and Grype 0.122.0. All 11 archives supported by the
 A.S.E. installer matched both their signed manifest entries and the exact
-SHA-256 values in `rust/src/provider_install.rs`. Verification used the
+SHA-256 values in `src/provider_install.rs`. Verification used the
 archive bytes, including the two Linux amd64 archives used in the
 monitoring trial. The table records Sigstore certificate claims and
 transparency log entries for these particular releases.
@@ -52,7 +52,7 @@ TUF refresh can legitimately produce a newer target.
 export TUF_ROOT="$STAGE/tuf"
 "$COSIGN" initialize
 TRUSTED_ROOT="$TUF_ROOT/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json"
-python3 rust/qualification/provider_provenance.py "$STAGE" \
+python3 qualification/provider_provenance.py "$STAGE" \
   --cosign "$COSIGN" --trusted-root "$TRUSTED_ROOT"
 ```
 

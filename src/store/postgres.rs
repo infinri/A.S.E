@@ -14,8 +14,7 @@ mod schedule;
 
 use super::{InventoryContext, InventoryOrigin, Snapshot, Target, validate_server_url};
 
-pub(crate) static MIGRATOR: sqlx::migrate::Migrator =
-    sqlx::migrate!("./rust/migrations/postgresql");
+pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgresql");
 
 pub struct PostgresInventory {
     pub(super) pool: PgPool,

@@ -29,9 +29,9 @@ Each invocation needs about three minutes.
 
 ```sh
 cargo build --locked
-python3 rust/qualification/database_outage.py postgresql --binary target/debug/ase
-python3 rust/qualification/database_outage.py mysql --binary target/debug/ase
-python3 rust/qualification/database_outage.py mariadb --binary target/debug/ase
+python3 qualification/database_outage.py postgresql --binary target/debug/ase
+python3 qualification/database_outage.py mysql --binary target/debug/ase
+python3 qualification/database_outage.py mariadb --binary target/debug/ase
 ```
 
 Use `--image` for another version of the same database family. MySQL and

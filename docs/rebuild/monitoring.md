@@ -108,7 +108,7 @@ docker run --rm --network none --cpuset-cpus 0 --cpus 1 \
   --memory 2g --memory-swap 2g --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/target/release/ase:/opt/ase:ro" \
-  -v "$PWD/rust/bench/local-monitor.sh:/bench.sh:ro" \
+  -v "$PWD/bench/local-monitor.sh:/bench.sh:ro" \
   -v "$FIXTURE/syft.tgz:/fixture/syft.tgz:ro" \
   -v "$FIXTURE/grype.tgz:/fixture/grype.tgz:ro" \
   -v "$ARCHIVE:/fixture/fixture.oci.tar:ro" -v "$CACHE:/cache:ro" \
@@ -197,8 +197,8 @@ script emits per-stage cgroup samples, PSI totals and the JSON report.
 Compare the persisted and standalone results with:
 
 ```sh
-python3 rust/bench/compare.py affected "$ASE_AFFECTED/report.json" "$NATIVE_AFFECTED/report.json"
-python3 rust/bench/compare.py fixed "$ASE_FIXED/report.json" "$NATIVE_FIXED/report.json"
+python3 bench/compare.py affected "$ASE_AFFECTED/report.json" "$NATIVE_AFFECTED/report.json"
+python3 bench/compare.py fixed "$ASE_FIXED/report.json" "$NATIVE_FIXED/report.json"
 ```
 
 ### Run the Linux worker under systemd

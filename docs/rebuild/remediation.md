@@ -212,7 +212,7 @@ cargo test --locked --test cli grype_matches_affected -- --ignored --test-thread
 ```
 
 To replay the later-version case, generate a second OCI archive with
-`rust/tests/fixtures/local_oci.py` and its `--openssl-version` option.
+`tests/fixtures/local_oci.py` and its `--openssl-version` option.
 Point `ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE` at that archive and set
 `ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION` to the version used to generate it.
 Run the same CLI contract against a fresh fixture database.
@@ -261,9 +261,9 @@ generate the public metadata-only Ubuntu fixtures in a disposable directory.
 
 ```sh
 fixture_dir=$(mktemp -d)
-python3 rust/tests/fixtures/local_oci.py "$fixture_dir/before" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.6
-python3 rust/tests/fixtures/local_oci.py "$fixture_dir/fixed" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.7
-python3 rust/tests/fixtures/local_oci.py "$fixture_dir/later" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.8
+python3 tests/fixtures/local_oci.py "$fixture_dir/before" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.6
+python3 tests/fixtures/local_oci.py "$fixture_dir/fixed" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.7
+python3 tests/fixtures/local_oci.py "$fixture_dir/later" --distro ubuntu-22.04 --openssl-version 3.0.2-0ubuntu1.8
 export ASE_TEST_GRYPE_DISTRO=ubuntu-22.04
 export ASE_TEST_OCI_ARCHIVE="$fixture_dir/before/fixture.oci.tar"
 export ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE="$fixture_dir/fixed/fixture.oci.tar"
@@ -354,8 +354,8 @@ For the six additional ecosystems, both versions must be stable dotted numeric r
 Run the offline CLI fixture below. An installed Renovate validator can additionally verify each complete self-hosted configuration. The fixture uses synthetic provider matches to exercise routing and approval binding.
 
 ```sh
-python3 rust/qualification/renovate.py target/debug/ase
-python3 rust/qualification/renovate.py target/debug/ase --validator "$(command -v renovate-config-validator)"
+python3 qualification/renovate.py target/debug/ase
+python3 qualification/renovate.py target/debug/ase --validator "$(command -v renovate-config-validator)"
 ```
 
 ### Reproduce exposure and plan database parity
@@ -363,7 +363,7 @@ python3 rust/qualification/renovate.py target/debug/ase --validator "$(command -
 Run the fixture with a local binary. To qualify server backends, pass freshly created, empty test database profiles. The fixture seeds SQLite, copies the same rows through A.S.E.'s database transfer command, and checks each backend using the public CLI.
 
 ```sh
-python3 rust/qualification/exposure.py target/debug/ase postgres-test.toml mysql-test.toml mariadb-test.toml
+python3 qualification/exposure.py target/debug/ase postgres-test.toml mysql-test.toml mariadb-test.toml
 ```
 
 SQLite and all seven TLS server profiles passed on December 8, 2026. The server versions were PostgreSQL 16.15, 17.12 and 18.4, MySQL 8.0.44 and 8.4.10, and MariaDB 11.4.14 and 11.8.9. Four targets contained the captured regex inventory and stored advisory reports. The replay uses a synthetic current catalog timestamp to exercise the candidate path. The repository compatibility result remained unknown. The selected package produced a review-only Renovate candidate at 1.5.5, while an absent package produced an unknown plan. The current observation was overdue on the one-day SLA. The target with a superseding OSV scan retained historical evidence and unknown SLA status. Pagination excluded the first occurrence after its cursor. Synthetic remediation episodes exercised the resolved status and a fresh SLA deadline on reopening.
@@ -463,7 +463,7 @@ payments = 7
 On Linux, use an installed Renovate and a supported Node runtime on PATH. The opt-in fixture keeps repository credentials out of the child environment, creates temporary Git repositories and uses Renovate's local lookup mode. It checks each proposed package and version. Hosted PR creation and branch protection are separate owner acceptance steps.
 
 ```sh
-python3 rust/qualification/renovate.py target/debug/ase \
+python3 qualification/renovate.py target/debug/ase \
   --validator "$(command -v renovate-config-validator)" --renovate "$(command -v renovate)"
 ```
 

@@ -31,6 +31,20 @@ flowchart TD
 
 Providers operate within their documented trust and coverage boundaries. Remote lookups can disclose package identifiers; approval and scope must be configured. Runtime reachability collectors execute on a separate analysis host using trusted inputs. The API does not execute submitted applications.
 
+## Source layout
+
+The repository is a single Cargo package. Build and test from the root with
+`cargo build --locked` and `cargo test --locked`.
+
+| Directory | Contents |
+| --- | --- |
+| `src/`, `tests/` | Application, library modules, integration tests and test fixtures |
+| `dashboard/` | HTML, CSS and JavaScript embedded in the executable |
+| `migrations/`, `data/` | Database migrations and built-in policy data |
+| `providers/`, `integrations/` | Provider helpers and deployment integrations |
+| `packaging/`, `qualification/`, `bench/` | Native package assets, qualification scripts and benchmark harnesses |
+| `bin/` | Optional operator helpers |
+
 ## Operator and developer references
 
 - [Documentation index](docs/README.md)

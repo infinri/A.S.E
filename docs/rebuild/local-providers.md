@@ -142,8 +142,8 @@ provenance require the release signing process.
 
 ```sh
 cargo build --release --locked
-python3 rust/qualification/package.py target/release/ase dist
-python3 rust/qualification/native_install.py target/release/ase
+python3 qualification/package.py target/release/ase dist
+python3 qualification/native_install.py target/release/ase
 ```
 
 On Windows pass target/release/ase.exe. The qualification command builds
@@ -164,7 +164,7 @@ A rollback to the recovery point discards later writes on the copy. Plan
 how to reconcile any deliveries already accepted by external receivers.
 
 ```sh
-python3 rust/qualification/upgrade.py /path/to/prior/ase /path/to/candidate/ase
+python3 qualification/upgrade.py /path/to/prior/ase /path/to/candidate/ase
 ```
 
 On Linux amd64, the release executable from 2b5455b initialized a database

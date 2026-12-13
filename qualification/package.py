@@ -43,7 +43,7 @@ def member_contents(path, member, guides):
 
 
 def prepare(binary, output, root=None, notices=(), *, revision=None):
-    root = root or Path(__file__).resolve().parents[2]
+    root = root or Path(__file__).resolve().parents[1]
     files = [(binary, binary.name), (root / "LICENSE", "LICENSE"),
              (root / "README.md", "README.md"), (root / "Cargo.lock", "Cargo.lock")]
     guides = [root / name for name in ("CHANGELOG.md", "HANDBOOK.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md")]
@@ -57,20 +57,20 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
         "runtime_php.py", "runtime_php_release_index.json", "runtime_python.py", "runtime_ruby.rb",
     )
     for name in collectors:
-        relative = Path("rust/qualification") / name
+        relative = Path("qualification") / name
         files.append((root / relative, relative.as_posix()))
     system = platform.system().lower()
     supervisor = {"linux":"ase-monitor.service", "darwin":"org.infinri.ase.monitor.plist",
                   "windows":"register-worker.ps1"}.get(system)
     if supervisor:
-        files.append((root / "rust/packaging" / supervisor, supervisor))
+        files.append((root / "packaging" / supervisor, supervisor))
     exporter = root / "bin/ase-export-evidence"
     runner = root / "bin/ase-run-renovate"
     ticket_runner = root / "bin/ase-sync-tickets"
     extras = [root / "SECURITY.md", exporter, runner, ticket_runner, root / "bin/ase-cve-binary-tool.py",
-              root / "rust/integrations/oauth2-proxy.yaml", root / "rust/integrations/oauth2-proxy-operator.yaml"]
+              root / "integrations/oauth2-proxy.yaml", root / "integrations/oauth2-proxy-operator.yaml"]
     if system == "linux":
-        extras.extend(sorted((root / "rust/integrations/systemd").glob("*.service")))
+        extras.extend(sorted((root / "integrations/systemd").glob("*.service")))
     files.extend((p, p.relative_to(root).as_posix()) for p in extras if p.is_file())
     files.extend(notices)
     revision = revision or subprocess.check_output(

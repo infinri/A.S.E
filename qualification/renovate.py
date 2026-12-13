@@ -125,7 +125,7 @@ def qualify(binary, output, validator, renovate):
                 profile.write_text('[database]\npath = "dev.db"\n')
                 receipt = root / "plan.json"
                 receipt.write_text(json.dumps(plan))
-                runner = Path(__file__).resolve().parents[2] / "bin/ase-run-renovate"
+                runner = Path(__file__).resolve().parents[1] / "bin/ase-run-renovate"
                 invocation = [sys.executable, runner, "--ase", binary, "--config", profile,
                               "--plan", receipt, "--renovate", sys.executable]
                 env = {**os.environ, "ASE_RENOVATE_TOKEN": "disposable-fixture",
