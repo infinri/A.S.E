@@ -6,15 +6,12 @@ on:
       - Dockerfile
       - compose.yaml
       - .dockerignore
-      - Cargo.*
-      - build.rs
-      - 'src/**'
-      - 'dashboard/**'
-      - 'data/**'
-      - 'migrations/**'
-      - 'providers/**'
       - '.github/workflows/compose-smoke.yml'
   workflow_dispatch:
+
+concurrency:
+  group: ase-compose-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -26,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Prepare isolated fixture and profile
         shell: bash
