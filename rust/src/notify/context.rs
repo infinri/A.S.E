@@ -49,8 +49,7 @@ pub(super) async fn findings_context(
     let inventory =
         crate::inventory::parse_inventory(&store.inventory_for_snapshot(snapshot).await?)?;
     let rows = match provider.as_str() {
-        "OSV" => report["provider_report"]["findings"].as_array(),
-        "Grype" => report["findings"].as_array(),
+        "OSV" | "Grype" => report["provider_report"]["findings"].as_array(),
         _ => None,
     };
     let mut seen = BTreeSet::new();
@@ -265,6 +264,36 @@ mod tests {
         assert!(findings[1].published_fix.is_none());
         lease.target_id = other;
         assert!(findings_context((&store).into(), &lease).await?.is_empty());
+        let report = json!({"status":"provider_report","provider_report":{"findings":[{
+            "vulnerability":{"id":"CVE-2026-12345","fix":{"state":"fixed","versions":["1.0.2"]}},
+            "artifact":{"purl":purl}, "match_types":["exact-direct-match"]
+        }]}});
+        store
+            .record_scan(&snapshot, "Grype", &serde_json::to_vec(&report)?)
+            .await?;
+        let grype_scan = AdvisoryStore::from(&store)
+            .latest_scan(target, Some("Grype"))
+            .await?
+            .unwrap();
+        lease.target_id = target;
+        lease.evaluation_id = store
+            .record_evaluation(
+                target,
+                &grype_scan,
+                0,
+                b"{}",
+                EvaluationEvidence {
+                    grype_rollbacks: &[],
+                    matches: &[],
+                    queried_purls: None,
+                    routing: None,
+                },
+                None,
+            )
+            .await?;
+        let findings = findings_context((&store).into(), &lease).await?;
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].published_fix.as_deref(), Some("1.0.2"));
         Ok(())
     }
 }

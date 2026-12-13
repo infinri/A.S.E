@@ -49,12 +49,13 @@ jobs:
           target="$(jq -er '.target.id // .id' "$RUNNER_TEMP/target.json")"
           for attempt in $(seq 1 24); do
             docker compose exec -T worker ase findings --target "$target" --provider grype > "$RUNNER_TEMP/findings.json"
-            if jq -e '.current_inventory and (.report.findings | any(.artifact.name == "lodash"))' "$RUNNER_TEMP/findings.json" > /dev/null; then
+            if jq -e '.current_inventory and ((.report.provider_report.findings // []) | any(.artifact.name == "lodash"))' "$RUNNER_TEMP/findings.json" > /dev/null; then
               break
             fi
             sleep 5
           done
-          jq -e '.current_inventory and (.report.findings | any(.artifact.name == "lodash"))' "$RUNNER_TEMP/findings.json" > /dev/null
+          jq -e '.current_inventory and ((.report.provider_report.findings // []) | any(.artifact.name == "lodash"))' "$RUNNER_TEMP/findings.json" > /dev/null
+          jq -c '{scan_id, provider, matches: (.report.provider_report.findings | length)}' "$RUNNER_TEMP/findings.json"
           umask 077
           printf 'Authorization: Bearer %s\n' "$(cat "$ASE_TOKEN_FILE")" > "$RUNNER_TEMP/ase-dashboard-header"
           test "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ASE_PORT/api/targets")" = 401
