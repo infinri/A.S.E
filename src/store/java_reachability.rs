@@ -1,5 +1,3 @@
-use std::time::UNIX_EPOCH;
-
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use sqlx::QueryBuilder;
@@ -15,7 +13,7 @@ pub async fn record(
     report: &Value,
 ) -> Result<i64> {
     let digest = selector.digest().to_vec();
-    let recorded_at = i64::try_from(UNIX_EPOCH.elapsed()?.as_secs())?;
+    let recorded_at = crate::runtime::unix_seconds()?;
     let report = serde_json::to_vec(report)?;
     macro_rules! save {
         ($pool:expr, $backend:ident) => {{

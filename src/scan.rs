@@ -137,7 +137,7 @@ pub async fn match_osv<'a>(
     let previous = store.latest_osv_scan_id(snapshot.provenance.id).await?;
     let inputs = inputs.into_iter().collect::<Vec<_>>();
     if let Some(lease) = lease {
-        let now = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?;
+        let now = crate::runtime::unix_seconds()?;
         let schedule = store.evaluation_schedule(target).await?;
         ensure!(
             schedule.is_some_and(|schedule| schedule.enabled

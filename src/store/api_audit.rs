@@ -24,7 +24,7 @@ impl AdvisoryStore<'_> {
         route: &str,
         resources: &str,
     ) -> Result<i64> {
-        let now = crate::schedule::now()?;
+        let now = crate::runtime::unix_seconds()?;
         macro_rules! insert {
             () => {{
                 let mut sql = QueryBuilder::new("INSERT INTO api_audit (started_at,principal,request_method,route_template,resource_ids) ");
@@ -52,7 +52,7 @@ impl AdvisoryStore<'_> {
     }
 
     pub async fn audit_outcome(self, id: i64, status: u16) -> Result<()> {
-        let now = crate::schedule::now()?;
+        let now = crate::runtime::unix_seconds()?;
         macro_rules! finish {
             ($db:expr) => {{
                 let mut sql = QueryBuilder::new("UPDATE api_audit SET finished_at=");

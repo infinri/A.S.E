@@ -85,6 +85,17 @@ pub struct EvaluationLease {
     pub actions: ScheduledActions,
 }
 
+impl EvaluationLease {
+    pub(super) fn authorize_provider(&self, provider: &str, observation: i64) -> Result<()> {
+        ensure!(
+            (provider == "OSV" && self.rematch_observation_id == Some(observation))
+                || (provider == crate::grype::NAME && self.actions.scan_grype),
+            "provider scan is outside the schedule authorization"
+        );
+        Ok(())
+    }
+}
+
 impl Store {
     #[cfg(test)]
     pub async fn schedule_evaluation(
@@ -760,6 +771,17 @@ mod tests {
         assert_eq!(rematch.target_id, rematch_target);
         assert_eq!(rematch.expires_at, 701);
         assert_eq!(rematch.rematch_observation_id, Some(current.provenance.id));
+        rematch.authorize_provider("OSV", current.provenance.id)?;
+        assert!(
+            rematch
+                .authorize_provider("OSV", old.provenance.id)
+                .is_err()
+        );
+        assert!(
+            rematch
+                .authorize_provider(crate::grype::NAME, current.provenance.id)
+                .is_err()
+        );
 
         store
             .schedule_evaluation(rematch_target, 300, 102, None)

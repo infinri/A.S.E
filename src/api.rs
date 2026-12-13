@@ -310,7 +310,10 @@ async fn assign_owner(
     Ok(Json(json!({"target":target, "owner":input.owner})))
 }
 
-async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
+async fn current_inventory(
+    app: &App,
+    target: i64,
+) -> Result<(crate::store::Snapshot, crate::inventory::Inventory), StatusCode> {
     let db = app.db.advisory();
     let snapshot = db
         .current_snapshot(target)
@@ -321,9 +324,12 @@ async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiRes
         .inventory_for_snapshot(snapshot.id)
         .await
         .map_err(stored)?;
-    Ok(Json(
-        json!({"snapshot":snapshot, "inventory":parse_inventory(&raw).map_err(stored)?}),
-    ))
+    Ok((snapshot, parse_inventory(&raw).map_err(stored)?))
+}
+
+async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
+    let (snapshot, inventory) = current_inventory(&app, target).await?;
+    Ok(Json(json!({"snapshot":snapshot, "inventory":inventory})))
 }
 
 #[derive(Deserialize)]
@@ -339,17 +345,7 @@ async fn simulate_inventory_policy(
     Path(target): Path<i64>,
     Json(input): Json<InventoryPolicyRequest>,
 ) -> ApiResult {
-    let db = app.db.advisory();
-    let snapshot = db
-        .current_snapshot(target)
-        .await
-        .map_err(stored)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let raw = db
-        .inventory_for_snapshot(snapshot.id)
-        .await
-        .map_err(stored)?;
-    let inventory = parse_inventory(&raw).map_err(stored)?;
+    let (snapshot, inventory) = current_inventory(&app, target).await?;
     crate::inventory_policy::evaluate(
         &snapshot,
         &inventory,
@@ -366,17 +362,7 @@ async fn graph(
     Path(target): Path<i64>,
     Query(query): Query<crate::graph::Query>,
 ) -> ApiResult {
-    let db = app.db.advisory();
-    let snapshot = db
-        .current_snapshot(target)
-        .await
-        .map_err(stored)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let raw = db
-        .inventory_for_snapshot(snapshot.id)
-        .await
-        .map_err(stored)?;
-    let inventory = parse_inventory(&raw).map_err(stored)?;
+    let (snapshot, inventory) = current_inventory(&app, target).await?;
     let graph =
         crate::graph::analyze(&inventory, &query).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(Json(json!({"snapshot": snapshot, "graph": graph})))

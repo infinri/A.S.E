@@ -53,20 +53,24 @@ impl Release<'_> {
         )
     }
 
-    fn executable_name(&self) -> String {
-        let suffix = match self.archive {
+    fn executable_suffix(&self) -> &'static str {
+        match self.archive {
             ArchiveKind::TarGz => "",
             ArchiveKind::Zip => ".exe",
-        };
-        format!("{}{suffix}", self.provider.name())
+        }
+    }
+
+    fn executable_name(&self) -> String {
+        format!("{}{}", self.provider.name(), self.executable_suffix())
     }
 
     fn destination_name(&self) -> String {
-        let suffix = match self.archive {
-            ArchiveKind::TarGz => "",
-            ArchiveKind::Zip => ".exe",
-        };
-        format!("{}-{}{suffix}", self.provider.name(), self.version)
+        format!(
+            "{}-{}{}",
+            self.provider.name(),
+            self.version,
+            self.executable_suffix()
+        )
     }
 }
 

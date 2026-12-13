@@ -55,7 +55,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::config::{Config, PostgresConfig, ServerDatabaseConfig};
+use crate::config::Config;
 use crate::discovery::SourceKind;
 use crate::inventory::{Inventory, parse_inventory};
 use crate::provider_setup::LocalProvider;
@@ -831,6 +831,10 @@ async fn run(cli: Cli) -> Result<()> {
                 .await?;
         }
     }
+    if let Command::Provider { command } = command {
+        return print_json(&config.providers.execute(command).await?);
+    }
+    let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
     if let Command::Discover(DiscoverArgs {
         path,
         source_kind,
@@ -841,20 +845,7 @@ async fn run(cli: Cli) -> Result<()> {
         trusted_source,
     }) = command
     {
-        let sqlite;
-        let postgres;
-        let mysql;
-        let store = if let Some((_, db)) = config.mysql() {
-            mysql = MysqlInventory::open(&db.url_env, db.tls_ca.as_deref()).await?;
-            InventoryDatabase::Mysql(&mysql)
-        } else if let Some(db) = config.postgres() {
-            postgres = PostgresInventory::open(&db.url_env, db.tls_ca.as_deref()).await?;
-            InventoryDatabase::Postgres(&postgres)
-        } else {
-            let path = cli.database.as_deref().unwrap_or(config.database_path());
-            sqlite = Store::open(path).await?;
-            InventoryDatabase::Sqlite(&sqlite)
-        };
+        let store = db.inventory();
         let registered_source = store.target_source(target).await?;
         if allow_source_lookup {
             let (raw, origin) = discovery_sources::repository_inventory(
@@ -891,70 +882,15 @@ async fn run(cli: Cli) -> Result<()> {
         )
         .await;
     }
-    if let Command::Provider { command } = command {
-        return print_json(&config.providers.execute(command).await?);
-    }
-    if let Some((driver, mysql)) = config.mysql() {
-        return match command {
-            Command::Notify { .. }
-            | Command::Remediate { .. }
-            | Command::RemediationHistory { .. }
-            | Command::Schedule { .. }
-            | Command::RunDue { .. }
-            | Command::Exception { .. }
-            | Command::Findings { .. }
-            | Command::Audit { .. }
-            | Command::RiskHistory { .. }
-            | Command::JavaReachability { .. }
-            | Command::FunctionReachability { .. }
-            | Command::Exposure(_)
-            | Command::PackageBehaviorReview { .. }
-            | Command::RemediationPlan { .. }
-            | Command::Correlate { .. }
-            | Command::Scan(_)
-            | Command::Evaluate { .. }
-            | Command::Lifecycle { .. } => {
-                let store = MysqlInventory::open(&mysql.url_env, mysql.tls_ca.as_deref()).await?;
-                run_advisory(command, (&store).into(), &config).await
-            }
-            _ => run_mysql_inventory(command, driver, mysql).await,
-        };
-    }
-    let path = cli.database.as_deref().unwrap_or(config.database_path());
-    if let Some(postgres) = config.postgres() {
-        return match command {
-            Command::Notify { .. }
-            | Command::Remediate { .. }
-            | Command::RemediationHistory { .. }
-            | Command::Schedule { .. }
-            | Command::RunDue { .. }
-            | Command::Exception { .. }
-            | Command::Findings { .. }
-            | Command::Audit { .. }
-            | Command::RiskHistory { .. }
-            | Command::JavaReachability { .. }
-            | Command::FunctionReachability { .. }
-            | Command::Exposure(_)
-            | Command::PackageBehaviorReview { .. }
-            | Command::RemediationPlan { .. }
-            | Command::Correlate { .. }
-            | Command::Scan(_)
-            | Command::Evaluate { .. }
-            | Command::Lifecycle { .. } => {
-                let store =
-                    PostgresInventory::open(&postgres.url_env, postgres.tls_ca.as_deref()).await?;
-                run_advisory(command, (&store).into(), &config).await
-            }
-            _ => run_postgres_inventory(command, postgres).await,
-        };
-    }
-    let store = Store::open(path).await?;
     match command {
-        Command::Prioritize(_) | Command::Provider { .. } => {
-            unreachable!("handled before opening storage")
-        }
         Command::Init { .. } => {
-            print_json(&serde_json::json!({ "database": path, "driver": "sqlite" }))
+            if matches!(db, runtime::Database::Sqlite(_)) {
+                let path = cli.database.as_deref().unwrap_or(config.database_path());
+                print_json(&serde_json::json!({ "database": path, "driver": "sqlite" }))
+            } else {
+                let driver = config.mysql().map_or("postgresql", |(driver, _)| driver);
+                print_json(&serde_json::json!({ "driver": driver, "profile": "inventory" }))
+            }
         }
         Command::Add { .. }
         | Command::AddBatch { .. }
@@ -962,10 +898,8 @@ async fn run(cli: Cli) -> Result<()> {
         | Command::Targets
         | Command::Import { .. }
         | Command::Inventory { .. }
-        | Command::Coverage { .. } => {
-            run_inventory(command, "sqlite", InventoryDatabase::Sqlite(&store)).await
-        }
-        command => run_advisory(command, (&store).into(), &config).await,
+        | Command::Coverage { .. } => run_inventory(command, db.inventory()).await,
+        command => run_advisory(command, db.advisory(), &config).await,
     }
 }
 
@@ -1162,48 +1096,6 @@ fn print_inventory(snapshot: Snapshot, input: &[u8], raw: bool) -> Result<()> {
     })
 }
 
-async fn run_postgres_inventory(command: Command, config: &PostgresConfig) -> Result<()> {
-    ensure!(
-        matches!(
-            command,
-            Command::Init { .. }
-                | Command::Add { .. }
-                | Command::AddBatch { .. }
-                | Command::AssignOwner { .. }
-                | Command::Targets
-                | Command::Import { .. }
-                | Command::Inventory { .. }
-                | Command::Coverage { .. }
-        ),
-        "this command requires SQLite; PostgreSQL supports inventory, scans, advisory evidence and exceptions"
-    );
-    let store = PostgresInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
-    run_inventory(command, "postgresql", InventoryDatabase::Postgres(&store)).await
-}
-
-async fn run_mysql_inventory(
-    command: Command,
-    driver: &str,
-    config: &ServerDatabaseConfig,
-) -> Result<()> {
-    ensure!(
-        matches!(
-            command,
-            Command::Init { .. }
-                | Command::Add { .. }
-                | Command::AddBatch { .. }
-                | Command::AssignOwner { .. }
-                | Command::Targets
-                | Command::Import { .. }
-                | Command::Inventory { .. }
-                | Command::Coverage { .. }
-        ),
-        "this command requires SQLite; the current {driver} profile supports inventory registration, import and inspection"
-    );
-    let store = MysqlInventory::open(&config.url_env, config.tls_ca.as_deref()).await?;
-    run_inventory(command, driver, InventoryDatabase::Mysql(&store)).await
-}
-
 enum InventoryDatabase<'a> {
     Sqlite(&'a Store),
     Postgres(&'a PostgresInventory),
@@ -1328,7 +1220,7 @@ async fn register_inventory_target(
             discovery::registration_source(source, Some(source_kind.unwrap_or_default()))?;
         (
             recorded,
-            store::Registration::LocalMonitor(schedule::now()?),
+            store::Registration::LocalMonitor(crate::runtime::unix_seconds()?),
         )
     } else {
         let recorded = if source_kind.is_none()
@@ -1345,11 +1237,8 @@ async fn register_inventory_target(
         .await
 }
 
-async fn run_inventory(command: Command, driver: &str, store: InventoryDatabase<'_>) -> Result<()> {
+async fn run_inventory(command: Command, store: InventoryDatabase<'_>) -> Result<()> {
     match command {
-        Command::Init { .. } => {
-            print_json(&serde_json::json!({ "driver": driver, "profile": "inventory" }))
-        }
         Command::Add {
             source,
             version,

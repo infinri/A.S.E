@@ -51,18 +51,6 @@ impl PostgresInventory {
         .await?)
     }
 
-    pub async fn record_provider_scan(
-        &self,
-        snapshot: &Snapshot,
-        provider: &str,
-        report: &[u8],
-        expected_previous: Option<Option<i64>>,
-        lease: Option<&EvaluationLease>,
-    ) -> Result<i64> {
-        self.record_current_scan(snapshot, provider, report, expected_previous, lease, None)
-            .await
-    }
-
     pub(crate) async fn record_current_scan(
         &self,
         snapshot: &Snapshot,
@@ -75,11 +63,7 @@ impl PostgresInventory {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, snapshot.target_id).await?;
         if let Some(lease) = lease {
-            ensure!(
-                (provider == "OSV" && lease.rematch_observation_id == Some(snapshot.provenance.id))
-                    || (provider == "grype" && lease.actions.scan_grype),
-                "provider scan is outside the schedule authorization"
-            );
+            lease.authorize_provider(provider, snapshot.provenance.id)?;
             super::schedule::require_active_lease(&mut transaction, snapshot.target_id, lease)
                 .await?;
         }
