@@ -93,8 +93,6 @@ pub struct ServerDatabaseConfig {
     pub tls_ca: Option<PathBuf>,
 }
 
-pub type PostgresConfig = ServerDatabaseConfig;
-
 impl Config {
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let Some(path) = path else {
@@ -211,7 +209,7 @@ impl Config {
         self.database.path.as_deref().unwrap_or(Path::new("ase.db"))
     }
 
-    pub fn postgres(&self) -> Option<&PostgresConfig> {
+    pub fn postgres(&self) -> Option<&ServerDatabaseConfig> {
         self.database.postgresql.as_ref()
     }
 

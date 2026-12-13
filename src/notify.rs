@@ -4,7 +4,7 @@ mod email;
 use std::collections::BTreeMap;
 
 use self::context::{findings_context, report_context_unavailable};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
@@ -243,7 +243,7 @@ pub async fn enqueue<'a>(
     }
     let ids = store
         .into()
-        .enqueue_notification(evaluation, &names, now()?)
+        .enqueue_notification(evaluation, &names, crate::runtime::unix_seconds()?)
         .await?;
     Ok(json!({ "evaluation_id": evaluation, "delivery_ids": ids }))
 }
@@ -303,7 +303,7 @@ pub async fn deliver<'a>(
     let mut attempts = Vec::new();
     for slot in 0..limit {
         use crate::store::package_behavior;
-        let at = now()?;
+        let at = crate::runtime::unix_seconds()?;
         let (first, second) = if slot % 2 == 0 {
             (
                 NotificationKind::Advisory,
@@ -346,7 +346,7 @@ pub async fn deliver<'a>(
             }
             PreparedDestination::Email(destination) => destination.send(&lease, kind).await,
         };
-        let at = now()?;
+        let at = crate::runtime::unix_seconds()?;
         let applied = match kind {
             NotificationKind::Advisory => store.complete_notification(&lease, at, outcome).await?,
             NotificationKind::PackageBehavior => {
@@ -411,7 +411,10 @@ fn retry_after(header: Option<&reqwest::header::HeaderValue>) -> Option<u32> {
     let due = chrono::DateTime::parse_from_rfc2822(value)
         .ok()?
         .timestamp();
-    Some(due.saturating_sub(now().ok()?).clamp(0, 3600) as u32)
+    Some(
+        due.saturating_sub(crate::runtime::unix_seconds().ok()?)
+            .clamp(0, 3600) as u32,
+    )
 }
 
 fn classify(status: u16, retry_after: Option<u32>) -> DeliveryOutcome {
@@ -420,10 +423,6 @@ fn classify(status: u16, retry_after: Option<u32>) -> DeliveryOutcome {
         408 | 425 | 429 | 500..=599 => DeliveryOutcome::Retry { retry_after },
         _ => DeliveryOutcome::PermanentFailure,
     }
-}
-
-fn now() -> Result<i64> {
-    Ok(i64::try_from(UNIX_EPOCH.elapsed()?.as_secs())?)
 }
 
 #[cfg(test)]

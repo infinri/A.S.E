@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Subcommand, ValueEnum};
@@ -118,13 +117,6 @@ macro_rules! on_database {
     };
 }
 
-fn now() -> Result<i64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_secs()
-        .try_into()?)
-}
-
 #[derive(Serialize, sqlx::FromRow)]
 struct Receipt {
     id: i64,
@@ -205,7 +197,7 @@ pub async fn import(
         &evidence["report_sha256"],
     ))?;
     let key = format!("{:x}", Sha256::digest(hash_input));
-    let recorded_at = now()?;
+    let recorded_at = crate::runtime::unix_seconds()?;
 
     macro_rules! save {
         ($pool:expr, $driver:ident) => {{
@@ -275,7 +267,7 @@ pub async fn decide(
             && !principal.chars().any(char::is_control),
         "a valid evidence ID, actor and reason are required"
     );
-    let at = now()?;
+    let at = crate::runtime::unix_seconds()?;
     let expiration = match (decision.action, decision.for_seconds) {
         (Action::Except, Some(seconds @ 1..=31_536_000)) => Some(at + seconds),
         (Action::Except, _) => {
@@ -414,7 +406,7 @@ pub async fn show(
     let (receipt, evidence, mut events, latest, related) = on_database!(store, read);
     let next_event = (events.len() > 50).then(|| events[49].id);
     events.truncate(50);
-    let current_time = now()?;
+    let current_time = crate::runtime::unix_seconds()?;
     let exception = latest.iter().find(|event| {
         event.action == "except" && event.expires_at.is_some_and(|end| end > current_time)
     });
@@ -583,7 +575,7 @@ pub async fn queue(
     let report = show(store, config, id, after_target, 0)
         .await?
         .context("package behavior evidence does not exist")?;
-    let at = now()?;
+    let at = crate::runtime::unix_seconds()?;
     let requires_review = i32::from(report["policy"]["automatic_review_priority"] != true);
     let mut inserted = 0;
     let targets = report["correlation"]["targets"]

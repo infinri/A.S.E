@@ -1,5 +1,3 @@
-use std::time::UNIX_EPOCH;
-
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use serde::Serialize;
@@ -120,7 +118,7 @@ pub async fn configure<'a>(
                     .set_schedule(
                         target,
                         every_seconds,
-                        now()?,
+                        crate::runtime::unix_seconds()?,
                         rematch_observation_id,
                         actions,
                     )
@@ -174,7 +172,10 @@ pub async fn run_due<'a>(
     let store = store.into();
     let mut attempts = Vec::new();
     for _ in 0..limit {
-        let Some(lease) = store.claim_schedule(now()?, *permissions).await? else {
+        let Some(lease) = store
+            .claim_schedule(crate::runtime::unix_seconds()?, *permissions)
+            .await?
+        else {
             break;
         };
         let mut scan_id = None;
@@ -215,7 +216,7 @@ pub async fn run_due<'a>(
         }
         .await;
         let retained = store
-            .finish_evaluation(&lease, now()?, result.is_ok())
+            .finish_evaluation(&lease, crate::runtime::unix_seconds()?, result.is_ok())
             .await?;
         let (status, evaluation_id, error) = match (retained, result) {
             (true, Ok(receipt)) => ("succeeded", receipt, None),
@@ -387,10 +388,6 @@ async fn scan_grype(
     ))
 }
 
-pub(crate) fn now() -> Result<i64> {
-    Ok(i64::try_from(UNIX_EPOCH.elapsed()?.as_secs())?)
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -492,7 +489,7 @@ mod tests {
             trusted_local_providers: true,
             refresh_source: None,
         };
-        let start = now()?;
+        let start = crate::runtime::unix_seconds()?;
         store
             .set_schedule(target, 300, start, None, actions)
             .await?;
@@ -694,7 +691,12 @@ internet_exposed = true
                 let config =
                     Config::parse(profile.as_bytes(), std::path::Path::new("profile.toml"))?;
                 store
-                    .schedule_evaluation(target, 300, now()?, Some(observation))
+                    .schedule_evaluation(
+                        target,
+                        300,
+                        crate::runtime::unix_seconds()?,
+                        Some(observation),
+                    )
                     .await?;
                 let summary = run_due(store, 1, permissions, provider, &config).await?;
                 ensure!(summary.clean(), "{summary:?}");
@@ -796,7 +798,12 @@ evidence={{file={},sha256="{digest}"}}
                 let config =
                     Config::parse(profile.as_bytes(), std::path::Path::new("profile.toml"))?;
                 store
-                    .schedule_evaluation(target, 300, now()?, Some(observation))
+                    .schedule_evaluation(
+                        target,
+                        300,
+                        crate::runtime::unix_seconds()?,
+                        Some(observation),
+                    )
                     .await?;
                 let summary = run_due(store, 1, permissions, provider, &config).await?;
                 ensure!(summary.clean(), "{summary:?}");
@@ -985,7 +992,7 @@ evidence={{file={},sha256="{digest}"}}
 
     async fn exercise_rematch(store: AdvisoryStore<'_>, snapshot: Snapshot) -> Result<()> {
         let target = snapshot.target_id;
-        let start = now()?;
+        let start = crate::runtime::unix_seconds()?;
         store
             .schedule_evaluation(target, 300, start, Some(snapshot.provenance.id))
             .await?;
@@ -1024,7 +1031,12 @@ evidence={{file={},sha256="{digest}"}}
         assert_eq!(paused_provider.0.get(), 0);
         let authorize = || async {
             store
-                .schedule_evaluation(target, 300, now()?, Some(snapshot.provenance.id))
+                .schedule_evaluation(
+                    target,
+                    300,
+                    crate::runtime::unix_seconds()?,
+                    Some(snapshot.provenance.id),
+                )
                 .await
         };
         authorize().await?;

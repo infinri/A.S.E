@@ -148,12 +148,12 @@ impl AdvisoryStore<'_> {
             Self::Sqlite(store) => store.record_scan(snapshot, provider, report).await,
             Self::Postgres(store) => {
                 store
-                    .record_provider_scan(snapshot, provider, report, None, None)
+                    .record_current_scan(snapshot, provider, report, None, None, None)
                     .await
             }
             Self::Mysql(store) => {
                 store
-                    .record_provider_scan(snapshot, provider, report, None, None)
+                    .record_current_scan(snapshot, provider, report, None, None, None)
                     .await
             }
         }
@@ -174,12 +174,12 @@ impl AdvisoryStore<'_> {
             }
             Self::Postgres(store) => {
                 store
-                    .record_provider_scan(snapshot, "OSV", report, Some(previous), lease)
+                    .record_current_scan(snapshot, "OSV", report, Some(previous), lease, None)
                     .await
             }
             Self::Mysql(store) => {
                 store
-                    .record_provider_scan(snapshot, "OSV", report, Some(previous), lease)
+                    .record_current_scan(snapshot, "OSV", report, Some(previous), lease, None)
                     .await
             }
         }

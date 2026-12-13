@@ -37,3 +37,7 @@ impl Database {
         }
     }
 }
+
+pub fn unix_seconds() -> Result<i64> {
+    Ok(i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?)
+}

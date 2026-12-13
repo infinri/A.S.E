@@ -746,6 +746,24 @@ mod tests {
     use crate::store::Provenance;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
+    fn deployed_scan() -> StoredScan {
+        StoredScan {
+            id: 1,
+            snapshot_id: 4,
+            provider: "OSV".into(),
+            report: vec![],
+            completed_at: "".into(),
+            current_inventory: true,
+            current_provenance: true,
+            provenance: Provenance {
+                id: 32,
+                origin: "import".into(),
+                context: "deployed".into(),
+                first_recorded_at: "".into(),
+            },
+        }
+    }
+
     #[test]
     fn deployment_requires_provider_confirmed_cve_and_signed_product_for_ssvc_and_vex() -> Result<()>
     {
@@ -778,21 +796,7 @@ mod tests {
             "evidence":{"file":path,"sha256":format!("{:x}",Sha256::digest(&bytes))},"expires_at":"2100-01-01T00:00:00Z",
             "policy":policy.to_string(),"context":{}}),
         )?;
-        let scan = StoredScan {
-            id: 1,
-            snapshot_id: 4,
-            provider: "OSV".into(),
-            report: vec![],
-            completed_at: "".into(),
-            current_inventory: true,
-            current_provenance: true,
-            provenance: Provenance {
-                id: 32,
-                origin: "import".into(),
-                context: "deployed".into(),
-                first_recorded_at: "".into(),
-            },
-        };
+        let scan = deployed_scan();
         let mut advisory = Advisory {
             id: "OSV-1".into(),
             aliases: vec![cve.into()],
@@ -852,21 +856,7 @@ mod tests {
             "java_reachability_evidence":7,"approved_by":"fixture","evidence_reference":"review/7",
             "expires_at":"2100-01-01T00:00:00Z","policy":policy.to_string(),"context":{}
         }))?;
-        let scan = StoredScan {
-            id: 1,
-            snapshot_id: 4,
-            provider: "OSV".into(),
-            report: vec![],
-            completed_at: "".into(),
-            current_inventory: true,
-            current_provenance: true,
-            provenance: Provenance {
-                id: 32,
-                origin: "import".into(),
-                context: "deployed".into(),
-                first_recorded_at: "".into(),
-            },
-        };
+        let scan = deployed_scan();
         let advisory = Advisory {
             id: "OSV-SYNTHETIC".into(),
             aliases: vec!["ASE-JAVA-FIXTURE".into()],

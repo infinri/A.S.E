@@ -580,8 +580,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_paused_schedule_cannot_commit_an_in_flight_evaluation() -> Result<()> {
-        use std::time::UNIX_EPOCH;
-        let now = i64::try_from(UNIX_EPOCH.elapsed()?.as_secs())?;
+        let now = crate::runtime::unix_seconds()?;
         let store = Store::connect(SqliteConnectOptions::new().in_memory(true)).await?;
         let target = store.add_target("app", "test", None).await?.id;
         let snapshot = store
@@ -644,7 +643,7 @@ mod tests {
             p1 = ["other-chat"]
             "#,
         )?;
-        let now = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?;
+        let now = crate::runtime::unix_seconds()?;
         let mut previous = 0;
         let mut first_id = 0;
         let mut exception_id = 0;
@@ -784,10 +783,7 @@ mod tests {
         assert_eq!(history["exceptions"][1]["revoked_by"], "reviewer");
         let destinations = ["platform-chat".to_owned()];
         let delivery = store
-            .claim_notification(
-                i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_secs())?,
-                &destinations,
-            )
+            .claim_notification(crate::runtime::unix_seconds()?, &destinations)
             .await?
             .unwrap();
         assert_eq!(delivery.evaluation_id, first_id);

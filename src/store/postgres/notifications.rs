@@ -283,59 +283,12 @@ mod tests {
         let mut transaction = db.pool.begin().await?;
         route_evaluation(&mut transaction, target, evaluation, routing()).await?;
         transaction.commit().await?;
-        let rows = store.notification_deliveries(evaluation).await?;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].destination, "security");
-        assert_eq!(rows[0].urgent_priority, Some(1));
-        let now = rows[0].queued_at;
-        let destinations = vec!["security".to_owned()];
-        let (a, b) = tokio::join!(
-            store.claim_notification(now, &destinations),
-            store.claim_notification(now, &destinations),
-        );
-        let (a, b) = (a?, b?);
-        assert_ne!(a.is_some(), b.is_some());
-        let claim = a.or(b).unwrap();
-        assert!(
-            store
-                .complete_notification(
-                    &claim,
-                    now + 1,
-                    DeliveryOutcome::Retry {
-                        retry_after: Some(121)
-                    }
-                )
-                .await?
-        );
+        use crate::store::notifications::{claim_and_schedule_retry, verify_reopened_retry};
+        let (now, claim) = claim_and_schedule_retry(store, evaluation).await?;
         drop(db);
         let db = open().await?;
         let store = AdvisoryStore::from(&db);
-        assert!(
-            store
-                .claim_notification(now + 121, &destinations)
-                .await?
-                .is_none()
-        );
-        let retry = store
-            .claim_notification(now + 122, &destinations)
-            .await?
-            .unwrap();
-        assert_eq!(retry.idempotency_key, claim.idempotency_key);
-        assert_eq!(retry.attempt, 2);
-        assert!(
-            !store
-                .complete_notification(&claim, now + 123, DeliveryOutcome::Delivered)
-                .await?
-        );
-        assert!(
-            store
-                .complete_notification(&retry, now + 123, DeliveryOutcome::Delivered)
-                .await?
-        );
-        assert_eq!(
-            store.notification_deliveries(evaluation).await?[0].state,
-            "delivered"
-        );
+        verify_reopened_retry(store, now, &claim).await?;
 
         let extra = vec![
             "manual".to_owned(),
