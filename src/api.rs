@@ -1,4 +1,8 @@
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
+use std::{
+    net::Ipv4Addr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -10,7 +14,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -21,9 +25,16 @@ use crate::{
     runtime::Database, store::package_behavior,
 };
 
+#[derive(Clone)]
+struct RequestConfig {
+    config: Arc<Config>,
+    revision: Option<String>,
+}
+
 struct App {
     db: Database,
-    config: Config,
+    config: Arc<Config>,
+    cached_profile: Mutex<Option<RequestConfig>>,
     profile: Option<PathBuf>,
     database_path: Option<PathBuf>,
     token_hash: [u8; 32],
@@ -52,7 +63,7 @@ async fn session(Extension(session): Extension<Session>) -> Json<Session> {
 }
 
 type Shared = Arc<App>;
-type ApiResult = Result<Json<Value>, StatusCode>;
+type ApiResult<T = Value> = Result<Json<T>, StatusCode>;
 
 fn stored(_: anyhow::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
@@ -160,11 +171,11 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
     let result = if !allowed {
         StatusCode::FORBIDDEN.into_response()
     } else {
-        match current_config(&app) {
+        match current_config(&app).await {
             Ok(config) => {
                 request.extensions_mut().insert(session);
                 request.extensions_mut().insert(Principal(principal));
-                request.extensions_mut().insert(Arc::new(config));
+                request.extensions_mut().insert(config);
                 next.run(request).await
             }
             Err(status) => status.into_response(),
@@ -181,30 +192,57 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
     result
 }
 
-fn current_config(app: &App) -> Result<Config, StatusCode> {
-    let config = Config::load(app.profile.as_deref()).map_err(stored)?;
-    config
-        .check_database(&app.config)
-        .map_err(|_| StatusCode::CONFLICT)?;
-    Ok(config)
+async fn current_config(app: &Shared) -> Result<RequestConfig, StatusCode> {
+    let Some(path) = app.profile.clone() else {
+        return Ok(RequestConfig {
+            config: app.config.clone(),
+            revision: None,
+        });
+    };
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        // Read on every request so atomic replacements and same-size edits take effect.
+        let bytes =
+            crate::input::read_limited(&path, crate::config::MAX_CONFIG_BYTES).map_err(stored)?;
+        let revision = crate::profile::revision(&bytes);
+        let mut cache = app
+            .cached_profile
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if let Some(current) = cache.as_ref()
+            && current.revision.as_ref() == Some(&revision)
+        {
+            return Ok(current.clone());
+        }
+        let config = Config::parse(&bytes, &path).map_err(stored)?;
+        config
+            .check_database(&app.config)
+            .map_err(|_| StatusCode::CONFLICT)?;
+        let current = RequestConfig {
+            config: Arc::new(config),
+            revision: Some(revision),
+        };
+        *cache = Some(current.clone());
+        Ok(current)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 async fn health(
     State(app): State<Shared>,
-    Extension(config): Extension<Arc<Config>>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
 ) -> Result<Json<doctor::Report>, StatusCode> {
     Ok(Json(
         doctor::inspect(&config, app.database_path.as_deref()).await,
     ))
 }
 
-async fn profile(State(app): State<Shared>) -> ApiResult {
-    let Some(path) = app.profile.as_deref() else {
-        return Ok(Json(Value::Null));
-    };
-    Ok(Json(
-        crate::profile::show(path, Some(&app.config)).map_err(|_| StatusCode::CONFLICT)?,
-    ))
+async fn profile(Extension(current): Extension<RequestConfig>) -> Json<Value> {
+    Json(match current.revision {
+        Some(revision) => crate::profile::describe(&current.config, &revision),
+        None => Value::Null,
+    })
 }
 
 #[derive(Deserialize)]
@@ -255,10 +293,10 @@ async fn simulate_risk(Json(input): Json<RiskSimulation>) -> ApiResult {
     .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
-async fn targets(State(app): State<Shared>) -> ApiResult {
-    Ok(Json(json!(
-        app.db.advisory().list_targets().await.map_err(stored)?
-    )))
+async fn targets(State(app): State<Shared>) -> ApiResult<Vec<crate::store::Target>> {
+    Ok(Json(
+        app.db.advisory().list_targets().await.map_err(stored)?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -270,7 +308,10 @@ struct Registration {
     version: Option<String>,
 }
 
-async fn register(State(app): State<Shared>, Json(input): Json<Registration>) -> ApiResult {
+async fn register(
+    State(app): State<Shared>,
+    Json(input): Json<Registration>,
+) -> ApiResult<crate::store::Target> {
     let target = crate::register_inventory_target(
         app.db.advisory(),
         &input.source,
@@ -282,7 +323,7 @@ async fn register(State(app): State<Shared>, Json(input): Json<Registration>) ->
     )
     .await
     .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    Ok(Json(json!(target)))
+    Ok(Json(target))
 }
 
 #[derive(Deserialize)]
@@ -328,9 +369,21 @@ async fn current_inventory(
     Ok((snapshot, parse_inventory(&raw).map_err(stored)?))
 }
 
-async fn inventory(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
+#[derive(Serialize)]
+struct InventoryResponse {
+    snapshot: crate::store::Snapshot,
+    inventory: crate::inventory::Inventory,
+}
+
+async fn inventory(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+) -> ApiResult<InventoryResponse> {
     let (snapshot, inventory) = current_inventory(&app, target).await?;
-    Ok(Json(json!({"snapshot":snapshot, "inventory":inventory})))
+    Ok(Json(InventoryResponse {
+        snapshot,
+        inventory,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -362,14 +415,23 @@ async fn graph(
     State(app): State<Shared>,
     Path(target): Path<i64>,
     Query(query): Query<crate::graph::Query>,
-) -> ApiResult {
+) -> Result<Response, StatusCode> {
+    #[derive(Serialize)]
+    struct GraphResponse<'a> {
+        snapshot: crate::store::Snapshot,
+        graph: crate::graph::Report<'a>,
+    }
     let (snapshot, inventory) = current_inventory(&app, target).await?;
     let graph =
         crate::graph::analyze(&inventory, &query).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    Ok(Json(json!({"snapshot": snapshot, "graph": graph})))
+    Ok(Json(GraphResponse { snapshot, graph }).into_response())
 }
 
-async fn import(State(app): State<Shared>, Path(target): Path<i64>, raw: Bytes) -> ApiResult {
+async fn import(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    raw: Bytes,
+) -> ApiResult<crate::store::Snapshot> {
     let inventory = parse_inventory(&raw).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let db = app.db.advisory();
     db.target_source(target)
@@ -385,7 +447,7 @@ async fn import(State(app): State<Shared>, Path(target): Path<i64>, raw: Bytes) 
         )
         .await
         .map_err(stored)?;
-    Ok(Json(json!(snapshot)))
+    Ok(Json(snapshot))
 }
 
 #[derive(Default, Deserialize)]
@@ -472,14 +534,17 @@ async fn lifecycle(
     ))
 }
 
-async fn schedule(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
-    Ok(Json(json!(
+async fn schedule(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+) -> ApiResult<Option<crate::store::schedule::EvaluationSchedule>> {
+    Ok(Json(
         app.db
             .advisory()
             .evaluation_schedule(target)
             .await
-            .map_err(stored)?
-    )))
+            .map_err(stored)?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -569,7 +634,7 @@ struct Queue {
 
 async fn enqueue(
     State(app): State<Shared>,
-    Extension(config): Extension<Arc<Config>>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
     Path(evaluation): Path<i64>,
     Json(queue): Json<Queue>,
 ) -> ApiResult {
@@ -585,14 +650,17 @@ async fn enqueue(
     ))
 }
 
-async fn deliveries(State(app): State<Shared>, Path(evaluation): Path<i64>) -> ApiResult {
-    Ok(Json(json!(
+async fn deliveries(
+    State(app): State<Shared>,
+    Path(evaluation): Path<i64>,
+) -> ApiResult<Vec<crate::store::notifications::DeliveryStatus>> {
+    Ok(Json(
         app.db
             .advisory()
             .notification_deliveries(evaluation)
             .await
-            .map_err(stored)?
-    )))
+            .map_err(stored)?,
+    ))
 }
 
 #[derive(Clone)]
@@ -639,7 +707,7 @@ async fn behavior_import(
 
 async fn behavior_show(
     State(app): State<Shared>,
-    Extension(config): Extension<Arc<Config>>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
     Path(evidence): Path<i64>,
     Query(page): Query<BehaviorPage>,
 ) -> ApiResult {
@@ -674,7 +742,7 @@ async fn behavior_decide(
 
 async fn behavior_queue(
     State(app): State<Shared>,
-    Extension(config): Extension<Arc<Config>>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
     Path(evidence): Path<i64>,
     Query(page): Query<BehaviorPage>,
 ) -> ApiResult {
@@ -692,7 +760,7 @@ async fn behavior_queue(
 
 async fn exposure(
     State(app): State<Shared>,
-    Extension(config): Extension<Arc<Config>>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
     Query(query): Query<crate::store::exposure::Query>,
 ) -> ApiResult {
     crate::store::exposure::report(app.db.advisory(), &query, config.remediation_sla.as_ref())
@@ -720,7 +788,9 @@ async fn correlation(State(app): State<Shared>, Path(target): Path<i64>) -> ApiR
     ))
 }
 
-async fn destinations(Extension(config): Extension<Arc<Config>>) -> Json<Vec<String>> {
+async fn destinations(
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
+) -> Json<Vec<String>> {
     Json(config.notifications.keys().cloned().collect())
 }
 
@@ -855,7 +925,8 @@ pub async fn serve(
     let db = Database::open(&config, database_path.as_deref()).await?;
     let app = Arc::new(App {
         db,
-        config,
+        config: Arc::new(config),
+        cached_profile: Mutex::default(),
         profile: profile_path,
         database_path,
         auditor_hash,

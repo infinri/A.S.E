@@ -736,6 +736,12 @@ async fn run(cli: Cli) -> Result<()> {
         .or_else(|| implicit_profile.filter(|path| path.is_file()))
         .map(std::path::absolute)
         .transpose()?;
+    if let Command::Profile { command } = command {
+        let path = profile
+            .as_deref()
+            .context("select a configuration profile")?;
+        return print_json(&profile::execute(path, command)?);
+    }
     let config = Config::load(profile.as_deref())?;
     if let Command::Ci(options) = command {
         return ci::run(options, &config.providers).await;
@@ -814,12 +820,6 @@ async fn run(cli: Cli) -> Result<()> {
         let source = runtime::Database::open(&config, cli.database.as_deref()).await?;
         let destination = runtime::Database::open(&destination, None).await?;
         return print_json(&store::portable::transfer(&source, &destination, verify_only).await?);
-    }
-    if let Command::Profile { command } = command {
-        let path = profile
-            .as_deref()
-            .context("select a configuration profile")?;
-        return print_json(&profile::execute(path, command)?);
     }
     if let Command::Start(start) = command {
         return onboarding::work(&config, cli.database.as_deref(), profile.as_deref(), start).await;
