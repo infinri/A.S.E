@@ -134,21 +134,23 @@ proposed merge result.
 | Change | Coverage |
 | --- | --- |
 | Documentation and images | Package and syntax preflight |
-| Ordinary code or test changes | Locked Rust tests on Linux x64, Apple silicon macOS, and Windows x64. Linux runs formatting, Clippy, and the portable qualification fixtures. All three run authorization and organization isolation fixtures. |
-| Packaging, signing, lockfile, migration, or qualification-workflow changes | Five native profiles with native packages, provider installation, service restart, signed upgrade and restore, and qualification receipts. |
-| Push to master | Full verification on the exact integration commit. |
-| Manual qualification | Full verification on the selected ref. Supply the full SHA of the previous reviewed revision as the baseline for upgrade and restore. |
+| Code, test, packaging or workflow changes | Locked Rust tests on Linux x64, Apple silicon macOS and Windows x64. Each runs authorization and organization isolation fixtures. Linux formatting and Clippy run in a separate parallel job. |
+| Push to master | The same classified checks on the integrated commit. |
+| Manual release qualification | Five native platforms, packaged installation, restart, provider and cross-platform fixtures, signed upgrade and restore. Supply the full SHA of the previous reviewed revision as the baseline. |
 
-The Compose smoke workflow checks container and application inputs. It runs
-independently of the native matrix. Both PR workflows cancel superseded runs
-for the same pull request.
+Ordinary test and lint jobs cache Cargo downloads and debug build artifacts
+by runner, architecture, toolchain and lockfile. Release builds retain their
+clean, commit-specific target directories. Superseded PR jobs are canceled.
+Compose smoke is automatic for container packaging changes and can be
+dispatched on an exact candidate before release.
 
-The [baseline run](https://github.com/infinri/A.S.E/actions/runs/49059585761)
-took 32m 35s on Intel macOS and 27m 18s on Windows, excluding queue time. On
-Intel macOS, candidate packaging and signed upgrade consumed 16m 10s
-combined. Ordinary PRs skip those release builds, and the dedicated repeat
-of the existing base commit's Rust suite was removed. Record new wall times
-on a normal code PR before setting a timing target.
+The earlier [baseline run](https://github.com/infinri/A.S.E/actions/runs/49059585761)
+took 32m 35s on Intel macOS and 27m 18s on Windows, excluding queue time. A
+[first revision](https://github.com/infinri/A.S.E/actions/runs/49113707215)
+still sent a workflow-only PR through full release qualification. The normal
+PR lane now runs without candidate packaging, live provider downloads, or
+baseline rebuilds. Record both cold and warm run timings before setting a
+turnaround target.
 
 Before enforcing the rule, verify the check on a branch with an intentional
 failing job and on a documentation-only PR. In a master branch ruleset,

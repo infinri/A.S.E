@@ -93,9 +93,9 @@ python3 rust/qualification/signed_upgrade.py PRIOR_DIR PRIOR_FULL_COMMIT CANDIDA
 
 The rehearsal signs temporary copies and removes the test key when it exits.
 Production signature acceptance requires the owner's authorized release key
-and independently distributed public key. The native workflow schedules the
-rehearsal on all five platforms. Pull requests use the base and exact PR head. Integrated master pushes use
-the previous and current master. Commit- and attempt-labelled Actions artifacts
+and independently distributed public key. Dispatch the native workflow on the exact release candidate and provide the
+previous reviewed commit as its baseline. Review all five platform receipts
+before approving distribution. Routine PR and master checks run separately. Commit- and attempt-labelled Actions artifacts
 retain redacted receipts, manifests, checksums and SBOMs for 30 days. Stage
 archives separately on the owner-controlled native hosts above.
 

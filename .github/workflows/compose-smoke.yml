@@ -6,13 +6,6 @@ on:
       - Dockerfile
       - compose.yaml
       - .dockerignore
-      - Cargo.*
-      - build.rs
-      - 'rust/src/**'
-      - 'rust/dashboard/**'
-      - 'rust/data/**'
-      - 'rust/providers/**'
-      - 'rust/migrations/**'
       - '.github/workflows/compose-smoke.yml'
   workflow_dispatch:
 

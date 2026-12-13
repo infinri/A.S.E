@@ -11,23 +11,13 @@ ROOT_GUIDES = {
     b"CONTRIBUTING.md", b"CODE_OF_CONDUCT.md", b"SECURITY.md",
 }
 DOC_EXTENSIONS = (b".md", b".webp", b".jpg", b".png", b".svg")
-RELEASE_PATHS = {
-    b"Cargo.toml", b"Cargo.lock", b"build.rs",
-    b"rust/qualification/package.py", b"rust/qualification/release.py",
-    b"rust/qualification/native_install.py", b"rust/qualification/signed_upgrade.py",
-    b".github/workflows/rust-rebuild.yml", b"rust/qualification/ci_scope.py",
-}
-RELEASE_PREFIXES = (b"rust/packaging/", b"rust/migrations/")
-
 
 def classify(event, paths):
-    if event != "pull_request" or not paths:
+    if event == "workflow_dispatch":
         return "full"
-    if all(path in ROOT_GUIDES or
-           (path.startswith(b"docs/") and path.endswith(DOC_EXTENSIONS)) for path in paths):
+    if paths and all(path in ROOT_GUIDES or
+                     (path.startswith(b"docs/") and path.endswith(DOC_EXTENSIONS)) for path in paths):
         return "docs"
-    if any(path in RELEASE_PATHS or path.startswith(RELEASE_PREFIXES) for path in paths):
-        return "full"
     return "standard"
 
 
@@ -44,10 +34,11 @@ def matrix_for(tier):
 def main():
     event = os.environ["EVENT"]
     paths = []
-    if event == "pull_request":
+    if event in ("pull_request", "push") and os.environ.get("BASE", "").strip("0"):
+        revision_range = "..." if event == "pull_request" else ".."
         paths = [path for path in subprocess.check_output([
             "git", "diff", "--no-renames", "--name-only", "-z",
-            os.environ["BASE"] + "..." + os.environ["HEAD"],
+            os.environ["BASE"] + revision_range + os.environ["HEAD"],
         ]).split(b"\0") if path]
     tier = classify(event, paths)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

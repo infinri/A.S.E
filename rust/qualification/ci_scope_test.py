@@ -15,13 +15,13 @@ class CoverageTiers(unittest.TestCase):
         self.assertEqual(tuple(row["os"] for row in runners), PR_RUNNERS)
         self.assertEqual(runners[1]["runner"], "macos-15")
 
-    def test_release_inputs_cannot_skip_full_qualification(self):
+    def test_release_qualification_is_explicit(self):
         for path in [b"Cargo.lock", b"rust/migrations/mysql/0001.sql", b"rust/packaging/unit",
                      b"rust/qualification/signed_upgrade.py", b".github/workflows/rust-rebuild.yml"]:
             with self.subTest(path=path):
-                self.assertEqual(classify("pull_request", [b"README.md", path]), "full")
-        self.assertEqual(classify("pull_request", []), "full")
-        self.assertEqual(classify("push", [b"README.md"]), "full")
+                self.assertEqual(classify("pull_request", [b"README.md", path]), "standard")
+        self.assertEqual(classify("pull_request", []), "standard")
+        self.assertEqual(classify("push", [b"README.md"]), "docs")
         self.assertEqual(classify("workflow_dispatch", []), "full")
         self.assertEqual(tuple(row["os"] for row in matrix_for("full")["include"]), FULL_RUNNERS)
 
