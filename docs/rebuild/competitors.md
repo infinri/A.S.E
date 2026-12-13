@@ -110,9 +110,9 @@ mkdir /tmp/layout && tar xf /fixture.oci.tar -C /tmp/layout
 /opt/trivy sbom --scanners vuln --format json /fixture.cdx.json
 ```
 
-The [historical PHP comparison](legacy-benchmark.md) covers the original
+The [historical PHP comparison](https://github.com/infinri/A.S.E/blob/bb426e96777e474a983be5d4a00e3b7065a6e2f7/docs/rebuild/legacy-benchmark.md) covers the original
 standalone advisory path on the same affected and fixed Composer inputs.
-The [isolated historical PHP and Dependency-Track deployment](legacy-benchmark.md#historical-php-with-dependency-track) completed two uploads and finding assessment within a shared one-CPU, 2 GiB envelope.
+The [isolated historical PHP and Dependency-Track deployment](https://github.com/infinri/A.S.E/blob/bb426e96777e474a983be5d4a00e3b7065a6e2f7/docs/rebuild/legacy-benchmark.md#historical-php-with-dependency-track) completed two uploads and finding assessment within a shared one-CPU, 2 GiB envelope.
 
 ### Public Rust lockfile
 

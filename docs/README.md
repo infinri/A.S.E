@@ -1,6 +1,6 @@
 # A.S.E. V2 documentation
 
-Start with the [beginner's guide](getting-started.md). The standalone V2 product incorporates the engineering capabilities developed under the internal V2 and V3 milestones; those milestone labels are retained in historical evidence, not separate customer products.
+Start with [installation and first scan](getting-started.md) or use the [operator manual](operator-manual.md) for day-to-day operation. The [technical handbook](../HANDBOOK.md) explains how the system fits together.
 
 | Topic | Guide |
 | --- | --- |
@@ -29,5 +29,3 @@ SQLite is bundled with the executable. Database transfer and recovery tests cove
 Engineering guides refer to source code, CI definitions and test fixtures in the reviewed source checkout. The native archive contains the customer guides and runtime files.
 
 [Technical handbook](../HANDBOOK.md) · [Engineering completion](rebuild/engineering-completion.md) · [Implementation ledger](rebuild/implementation.md) · [Validation](rebuild/validation.md) · [Competitive comparisons](rebuild/competitors.md)
-
-The historical PHP/Dependency-Track [README](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-readme.md), [handbook](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-handbook.md), [installation](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/dependency-track-install.md), [runbook](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/runbook.md), and [parity report](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/parity-report.md) are retained for historical users. They are not standalone V2 installation instructions.

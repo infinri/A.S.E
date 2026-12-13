@@ -13,6 +13,22 @@ A.S.E. is a standalone Rust-first security monitoring and remediation orchestrat
 | Storage | SQLite, PostgreSQL, MySQL and MariaDB; portable transfer and backup |
 | Governance | Scoped access, per-organization database and OS isolation, optional OIDC gateway, reviewed remediation and audit evidence |
 
+The worker runs inventory and advisory checks on registered targets. The CLI
+and dashboard read the resulting evidence. The delivery outbox tracks alert
+attempts independently of later scans.
+
+```mermaid
+flowchart TD
+    Sources["Directories, Git, images, SBOMs"] --> Inventory["Inventory and provenance"]
+    Inventory --> Evaluate["Scheduled advisory evaluation"]
+    Catalog["Grype catalog and approved online providers"] --> Evaluate
+    Evaluate --> Store["Findings and evidence database"]
+    Store --> Operator["CLI and dashboard"]
+    Store --> Outbox["Notification outbox"]
+    Outbox --> Delivery["Slack, Teams, email, HTTPS"]
+    Store --> Tickets["Scheduled tracker reconciliation"]
+```
+
 Providers operate within their documented trust and coverage boundaries. Remote lookups can disclose package identifiers; approval and scope must be configured. Runtime reachability collectors execute on a separate analysis host using trusted inputs. The API does not execute submitted applications.
 
 ## Operator and developer references
@@ -23,5 +39,3 @@ Providers operate within their documented trust and coverage boundaries. Remote 
 - [Implementation and validation](docs/rebuild/implementation.md)
 - [Engineering matrix](docs/rebuild/engineering-completion.md)
 - [Contributing](CONTRIBUTING.md)
-
-The internal V2/V3 milestone names identify engineering work, not separate released products. The current product is V2, with public release acceptance pending. For the older PHP/Dependency-Track architecture see the [historical handbook](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-handbook.md).

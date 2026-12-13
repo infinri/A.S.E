@@ -4,6 +4,17 @@ A.S.E. helps you monitor known security problems in software. You do not need to
 
 ## Before you start
 
+V2 uses Syft to inventory software, Grype to check the local advisory catalog,
+and a built-in worker to run scheduled jobs. SQLite stores the results in a
+local file. The standalone setup requires no Dependency-Track service, OSV
+mirror, or cron jobs.
+
+By default, the worker checks for due jobs every 30 seconds. It processes
+their results and attempts queued delivery to selected alert destinations in
+the same pass. Failed deliveries can be retried. This interval controls when
+the worker checks for work. There is no fixed wait for a separate backend
+to process the inventory. See [notification setup](rebuild/notifications.md).
+
 Use a disposable development environment for the current release candidate. Signed public V2 packages are not yet published. Obtain a reviewed native candidate from the maintainer and follow the [release verification instructions](rebuild/release.md), or ask a technical administrator to [build from source](rebuild/development-testing.md). Do not install the historical V1 release expecting V2 functionality.
 
 Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple silicon, or Windows x64. For a local source build, check the full revision against the reviewed commit before building with the lockfile. For a supplied archive, have your administrator verify the signed manifest and expected commit before extracting it into a new directory only your account can change. A locally built candidate is for evaluation.
@@ -118,7 +129,7 @@ For a foreground-only installation, close both processes and remove the extracte
 
 ## Where to go next
 
-[Dashboard and API](rebuild/monitoring.md) · [Private repositories and images](rebuild/discovery-sources.md) · [Backup and recovery](rebuild/server-backup.md) · [Development acceptance](rebuild/development-testing.md) · [All documentation](README.md)
+[Operator manual](operator-manual.md) · [Dashboard and API](rebuild/monitoring.md) · [Private repositories and images](rebuild/discovery-sources.md) · [Backup and recovery](rebuild/server-backup.md) · [Development acceptance](rebuild/development-testing.md) · [All documentation](README.md)
 
 ## Optional Linux Docker Compose setup
 

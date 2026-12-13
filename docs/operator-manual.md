@@ -1,0 +1,89 @@
+# A.S.E. V2 operator manual
+
+Use this manual after [installation and first scan](getting-started.md). Run the
+examples with the intended ASE profile selected. Replace target ID `1` and
+evaluation ID `42` with the values for your installation.
+
+## Choose an operating profile
+
+| Profile | Components | When to use it |
+| --- | --- | --- |
+| Local native | ASE worker, SQLite, verified providers, optional loopback dashboard | One operator or an isolated evaluation |
+| Linux Compose | Setup container, worker, loopback dashboard, persistent SQLite directory | A Linux host with Docker Compose |
+| Server database | ASE services, dedicated PostgreSQL, MySQL or MariaDB database, verified TLS | Central operations and database-managed recovery |
+| Organization deployment | Separate service identity, profile and database per organization, with optional OIDC gateway | Shared hosts with separately scoped organizations |
+
+Follow the [native or Compose installation guide](getting-started.md),
+[server profile guide](rebuild/monitoring.md) or
+[organization deployment guide](rebuild/organization-deployment.md).
+
+## Daily checks
+
+```sh
+ase doctor
+ase targets
+ase schedule show --target 1
+ase findings --target 1 --provider grype
+ase lifecycle --target 1
+```
+
+Check that inventory and advisory evidence correspond to the intended target
+and current observation. A source repository upload describes the build input
+or supplied inventory. Verification of a deployed fix requires evidence bound
+to the actual deployment. Review unsupported components and stale or absent
+catalog evidence before deciding that an application is clear.
+[Inventory coverage](rebuild/technology-coverage.md) ·
+[Dashboard and API](rebuild/monitoring.md)
+
+## Triage, fix and verify
+
+1. Inspect the advisory, affected package, inventory source and available dependency path. Assign an owner and record any approved exception with an expiry.
+2. Review the provider-backed fix and dependency change. Run the repository's tests and the approved ASE CI check before rollout.
+3. After deployment, collect fresh inventory for that deployment and follow the provider-specific verification procedure. For a rollback, collect new deployed evidence again so ASE can evaluate whether the finding should reopen.
+
+```mermaid
+flowchart TD
+    Finding["Observed finding"] --> Review["Owner reviews fix"]
+    Review --> Deploy["Approved rollout"]
+    Deploy --> Evidence["Collect deployed inventory"]
+    Evidence --> Verify{"Does the evidence verify the fix?"}
+    Verify -->|Yes| Resolved["Verified resolution"]
+    Verify -->|Insufficient| Pending["Retain finding and review coverage"]
+    Resolved --> Rollback{"Affected deployment returns?"}
+    Rollback -->|Verified| Reopen["Reopen finding"]
+```
+
+[Remediation and rollback verification](rebuild/remediation.md) ·
+[Dependency graphs](rebuild/dependency-graph.md) ·
+[CI checks and SBOM publishing](rebuild/ci.md)
+
+## Alerts and tickets
+
+Configure named destinations and owner routes, then opt in to delivery from the
+worker. Check individual delivery receipts with `ase notify status --evaluation 42`.
+Slack, Teams and HTTPS destinations can include a sample of the saved finding
+context when explicitly enabled. Review what that destination is allowed to see.
+
+For GitHub Issues, Jira Cloud or Linear, preview the packaged
+`ase-sync-tickets` helper against the intended target and route before scheduling
+it with write credentials. Ticket closure or reopening follows ASE's verified
+remediation evidence. Retain the private ticket state database alongside the
+ASE recovery data. [Routing, retry and tracker setup](rebuild/notifications.md)
+
+## Troubleshoot and recover
+
+| Symptom | First check |
+| --- | --- |
+| Target has no recent scan | Confirm worker health, due schedule, mounted source path and provider verification. |
+| Finding has unknown coverage | Check whether the exact package identity and source or deployment context were captured. |
+| Alert is queued | Verify the worker selected that destination and check `notify status` for retries or terminal failures. |
+| A ticket create has an uncertain outcome | Use its binding marker to check the exact tracker destination and follow the verified adoption procedure. |
+| Dashboard cannot connect | Verify that `ase serve` is running on the expected loopback port and that the operator token belongs to this profile. |
+| Upgrade or database failure | Stop writers and restore into a separate environment before resuming work. |
+
+Before upgrading, keep the verified previous binary, private profile and a
+restorable backup. Validate the recovered target list and health, and
+reconcile schedules and ticket state before restarting outbound delivery.
+[SQLite recovery](getting-started.md#back-up-recover-and-uninstall) ·
+[Server backup and restore](rebuild/server-backup.md) ·
+[Signed upgrade and rollback](rebuild/release.md)

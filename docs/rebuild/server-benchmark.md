@@ -138,7 +138,7 @@ Use the same relative inputs and catalog in the existing
 [direct provider comparison](competitors.md#commit-gate-against-direct-syft-and-grype).
 Use [Trivy](binary-inventory.md#reproduce-the-syft-and-trivy-comparison)
 on equivalent supported inputs with its own database pinned. Reuse the
-[Dependency-Track comparison](legacy-benchmark.md#historical-php-with-dependency-track)
+[Dependency-Track comparison](https://github.com/infinri/A.S.E/blob/bb426e96777e474a983be5d4a00e3b7065a6e2f7/docs/rebuild/legacy-benchmark.md#historical-php-with-dependency-track)
 for the portfolio workflow and record which steps each product supports.
 
 For each of 1, 2 and 4 simultaneous workers, create a fresh SQLite
