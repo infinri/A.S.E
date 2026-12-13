@@ -8,27 +8,7 @@ use crate::store::schedule::{
 };
 
 impl PostgresInventory {
-    pub async fn set_schedule(
-        &self,
-        target: i64,
-        interval_seconds: u32,
-        now: i64,
-        rematch_observation_id: Option<i64>,
-        actions: ScheduledActions,
-    ) -> Result<EvaluationSchedule> {
-        let mut tx = self.pool.begin().await?;
-        let schedule = Self::set_schedule_in(
-            &mut tx,
-            target,
-            interval_seconds,
-            now,
-            rematch_observation_id,
-            actions,
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(schedule)
-    }
+    crate::store::schedule::server_schedule!("$1");
 
     pub(super) async fn set_schedule_in(
         connection: &mut PgConnection,
@@ -75,61 +55,6 @@ impl PostgresInventory {
             None => format!("target {target} does not exist"),
         })?;
         Ok(schedule)
-    }
-
-    pub(crate) async fn selection_generation(&self, target: i64) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar(
-            "SELECT selection_generation FROM inventory_heads WHERE target_id = $1",
-        )
-        .bind(target)
-        .fetch_optional(&self.pool)
-        .await?)
-    }
-
-    pub(crate) async fn publish_refresh(
-        &self,
-        lease: &EvaluationLease,
-        expected: Option<i64>,
-        raw: &[u8],
-        count: usize,
-        origin: crate::store::InventoryOrigin,
-    ) -> Result<crate::store::Snapshot> {
-        let mut tx = self.pool.begin().await?;
-        super::lock_target(&mut tx, lease.target_id).await?;
-        let current: Option<i64> = sqlx::query_scalar(
-            "SELECT selection_generation FROM inventory_heads WHERE target_id = $1",
-        )
-        .bind(lease.target_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        ensure!(
-            lease.actions.refresh_inventory && current == expected,
-            "inventory selection changed during scheduled refresh"
-        );
-        let snapshot = Self::import_inventory_in(
-            &mut tx,
-            lease.target_id,
-            raw,
-            count,
-            origin,
-            origin.refresh_context(),
-        )
-        .await?;
-        require_active_lease(&mut tx, lease.target_id, lease).await?;
-        tx.commit().await?;
-        Ok(snapshot)
-    }
-
-    pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
-        let changed = sqlx::query(
-            "UPDATE evaluation_schedules
-             SET enabled = false, lease_expires_at = NULL, generation = generation + 1
-             WHERE target_id = $1 AND enabled = true",
-        )
-        .bind(target)
-        .execute(&self.pool)
-        .await?;
-        Ok(changed.rows_affected() == 1)
     }
 
     pub async fn evaluation_schedule(&self, target: i64) -> Result<Option<EvaluationSchedule>> {

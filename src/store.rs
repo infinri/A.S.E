@@ -1,3 +1,14 @@
+// Dispatch identical operations without erasing the SQLx backend type.
+macro_rules! with_store {
+    ($backend:expr, $store:ident, $operation:expr $(,)?) => {
+        match $backend {
+            Self::Sqlite($store) => $operation,
+            Self::Postgres($store) => $operation,
+            Self::Mysql($store) => $operation,
+        }
+    };
+}
+
 pub mod advisory;
 pub mod api_audit;
 pub(crate) mod bulk;
@@ -165,48 +176,26 @@ impl advisory::AdvisoryStore<'_> {
         owner: Option<&str>,
         registration: Registration<'_>,
     ) -> Result<Target> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .register_target(name, source, owner, registration)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .register_target(name, source, owner, registration)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .register_target(name, source, owner, registration)
-                    .await
-            }
-        }
+        with_store!(
+            self,
+            store,
+            store
+                .register_target(name, source, owner, registration)
+                .await
+        )
     }
 
     pub(crate) async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
         ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
-        match self {
-            Self::Sqlite(store) => store.assign_owner(target, owner).await,
-            Self::Postgres(store) => store.assign_owner(target, owner).await,
-            Self::Mysql(store) => store.assign_owner(target, owner).await,
-        }
+        with_store!(self, store, store.assign_owner(target, owner).await)
     }
 
     pub(crate) async fn list_targets(&self) -> Result<Vec<Target>> {
-        match self {
-            Self::Sqlite(store) => store.list_targets().await,
-            Self::Postgres(store) => store.list_targets().await,
-            Self::Mysql(store) => store.list_targets().await,
-        }
+        with_store!(self, store, store.list_targets().await)
     }
 
     pub(crate) async fn target_source(&self, target: i64) -> Result<String> {
-        match self {
-            Self::Sqlite(store) => store.target_source(target).await,
-            Self::Postgres(store) => store.target_source(target).await,
-            Self::Mysql(store) => store.target_source(target).await,
-        }
+        with_store!(self, store, store.target_source(target).await)
     }
 
     pub(crate) async fn import_inventory(
@@ -217,23 +206,13 @@ impl advisory::AdvisoryStore<'_> {
         origin: InventoryOrigin,
         context: InventoryContext,
     ) -> Result<Snapshot> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .import_inventory(target, raw, count, origin, context)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .import_inventory(target, raw, count, origin, context)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .import_inventory(target, raw, count, origin, context)
-                    .await
-            }
-        }
+        with_store!(
+            self,
+            store,
+            store
+                .import_inventory(target, raw, count, origin, context)
+                .await
+        )
     }
 }
 

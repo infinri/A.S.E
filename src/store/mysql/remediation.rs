@@ -5,8 +5,8 @@ use super::{MysqlInventory, lock_target};
 use crate::store::{
     StoredScan,
     remediation::{
-        MYSQL_ACTIVE_SQL, MYSQL_CANDIDATE_SQL, MYSQL_HISTORY_SQL, RemediationCandidate, can_reopen,
-        regressed_matches, remediation_insert_sql, render_history,
+        MYSQL_ACTIVE_SQL, MYSQL_CANDIDATE_SQL, RemediationCandidate, can_reopen, regressed_matches,
+        remediation_insert_sql,
     },
 };
 
@@ -56,21 +56,6 @@ impl MysqlInventory {
             .context("remediation ID exceeds database range")?;
         transaction.commit().await?;
         Ok(id)
-    }
-
-    pub(crate) async fn remediation_history(
-        &self,
-        target: i64,
-        occurrence: i64,
-        after: i64,
-    ) -> Result<serde_json::Value> {
-        let rows = sqlx::query_as(MYSQL_HISTORY_SQL)
-            .bind(target)
-            .bind(occurrence)
-            .bind(after)
-            .fetch_all(&self.pool)
-            .await?;
-        render_history(target, occurrence, rows)
     }
 }
 

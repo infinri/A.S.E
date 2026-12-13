@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 
 use super::{PostgresInventory, lock_target};
-use crate::store::exceptions::{Exception, validate_audit_fields, validate_grant};
+use crate::store::exceptions::{validate_audit_fields, validate_grant};
 
 impl PostgresInventory {
     pub(in crate::store) async fn grant_exception(
@@ -72,34 +72,5 @@ impl PostgresInventory {
         );
         transaction.commit().await?;
         Ok(())
-    }
-
-    pub(in crate::store) async fn exception_history(
-        &self,
-        target: i64,
-        occurrence: i64,
-        after: i64,
-        limit: u16,
-    ) -> Result<Vec<Exception>> {
-        ensure!(
-            after >= 0 && (1..=500).contains(&limit),
-            "invalid exception history page"
-        );
-        sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM advisory_occurrences WHERE target_id = $1 AND id = $2",
-        )
-        .bind(target)
-        .bind(occurrence)
-        .fetch_optional(&self.pool)
-        .await?
-        .context("occurrence does not exist for this target")?;
-        Ok(sqlx::query_as(
-            "SELECT entry.*,
-                    CASE WHEN revoked_at IS NOT NULL THEN 'revoked'
-                         WHEN expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint THEN 'expired'
-                         ELSE 'active' END AS status
-             FROM advisory_exceptions AS entry
-             WHERE occurrence_id = $1 AND id > $2 ORDER BY id LIMIT $3",
-        ).bind(occurrence).bind(after).bind(i64::from(limit) + 1).fetch_all(&self.pool).await?)
     }
 }

@@ -871,7 +871,9 @@ mod tests {
         drop(store);
 
         let store = Store::open(&path).await?;
-        let results = store.remediation_history(target, occurrence, 0).await?;
+        let results = crate::store::advisory::AdvisoryStore::from(&store)
+            .remediation_history(target, occurrence, 0)
+            .await?;
         assert_eq!(results["remediations"][0]["id"], resolved);
         assert_eq!(results["remediations"][0]["affected_evaluation_id"], first);
         assert_eq!(
@@ -895,7 +897,9 @@ mod tests {
             .await?;
         let restored = Store::open(&backup).await?;
         assert_eq!(
-            restored.remediation_history(target, occurrence, 0).await?,
+            crate::store::advisory::AdvisoryStore::from(&restored)
+                .remediation_history(target, occurrence, 0)
+                .await?,
             results
         );
         assert_eq!(

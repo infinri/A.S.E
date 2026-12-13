@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 
 use super::{MysqlInventory, lock_target};
-use crate::store::exceptions::{Exception, validate_audit_fields, validate_grant};
+use crate::store::exceptions::{validate_audit_fields, validate_grant};
 
 impl MysqlInventory {
     pub(in crate::store) async fn grant_exception(
@@ -66,39 +66,5 @@ impl MysqlInventory {
         );
         transaction.commit().await?;
         Ok(())
-    }
-
-    pub(in crate::store) async fn exception_history(
-        &self,
-        target: i64,
-        occurrence: i64,
-        after: i64,
-        limit: u16,
-    ) -> Result<Vec<Exception>> {
-        ensure!(
-            after >= 0 && (1..=500).contains(&limit),
-            "invalid exception history page"
-        );
-        sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM advisory_occurrences WHERE target_id = ? AND id = ?",
-        )
-        .bind(target)
-        .bind(occurrence)
-        .fetch_optional(&self.pool)
-        .await?
-        .context("occurrence does not exist for this target")?;
-        Ok(sqlx::query_as(
-            "SELECT entry.*,
-                    CASE WHEN revoked_at IS NOT NULL THEN 'revoked'
-                         WHEN expires_at <= UNIX_TIMESTAMP() THEN 'expired'
-                         ELSE 'active' END AS status
-             FROM advisory_exceptions AS entry
-             WHERE occurrence_id = ? AND id > ? ORDER BY id LIMIT ?",
-        )
-        .bind(occurrence)
-        .bind(after)
-        .bind(i64::from(limit) + 1)
-        .fetch_all(&self.pool)
-        .await?)
     }
 }
