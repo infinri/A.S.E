@@ -11,7 +11,7 @@ use packageurl::PackageUrl;
 use serde::{Deserialize, Serialize};
 
 use crate::providers::{Advisory, AdvisorySeverity, Finding, ScanReport};
-use tokio::task::JoinSet;
+use futures_util::{StreamExt, TryStreamExt, stream};
 
 const QUERY_BATCH_URL: &str = "https://api.osv.dev/v1/querybatch";
 const ADVISORY_URL: &str = "https://api.osv.dev/v1/vulns";
@@ -110,7 +110,7 @@ pub fn supports_purl(purl: &str) -> bool {
 
 /// Call this only after the caller has authorized disclosure of these
 /// package identifiers and versions to OSV.
-pub async fn scan(purls: &[String]) -> Result<ScanReport> {
+pub async fn scan(purls: &BTreeSet<String>) -> Result<ScanReport> {
     ensure!(
         purls.len() <= MAX_PACKAGES,
         "OSV scan exceeds {MAX_PACKAGES} package selectors"
@@ -122,22 +122,17 @@ pub async fn scan(purls: &[String]) -> Result<ScanReport> {
             index + 1
         );
     }
-    let unique: Vec<&str> = purls
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
     let observed_at_unix_seconds = UNIX_EPOCH
         .elapsed()
         .context("system clock predates the Unix epoch")?
         .as_secs();
     let mut findings = Matches::default();
-    if !unique.is_empty() {
+    if !purls.is_empty() {
         let client = client()?;
 
         tokio::time::timeout(MAX_SCAN_DURATION, async {
-            for chunk in unique.chunks(BATCH_SIZE) {
+            let selectors: Vec<_> = purls.iter().map(String::as_str).collect();
+            for chunk in selectors.chunks(BATCH_SIZE) {
                 query_batch(&client, chunk, &mut findings).await?;
             }
             Ok::<(), anyhow::Error>(())
@@ -148,7 +143,7 @@ pub async fn scan(purls: &[String]) -> Result<ScanReport> {
     Ok(ScanReport {
         provider: "OSV",
         observed_at_unix_seconds,
-        queried_packages: unique.len(),
+        queried_packages: purls.len(),
         findings: findings
             .entries
             .into_iter()
@@ -182,19 +177,11 @@ pub async fn enrich(findings: &[Finding]) -> Result<Vec<Advisory>> {
     }
 
     let client = client()?;
-    let mut ids = ids.into_iter();
-    let mut requests = JoinSet::new();
-    for id in ids.by_ref().take(MAX_CONCURRENT_LOOKUPS) {
-        requests.spawn(fetch_advisory(client.clone(), id.to_owned()));
-    }
-    tokio::time::timeout(MAX_ENRICHMENT_DURATION, async move {
-        let mut advisories = Vec::new();
-        while let Some(result) = requests.join_next().await {
-            advisories.push(result.context("OSV advisory lookup task failed")??);
-            if let Some(id) = ids.next() {
-                requests.spawn(fetch_advisory(client.clone(), id.to_owned()));
-            }
-        }
+    let requests = stream::iter(ids)
+        .map(|id| fetch_advisory(&client, id))
+        .buffer_unordered(MAX_CONCURRENT_LOOKUPS);
+    tokio::time::timeout(MAX_ENRICHMENT_DURATION, async {
+        let mut advisories: Vec<Advisory> = requests.try_collect().await?;
         advisories.sort_unstable_by(|left, right| left.id.cmp(&right.id));
         Ok(advisories)
     })
@@ -228,11 +215,15 @@ fn bounded_text(text: &str, max_bytes: usize) -> bool {
     !text.is_empty() && text.len() <= max_bytes && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-async fn fetch_advisory(client: reqwest::Client, id: String) -> Result<Advisory> {
-    let body = fetch_advisory_document(&client, &id).await?;
-    let mut advisory = parse_advisory(&id, &body)
+async fn fetch_advisory(client: &reqwest::Client, id: &str) -> Result<Advisory> {
+    let body = fetch_advisory_document(client, id).await?;
+    enriched_advisory(id, &body)
+}
+
+fn enriched_advisory(id: &str, body: &[u8]) -> Result<Advisory> {
+    let mut advisory = parse_advisory(id, body)
         .with_context(|| format!("OSV advisory {id} metadata is invalid"))?;
-    if let Ok(evidence) = parse_fixed_advisory(&id, &body) {
+    if let Ok(evidence) = fix_evidence(&advisory, body) {
         advisory.published_fixes = evidence
             .fixed
             .iter()
@@ -253,8 +244,9 @@ async fn fetch_advisory_document(client: &reqwest::Client, id: &str) -> Result<V
         .get(format!("{ADVISORY_URL}/{id}"))
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .with_context(|| format!("OSV advisory {id} request failed"))?;
-    read_response(response)
+    crate::input::read_success_body(response, MAX_RESPONSE_BYTES)
         .await
         .with_context(|| format!("OSV advisory {id} response failed"))
 }
@@ -391,6 +383,10 @@ pub async fn fixed_advisory(id: &str) -> Result<FixedAdvisory> {
 }
 
 pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
+    fix_evidence(&parse_advisory(id, raw)?, raw)
+}
+
+fn fix_evidence(metadata: &Advisory, raw: &[u8]) -> Result<FixedAdvisory> {
     #[derive(Deserialize)]
     struct Document {
         #[serde(default)]
@@ -409,7 +405,6 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
         ecosystem: Option<String>,
         purl: Option<String>,
     }
-    let metadata = parse_advisory(id, raw)?;
     ensure!(
         metadata.withdrawn.is_none(),
         "withdrawn advisories cannot verify remediation"
@@ -498,8 +493,8 @@ pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory
     }
     Ok(FixedAdvisory {
         affected_versions,
-        modified: metadata.modified,
-        aliases: metadata.aliases,
+        modified: metadata.modified.clone(),
+        aliases: metadata.aliases.clone(),
         listed,
         fixed,
     })
@@ -627,37 +622,14 @@ async fn fetch_page(client: &reqwest::Client, queries: &[Query<'_>]) -> Result<B
         .json(&BatchRequest { queries })
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("OSV query request failed")?;
-    let body = read_response(response)
+    let body = crate::input::read_success_body(response, MAX_RESPONSE_BYTES)
         .await
         .context("OSV query response failed")?;
 
     // Do not print the provider's body. It may echo submitted package names.
     serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("OSV returned malformed batch data"))
-}
-
-async fn read_response(mut response: reqwest::Response) -> Result<Vec<u8>> {
-    ensure!(
-        response.status().is_success(),
-        "OSV returned HTTP {}",
-        response.status()
-    );
-    if let Some(length) = response.content_length() {
-        ensure!(
-            length <= MAX_RESPONSE_BYTES as u64,
-            "OSV response exceeds the size limit"
-        );
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.context("could not read OSV reply")? {
-        ensure!(
-            chunk.len() <= MAX_RESPONSE_BYTES.saturating_sub(body.len()),
-            "OSV response exceeds the size limit"
-        );
-        body.extend_from_slice(&chunk);
-    }
-
-    Ok(body)
 }
 
 fn advance_page<'a>(
@@ -883,7 +855,8 @@ mod tests {
             "related": ["TEST-2"],
             "details": "text that is outside the selected fields"
         }))?;
-        let advisory = parse_advisory("TEST-1", &record)?;
+        let advisory = enriched_advisory("TEST-1", &record)?;
+        assert!(advisory.published_fixes.is_empty());
         assert_eq!(advisory.modified, "2026-07-02T00:00:00Z");
         assert_eq!(advisory.withdrawn.as_deref(), Some("2026-07-01T00:00:00Z"));
         assert_eq!(advisory.aliases, ["CVE-2026-1000", "GHSA-1234-abcd-5678"]);
@@ -996,7 +969,7 @@ mod tests {
         let purls = cases
             .iter()
             .flat_map(|(affected, fixed, _)| [affected.to_string(), fixed.to_string()])
-            .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
         let report = scan(&purls).await?;
         assert_eq!(report.queried_packages, purls.len());
         for (affected, fixed, id) in cases {

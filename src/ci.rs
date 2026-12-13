@@ -264,12 +264,19 @@ pub(crate) async fn run(options: Options, providers: &LocalProviders) -> Result<
         "authorize offline providers with --trusted-local-providers"
     );
     let base = scan(&options.repository, options.base, providers).await?;
-    let head = scan(&options.repository, options.head, providers).await?;
-    let (mut sarif, blocked) = compare(&base, &head)?;
+    // Only an identical commit in this comparison can share the verified scan.
+    let candidate;
+    let head = if options.head == options.base {
+        &base
+    } else {
+        candidate = scan(&options.repository, options.head, providers).await?;
+        &candidate
+    };
+    let (mut sarif, blocked) = compare(&base, head)?;
     let mut fix_blocked = false;
     if let Some(path) = options.verify_remediation {
         let bytes = crate::input::read_limited(&path, 64 * 1024)?;
-        let check = verify_remediation(&base, &head, &bytes)?;
+        let check = verify_remediation(&base, head, &bytes)?;
         fix_blocked = check["passed"] != true;
         if fix_blocked {
             sarif["runs"][0]["results"].as_array_mut().unwrap().push(json!({
@@ -285,7 +292,7 @@ pub(crate) async fn run(options: Options, providers: &LocalProviders) -> Result<
             path.parent().context("expected an archive filename")?,
         )?;
         let mut tar = tar::Builder::new(file.as_file_mut());
-        for (name, snapshot) in [("base", &base), ("head", &head)] {
+        for (name, snapshot) in [("base", &base), ("head", head)] {
             let mut header = tar::Header::new_ustar();
             header.set_mode(0o600);
             header.set_size(snapshot.inventory.len() as u64);

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +45,7 @@ pub(crate) trait AdvisoryProvider {
 
     fn supports(&self, purl: &str) -> bool;
 
-    async fn scan(&self, purls: &[String]) -> Result<ScanReport>;
+    async fn scan(&self, purls: &BTreeSet<String>) -> Result<ScanReport>;
 
     async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>>;
 }
@@ -60,7 +61,7 @@ impl AdvisoryProvider for Osv {
         osv::supports_purl(purl)
     }
 
-    async fn scan(&self, purls: &[String]) -> Result<ScanReport> {
+    async fn scan(&self, purls: &BTreeSet<String>) -> Result<ScanReport> {
         osv::scan(purls).await
     }
 

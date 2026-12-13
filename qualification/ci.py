@@ -118,9 +118,12 @@ def qualify(binary, config, benchmark=False):
             record("A.S.E. fixed candidate gate")
             print(json.dumps({"database": run["properties"]["database"], "provider_version":run["properties"]["providerVersion"],
                               "direct_findings": reference, "measurements":measurements}))
-        unchanged = scan(head, head)
+        unchanged = scan(head, head, "--inventory-archive", repo / "same.tar")
         assert unchanged.returncode == 0, unchanged.stderr
-        assert json.loads(unchanged.stdout)["runs"][0]["results"] == []
+        same = json.loads(unchanged.stdout)["runs"][0]
+        assert same["results"] == []
+        with tarfile.open(repo / "same.tar", mode="r:") as inputs:
+            assert inputs.extractfile(f"base-{head}.cdx.json").read() == inputs.extractfile(f"head-{head}.cdx.json").read()
         unknown = scan(base, "a" * 40)
         assert unknown.returncode != 0 and not unknown.stdout
         print("Commit-scoped passive discovery, introduced advisory with SARIF manifest location, unchanged baseline and missing revision passed.")
