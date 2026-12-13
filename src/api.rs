@@ -299,30 +299,14 @@ async fn targets(State(app): State<Shared>) -> ApiResult<Vec<crate::store::Targe
     ))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Registration {
-    source: String,
-    name: Option<String>,
-    owner: Option<String>,
-    version: Option<String>,
-}
-
 async fn register(
     State(app): State<Shared>,
-    Json(input): Json<Registration>,
+    Json(input): Json<crate::enrollment::Registration>,
 ) -> ApiResult<crate::store::Target> {
-    let target = crate::register_inventory_target(
-        app.db.advisory(),
-        &input.source,
-        input.name.as_deref(),
-        input.owner.as_deref(),
-        input.version.as_deref(),
-        None,
-        false,
-    )
-    .await
-    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let target = input
+        .register(app.db.advisory(), None, false)
+        .await
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(Json(target))
 }
 
@@ -553,65 +537,26 @@ struct OfflineSchedule {
 }
 
 async fn schedule_offline(
-    State(app): State<Shared>,
-    Path(target): Path<i64>,
+    app: State<Shared>,
+    target: Path<i64>,
     Json(input): Json<OfflineSchedule>,
-) -> ApiResult {
-    if !(300..=604_800).contains(&input.every_seconds) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    let schedule = crate::ScheduleCommand::Set {
+) -> ApiResult<crate::store::schedule::EvaluationSchedule> {
+    set_schedule(
+        app,
         target,
-        every_seconds: input.every_seconds,
-        scan_grype: true,
-        refresh_inventory: false,
-        allow_source_lookup: false,
-        rematch: false,
-        allow_provider_upload: false,
-        allow_advisory_lookup: false,
-    };
-    Ok(Json(
-        crate::schedule::configure(app.db.advisory(), schedule)
-            .await
-            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
-    ))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ScheduleSettings {
-    every_seconds: u32,
-    #[serde(default)]
-    scan_grype: bool,
-    #[serde(default)]
-    refresh_inventory: bool,
-    #[serde(default)]
-    allow_source_lookup: bool,
-    #[serde(default)]
-    rematch: bool,
-    #[serde(default)]
-    allow_provider_upload: bool,
-    #[serde(default)]
-    allow_advisory_lookup: bool,
+        Json(crate::schedule::Settings::offline(input.every_seconds)),
+    )
+    .await
 }
 
 async fn set_schedule(
     State(app): State<Shared>,
     Path(target): Path<i64>,
-    Json(settings): Json<ScheduleSettings>,
-) -> ApiResult {
-    let command = crate::ScheduleCommand::Set {
-        target,
-        every_seconds: settings.every_seconds,
-        scan_grype: settings.scan_grype,
-        refresh_inventory: settings.refresh_inventory,
-        allow_source_lookup: settings.allow_source_lookup,
-        rematch: settings.rematch,
-        allow_provider_upload: settings.allow_provider_upload,
-        allow_advisory_lookup: settings.allow_advisory_lookup,
-    };
+    Json(settings): Json<crate::schedule::Settings>,
+) -> ApiResult<crate::store::schedule::EvaluationSchedule> {
     Ok(Json(
-        crate::schedule::configure(app.db.advisory(), command)
+        settings
+            .apply(app.db.advisory(), target)
             .await
             .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
     ))
@@ -619,7 +564,7 @@ async fn set_schedule(
 
 async fn pause(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
     Ok(Json(
-        crate::schedule::configure(app.db.advisory(), crate::ScheduleCommand::Pause { target })
+        crate::schedule::pause(app.db.advisory(), target)
             .await
             .map_err(stored)?,
     ))
