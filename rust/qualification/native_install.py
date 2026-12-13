@@ -212,14 +212,14 @@ if __name__ == "__main__":
             assert hashlib.sha256(sbom.read_bytes()).hexdigest() == candidate["sha256"][sbom.name]
             application, = [c for c in json.loads(sbom.read_bytes())["components"] if c["type"] == "application"]
             assert (application["name"], application["version"]) == ("ase", candidate["version"])
-        assert (root / "install" / "bin" / "ase-cve-binary-tool.py").is_file()
-        collectors = root / "install" / "rust" / "qualification"
-        assert (collectors / "runtime_native_collect.py").is_file()
-        assert (collectors / "runtime_php_release_index.json").is_file()
             notice_dirs = {path.name for path in (install / "third-party").iterdir() if path.is_dir()}
             libraries = [c for c in json.loads(sbom.read_bytes())["components"] if c["type"] == "library"]
             missing = {c["purl"] for c in libraries if f'{c["name"]}-{c["version"]}' not in notice_dirs}
             assert missing == set(candidate["components_without_notice_files"]), missing
             assert notice_dirs <= {f'{c["name"]}-{c["version"]}' for c in libraries}
             print(f"Verified manifest, checksum, SBOM and dependency notice inventory ({len(missing)} missing).", flush=True)
+        assert (root / "install" / "bin" / "ase-cve-binary-tool.py").is_file()
+        collectors = root / "install" / "rust" / "qualification"
+        assert (collectors / "runtime_native_collect.py").is_file()
+        assert (collectors / "runtime_php_release_index.json").is_file()
         qualify(root / "install" / args.binary.name, root, offline, args.verify_service, args.qualify_noble)

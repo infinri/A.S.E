@@ -45,8 +45,10 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("native=" + str(native).lower(), file=output)
           PY
-      - name: Validate packaged operator guides
-        run: python3 rust/qualification/package_guides.py
+      - name: Validate qualification scripts and packaged operator guides
+        run: |
+          python3 -m compileall -q rust/qualification
+          python3 rust/qualification/package_guides.py
 
   legacy:
     uses: ./.github/workflows/ci.yml
