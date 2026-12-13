@@ -86,12 +86,16 @@ class GitHub:
         require(matches(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", self.repo), "Invalid repository")
         self.repo_url = f"https://api.github.com/repos/{self.repo}"
         self.issues = f"{self.repo_url}/issues"
+        self.p0_label = route.get("p0_label")
+        require(self.p0_label is None or matches(r"[A-Za-z0-9][A-Za-z0-9 :._-]{0,49}", self.p0_label),
+                "Invalid GitHub priority label")
         self.http = Http(f"Bearer {token}")
 
-    def create(self, title, body, marker):
-        issue = self.http.request("POST", self.issues, {
-            "title": title, "body": f"{body}\n\n{marker_line(marker)}",
-        })
+    def create(self, title, body, marker, priority):
+        payload = {"title": title, "body": f"{body}\n\n{marker_line(marker)}"}
+        if priority == "P0" and self.p0_label:
+            payload["labels"] = [self.p0_label]
+        issue = self.http.request("POST", self.issues, payload)
         return str(issue["number"])
 
     def get(self, issue, marker):
@@ -125,21 +129,26 @@ class Jira:
         require(all(matches(r"[1-9][0-9]{0,18}", route.get(name)) for name in names), "Jira mappings must be numeric IDs")
         require(route["closed_state"] != route["reopened_state"], "Jira workflow states must differ")
         self.route = route
+        require("p0_priority" not in route or matches(r"[1-9][0-9]{0,18}", route["p0_priority"]),
+                "Invalid Jira priority ID")
         self.issues = f"https://{host}/rest/api/3/issue"
         user = secret(route["user_env"])
         require(":" not in user, "Invalid Jira account email")
         auth = base64.b64encode(f"{user}:{token}".encode()).decode()
         self.http = Http(f"Basic {auth}")
 
-    def create(self, title, body, marker):
+    def create(self, title, body, marker, priority):
         description = {"version": 1, "type": "doc", "content": [
             {"type": "paragraph", "content": [{"type": "text", "text": line}]}
             for line in body.splitlines() if line
         ]}
-        issue = self.http.request("POST", self.issues, {"fields": {
+        fields = {
             "project": {"key": self.project}, "issuetype": {"id": self.route["issue_type"]},
             "summary": title, "description": description, "labels": [marker],
-        }})
+        }
+        if priority == "P0" and self.route.get("p0_priority"):
+            fields["priority"] = {"id": self.route["p0_priority"]}
+        issue = self.http.request("POST", self.issues, {"fields": fields})
         return issue["key"]
 
     def get(self, issue, marker):
@@ -184,10 +193,10 @@ class Linear:
         require(not result.get("errors") and isinstance(result.get("data"), dict), "Linear rejected the GraphQL request")
         return result["data"]
 
-    def create(self, title, body, marker):
+    def create(self, title, body, marker, priority):
         result = self.graphql(
             "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id } } }",
-            {"input": {"teamId": self.team, "title": title,
+            {"input": {"teamId": self.team, "title": title, "priority": 1 if priority == "P0" else 2,
                        "description": f"{body}\n\n{marker_line(marker)}"}},
         )["issueCreate"]
         require(result["success"], "Linear did not confirm issue creation")
@@ -275,7 +284,7 @@ def reconcile(db, adapter, marker, occurrence, priority, adopt=None):
         f"Advisory {advisory}\nPackage `{purl}`\n"
         f"ASE occurrence {occurrence['id']}\nEvaluation {occurrence['last_match_evaluation_id']}"
     )
-    issue = adapter.create(title, body, marker)
+    issue = adapter.create(title, body, marker, priority)
     adapter.get(issue, marker)
     with db:
         db.execute("UPDATE tickets SET remote_id = ? WHERE binding = ?", (issue, marker))

@@ -268,11 +268,13 @@ target = 1
 destination = "security"
 provider = "github"
 repository = "example/security-triage"
+p0_label = "priority: high"
 token_env = "ASE_GITHUB_TICKET_TOKEN"
 ```
 
 Assign your own stable UUID to the installation. Use a dedicated token
-with write access for issues in the configured repository. For Jira Cloud,
+with write access for issues in the configured repository. The optional
+`p0_label` must name an existing label. For Jira Cloud,
 replace the provider-specific fields with the following:
 
 ```toml
@@ -280,6 +282,7 @@ provider = "jira"
 host = "example.atlassian.net"
 project = "SEC"
 issue_type = "10001"
+p0_priority = "1"
 closed_transition = "31"
 reopened_transition = "41"
 closed_state = "10003"
@@ -288,7 +291,7 @@ user_env = "ASE_JIRA_TICKET_EMAIL"
 token_env = "ASE_JIRA_TICKET_TOKEN"
 ```
 
-Use the actual issue type, transition and status IDs from the project
+Use the actual issue type, optional P0 priority, transition and status IDs from the project
 workflow. The configured transition must be available from the issue's
 current status and lead to the configured destination status. For Linear,
 use a dedicated personal API key allowed to create and update issues on
@@ -302,7 +305,8 @@ reopened_state = "33333333-3333-4333-8333-333333333333"
 token_env = "ASE_LINEAR_TICKET_TOKEN"
 ```
 
-Use the actual Linear team and workflow state UUIDs. The helper rejects
+Use the actual Linear team and workflow state UUIDs. New Linear P0 issues
+use Urgent priority and P1 issues use High. The helper rejects
 redirects and validates ticket identity and the ASE binding before it
 changes state.
 
@@ -316,7 +320,8 @@ Preview makes no tracker calls and requires no tracker credentials. Add
 `--apply` to create or synchronize issues, then schedule that same command.
 Creation requires an observed routed occurrence without an active
 exception. The helper closes or reopens an existing bound issue only
-when ASE supplies a new verified remediation episode. A skipped or
+when ASE supplies a new verified remediation episode. The helper preserves
+operator priority changes on existing issues. A skipped or
 incomplete scan never closes a ticket. Each status change is confirmed
 against the provider and applied once per episode and lifecycle state.
 

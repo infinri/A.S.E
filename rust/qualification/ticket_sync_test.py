@@ -18,7 +18,7 @@ class FakeTracker:
         self.history = []
         self.lose_create_response = False
 
-    def create(self, title, body, marker):
+    def create(self, title, body, marker, priority):
         self.history.append(("create", marker))
         if self.lose_create_response:
             raise tickets.TicketError("simulated lost response")
@@ -85,11 +85,12 @@ class Reconciliation(unittest.TestCase):
 class RemoteContracts(unittest.TestCase):
     def test_github_updates_only_bound_issues(self):
         with patch.object(tickets, "Http") as http:
-            tracker = tickets.GitHub({"repository": "example/project"}, "token")
+            tracker = tickets.GitHub({"repository": "example/project", "p0_label": "priority: high"}, "token")
             entry = {"number": 7, "repository_url": tracker.repo_url, "state": "open",
                      "body": tickets.marker_line("binding")}
             http.return_value.request.side_effect = [{"number": 7}, entry, {}, entry | {"state": "closed"}]
-            self.assertEqual(tracker.create("title", "body", "binding"), "7")
+            self.assertEqual(tracker.create("title", "body", "binding", "P0"), "7")
+            self.assertEqual(http.return_value.request.call_args.args[2]["labels"], ["priority: high"])
             tracker.transition("7", "binding", True)
             self.assertEqual(http.return_value.request.call_args_list[2].args[2],
                              {"state": "closed", "state_reason": "completed"})
@@ -100,7 +101,7 @@ class RemoteContracts(unittest.TestCase):
     def test_jira_checks_available_transition_and_project(self):
         route = {"host": "example.atlassian.net", "project": "SEC", "issue_type": "1",
                  "closed_transition": "7", "closed_state": "4", "reopened_transition": "8",
-                 "reopened_state": "2", "user_env": "ASE_TEST_JIRA_USER"}
+                 "reopened_state": "2", "p0_priority": "1", "user_env": "ASE_TEST_JIRA_USER"}
         with patch.object(tickets, "Http") as http, patch.dict("os.environ", {"ASE_TEST_JIRA_USER": "a@example.com"}):
             tracker = tickets.Jira(route, "token")
             def entry(status):
@@ -108,7 +109,8 @@ class RemoteContracts(unittest.TestCase):
             http.return_value.request.side_effect = [
                 {"key": "SEC-1"}, entry("2"), {"transitions": [{"id": "7", "to": {"id": "4"}}]}, {}, entry("4"),
             ]
-            self.assertEqual(tracker.create("title", "body", "binding"), "SEC-1")
+            self.assertEqual(tracker.create("title", "body", "binding", "P0"), "SEC-1")
+            self.assertEqual(http.return_value.request.call_args.args[2]["fields"]["priority"], {"id":"1"})
             tracker.transition("SEC-1", "binding", True)
             http.return_value.request.side_effect = [entry("4"), {"transitions": [{"id": "8", "to": {"id": "9"}}]}]
             with self.assertRaises(tickets.TicketError):
@@ -126,7 +128,8 @@ class RemoteContracts(unittest.TestCase):
                 entry(opened), {"data": {"issueUpdate": {"success": True}}}, entry(closed),
                 {"errors": [{"message": "unauthorized"}]},
             ]
-            self.assertEqual(tracker.create("title", "body", "binding"), issue)
+            self.assertEqual(tracker.create("title", "body", "binding", "P0"), issue)
+            self.assertEqual(http.return_value.request.call_args.args[2]["variables"]["input"]["priority"], 1)
             tracker.transition(issue, "binding", True)
             with self.assertRaises(tickets.TicketError):
                 tracker.transition(issue, "binding", False)
