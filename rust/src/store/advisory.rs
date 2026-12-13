@@ -34,6 +34,33 @@ impl<'a> From<&'a MysqlInventory> for AdvisoryStore<'a> {
 }
 
 impl AdvisoryStore<'_> {
+    pub(crate) async fn notification_scan(
+        self,
+        target: i64,
+        evaluation: i64,
+    ) -> Result<Option<(String, Vec<u8>, i64, Vec<u8>)>> {
+        macro_rules! query {
+            ($store:expr, $where:literal) => {
+                sqlx::query_as(concat!(
+                    "SELECT s.provider, s.report, s.snapshot_id, e.report
+                     FROM advisory_evaluations e
+                     JOIN provider_scans s ON s.id = e.scan_id
+                     JOIN inventory_snapshots i ON i.id = s.snapshot_id ",
+                    $where
+                ))
+                .bind(target)
+                .bind(evaluation)
+                .fetch_optional(&$store.pool)
+                .await?
+            };
+        }
+        Ok(match self {
+            Self::Sqlite(store) => query!(store, "WHERE i.target_id = ? AND e.id = ?"),
+            Self::Postgres(store) => query!(store, "WHERE i.target_id = $1 AND e.id = $2"),
+            Self::Mysql(store) => query!(store, "WHERE i.target_id = ? AND e.id = ?"),
+        })
+    }
+
     pub async fn risk_history(self, target: i64, after: i64) -> Result<serde_json::Value> {
         use futures_util::TryStreamExt;
         use serde_json::{Value, json};

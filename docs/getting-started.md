@@ -119,3 +119,31 @@ For a foreground-only installation, close both processes and remove the extracte
 ## Where to go next
 
 [Dashboard and API](rebuild/monitoring.md) · [Private repositories and images](rebuild/discovery-sources.md) · [Backup and recovery](rebuild/server-backup.md) · [Development acceptance](rebuild/development-testing.md) · [All documentation](README.md)
+
+## Optional Linux Docker Compose setup
+
+The source checkout includes a Linux Docker Compose stack for the standalone
+worker and loopback dashboard. Use a dedicated local directory for state and
+mount only a trusted project directory. The dashboard shares the Linux host's
+network namespace so A.S.E. can keep its existing IPv4 loopback binding.
+
+From a reviewed checkout, as a non-root operator:
+
+```sh
+export ASE_UID="$(id -u)" ASE_GID="$(id -g)"
+export ASE_STATE_DIR="$PWD/ase-compose-state"
+export ASE_TARGET_DIR="/absolute/path/to/trusted/project"
+export ASE_TOKEN_FILE="$PWD/ase-compose-token.env"
+install -d -m 700 "$ASE_STATE_DIR"
+(umask 077; set -C; openssl rand -hex 32 > "$ASE_TOKEN_FILE")
+docker compose up -d --build
+docker compose exec worker ase add /targets --owner platform --monitor-local
+docker compose exec worker ase doctor
+```
+
+The first startup downloads verified providers and the vulnerability catalog.
+Use `docker compose logs setup worker` to check startup. Open
+`http://127.0.0.1:8787` and enter the operator token from the file. Keep the
+token private. Use `ASE_PORT` if port 8787 is already in use. On later starts,
+Compose reuses the profile and database. Stop the stack before taking and
+verifying a SQLite backup.

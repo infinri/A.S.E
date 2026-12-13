@@ -799,6 +799,7 @@ mod tests {
             modified: "".into(),
             withdrawn: None,
             severity: vec![],
+            published_fixes: Default::default(),
         };
         let run = |a: &Advisory, i: &Value| -> Result<_> {
             let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
@@ -872,6 +873,7 @@ mod tests {
             modified: "".into(),
             withdrawn: None,
             severity: vec![],
+            published_fixes: Default::default(),
         };
         let assess = |reachability: Option<&Value>| -> Result<_> {
             let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;

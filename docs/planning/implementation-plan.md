@@ -20,7 +20,7 @@ WS1 Install Dependency-Track (host, ops task)
 
 ## WS1: Install Dependency-Track
 
-Ops task, not code. Follow [docs/dependency-track-install.md](../dependency-track-install.md):
+Ops task, not code. Follow [docs/dependency-track-install.md](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/dependency-track-install.md):
 postgres:18-alpine, apiserver and frontend 5.0.0 containers, localhost-bound ports,
 reverse proxy per infra standard, nightly pg_dump cron, browser bootstrap (admin
 password, `automation` team with BOM_UPLOAD + PROJECT_CREATION_UPLOAD only, API key,

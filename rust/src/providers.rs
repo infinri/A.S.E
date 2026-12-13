@@ -26,6 +26,8 @@ pub struct Advisory {
     pub modified: String,
     pub withdrawn: Option<String>,
     pub severity: Vec<AdvisorySeverity>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub published_fixes: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]

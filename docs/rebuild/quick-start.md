@@ -21,6 +21,13 @@ target/release/ase --database ./ase.db inventory --target 1
 target/release/ase --database ./ase.db inventory --target 1 --raw > exported.cdx.json
 ```
 
+Syft remains the default for managed discovery. If your build already provides
+a CycloneDX JSON SBOM from cdxgen or another generator, import that file with
+`ase import ./bom.json --target 1 --context declared`. Use the matching
+registered target. For example, run `cdxgen -o bom.json /path/to/project` in
+your approved build environment and pass the produced file to ASE. Generator
+coverage depends on its input and configuration.
+
 Replace `1` with the ID returned by `add`. Import detects CycloneDX JSON
 and SPDX 2.3 JSON from the document header.
 Registration stores the target identifier and owner. For an existing local

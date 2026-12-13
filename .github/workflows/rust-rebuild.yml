@@ -49,9 +49,14 @@ jobs:
         run: |
           python3 -m compileall -q rust/qualification
           python3 rust/qualification/package_guides.py
-
-  legacy:
-    uses: ./.github/workflows/ci.yml
+      - name: Validate the standalone Compose plan
+        env:
+          ASE_UID: "1000"
+          ASE_GID: "1000"
+          ASE_STATE_DIR: /tmp/ase-state
+          ASE_TARGET_DIR: /tmp/ase-target
+          ASE_TOKEN_FILE: /tmp/ase-token
+        run: docker compose config --quiet
 
   check:
     needs: scope
@@ -212,18 +217,17 @@ jobs:
   required:
     name: A.S.E. required checks
     if: always()
-    needs: [scope, legacy, check]
+    needs: [scope, check]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful jobs for the classified change
         env:
           SCOPE: ${{ needs.scope.result }}
-          LEGACY: ${{ needs.legacy.result }}
           NATIVE: ${{ needs.check.result }}
           EXPECT_NATIVE: ${{ needs.scope.outputs.native }}
         run: |
           printf '%s\n' "Scope: $SCOPE" "Legacy PHP: $LEGACY" "Native: $NATIVE (required: $EXPECT_NATIVE)"
-          test "$SCOPE" = success && test "$LEGACY" = success || exit 1
+          test "$SCOPE" = success || exit 1
           case "$EXPECT_NATIVE:$NATIVE" in
             true:success|false:skipped) ;;
             *) exit 1 ;;

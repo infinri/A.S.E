@@ -220,3 +220,32 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
 ```
 
 All four synthetic receipts passed on Linux. Hosted acceptance still needs the Slack incoming webhook for a test channel, Teams workflow URL and hostname for a test channel, a verified SMTP relay account and access to the recipient inbox, and a controlled HTTPS endpoint with request logs and a configurable 429 response. Use the hosted procedure above and retain redacted receiver timestamps and delivery identifiers.
+
+## Finding context and ticket handoff
+
+Set `include_findings = true` on an approved Slack, Teams or generic HTTPS
+destination to share a sample from the exact scan attached to an evaluation.
+The default keeps the existing minimal payload. The sample includes the
+advisory, affected package/version, a published fix when matching OSV advisory evidence or a single supported
+direct Grype match supplies one, and a dependency path when the snapshot's
+graph shows it. Follow the advisory or the saved evaluation for full evidence.
+The sample can include packages other than those that triggered the priority
+route. Review the destination's data access before enabling it.
+
+A ticket relay can consume the generic HTTPS payload and use
+`Idempotency-Key` to deduplicate delivery retries. Use a separate persisted
+ticket key for the complete advisory occurrence, including the ASE
+installation, target, provider, and package identity. Fetch and validate
+the full scoped finding before creating a ticket. Treat each item's priority
+separately because an evaluation-level priority applies to the delivery.
+
+| Tracker | Mapping for an approved relay |
+| --- | --- |
+| GitHub Issues | Bind the issue to an ASE occurrence and use the existing `sync-ticket` workflow for its verified-remediation label. |
+| Jira | Map owner to project, advisory and package to summary, and the saved evaluation to a linked reference. |
+| Linear | Map owner to team, advisory and package to title, and the saved evaluation to a linked reference. |
+
+Only change ticket state after checking for a verified remediation or
+reopening episode. Preserve detection, ownership, fix evidence, deployment
+identity and timestamps for audit. A missing finding or failed scan supplies
+no closure evidence. Jira and Linear mappings are for an external relay.

@@ -445,6 +445,7 @@ mod tests {
                     modified: finding.modified.clone(),
                     withdrawn: None,
                     severity: vec![],
+                    published_fixes: Default::default(),
                 })
                 .collect())
         }
