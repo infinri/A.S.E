@@ -127,10 +127,28 @@ python3 rust/qualification/ci.py target/debug/ase --config /absolute/path/to/pro
 ## Required master check
 
 The stable check is **A.S.E. required checks**, supplied by GitHub Actions.
-It requires package guide verification on every PR targeting master. A PR containing only the listed documentation and image paths can
-skip the native matrix. Unclassified or empty diffs require the matrix.
-Every push to master performs the full five-profile run. Only a successful
-matrix can satisfy a change that requires native checks.
+Every PR verifies package guides, CI classification, ticket fixtures, and
+Compose configuration. The check then requires the coverage below on the
+proposed merge result.
+
+| Change | Coverage |
+| --- | --- |
+| Documentation and images | Package and syntax preflight |
+| Ordinary code or test changes | Locked Rust tests on Linux x64, Apple silicon macOS, and Windows x64. Linux runs formatting, Clippy, and the portable qualification fixtures. All three run authorization and organization isolation fixtures. |
+| Packaging, signing, lockfile, migration, or qualification-workflow changes | Five native profiles with native packages, provider installation, service restart, signed upgrade and restore, and qualification receipts. |
+| Push to master | Full verification on the exact integration commit. |
+| Manual qualification | Full verification on the selected ref. Supply the full SHA of the previous reviewed revision as the baseline for upgrade and restore. |
+
+The Compose smoke workflow checks container and application inputs. It runs
+independently of the native matrix. Both PR workflows cancel superseded runs
+for the same pull request.
+
+The [baseline run](https://github.com/infinri/A.S.E/actions/runs/49059585761)
+took 32m 35s on Intel macOS and 27m 18s on Windows, excluding queue time. On
+Intel macOS, candidate packaging and signed upgrade consumed 16m 10s
+combined. Ordinary PRs skip those release builds, and the dedicated repeat
+of the existing base commit's Rust suite was removed. Record new wall times
+on a normal code PR before setting a timing target.
 
 Before enforcing the rule, verify the check on a branch with an intentional
 failing job and on a documentation-only PR. In a master branch ruleset,
