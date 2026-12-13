@@ -67,9 +67,13 @@ fn table<'a>(document: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn Tab
         .context("invalid profile section")
 }
 
-fn describe(config: &Config, bytes: &[u8]) -> Value {
+pub(crate) fn revision(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn describe(config: &Config, revision: &str) -> Value {
     json!({
-        "revision": format!("{:x}", Sha256::digest(bytes)),
+        "revision": revision,
         "trusted": config.worker.trusted_local_providers,
         "providers": {
             "syft": config.providers.configured_executable(LocalProvider::Syft).is_some(),
@@ -79,15 +83,6 @@ fn describe(config: &Config, bytes: &[u8]) -> Value {
         "routes": config.notification_routes,
         "destinations": config.notifications.keys().collect::<Vec<_>>()
     })
-}
-
-pub fn show(path: &Path, active: Option<&Config>) -> Result<Value> {
-    let bytes = crate::input::read_limited(path, MAX_CONFIG_BYTES)?;
-    let config = Config::parse(&bytes, path)?;
-    if let Some(active) = active {
-        config.check_database(active)?;
-    }
-    Ok(describe(&config, &bytes))
 }
 
 fn apply(document: &mut DocumentMut, config: &Config, change: Change) -> Result<()> {
@@ -168,7 +163,7 @@ pub fn update(
     }
     if let Some(expected) = expected {
         ensure!(
-            expected == format!("{:x}", Sha256::digest(&bytes)),
+            expected == revision(&bytes),
             Conflict("profile changed; refresh and retry")
         );
     }
@@ -176,7 +171,7 @@ pub fn update(
         .parse::<DocumentMut>()
         .map_err(|_| anyhow::anyhow!("invalid profile"))?;
     match command {
-        ProfileCommand::Show => return Ok(describe(&config, &bytes)),
+        ProfileCommand::Show => return Ok(describe(&config, &revision(&bytes))),
         ProfileCommand::Manage(change) => apply(&mut document, &config, change)?,
         ProfileCommand::Bind {
             provider,
@@ -214,7 +209,7 @@ pub fn update(
     temp.write_all(&bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path)?;
-    Ok(describe(&config, &bytes))
+    Ok(describe(&config, &revision(&bytes)))
 }
 
 #[cfg(windows)]
@@ -248,7 +243,8 @@ fn preserve_access_rules(source: &Path, staged: &Path) -> Result<()> {
 
 pub fn execute(path: &Path, command: ProfileCommand) -> Result<Value> {
     if matches!(command, ProfileCommand::Show) {
-        show(path, None)
+        let bytes = crate::input::read_limited(path, MAX_CONFIG_BYTES)?;
+        Ok(describe(&Config::parse(&bytes, path)?, &revision(&bytes)))
     } else {
         update(path, None, None, command)
     }

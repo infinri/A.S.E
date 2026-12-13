@@ -2280,10 +2280,30 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(current, cleared);
-    assert!(
-        fs::read_to_string(dir.join("profile.toml"))
-            .unwrap()
-            .contains("# Keep the operator's note")
+    let path = dir.join("profile.toml");
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("# Keep the operator's note"));
+    // Equal-length edits must invalidate a warm cache, including parse failures.
+    let edited = contents.replace("[notifications.release]", "[notifications.updated]");
+    assert_ne!(edited, contents);
+    fs::write(&path, &edited).unwrap();
+    let read_profile = || client.get(&settings).bearer_auth(token).send();
+    let refreshed: Value = read_profile().await.unwrap().json().await.unwrap();
+    assert_eq!(refreshed["destinations"], json!(["updated"]));
+    assert_eq!(
+        refreshed["revision"],
+        format!("{:x}", Sha256::digest(&edited))
+    );
+    fs::write(
+        &path,
+        edited.replace("[notifications.updated]", "[notifications.updated!"),
+    )
+    .unwrap();
+    assert_eq!(read_profile().await.unwrap().status(), 500);
+    fs::write(&path, contents).unwrap();
+    assert_eq!(
+        read_profile().await.unwrap().json::<Value>().await.unwrap(),
+        cleared
     );
     let registration = format!("{url}/api/targets");
     let declaration = json!({"source":"openssl","version":"3.0","owner":"platform"});
