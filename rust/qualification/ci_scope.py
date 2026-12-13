@@ -4,8 +4,8 @@ import os
 import subprocess
 
 
-PR_RUNNERS = ("ubuntu-24.04", "windows-latest")
-FULL_RUNNERS = (*PR_RUNNERS, "ubuntu-24.04-arm", "macos-latest", "macos-15-intel")
+PR_RUNNERS = ("ubuntu-24.04", "windows-latest", "macos-latest", "macos-15-intel")
+FULL_RUNNERS = (*PR_RUNNERS, "ubuntu-24.04-arm")
 ROOT_GUIDES = {
     b"README.md", b"CHANGELOG.md", b"HANDBOOK.md",
     b"CONTRIBUTING.md", b"CODE_OF_CONDUCT.md", b"SECURITY.md",
