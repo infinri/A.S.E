@@ -214,22 +214,14 @@ struct InventoryPolicyArgs {
 
 #[derive(clap::Args)]
 struct AddArgs {
-    /// Existing local path or a source identifier.
-    source: String,
+    #[command(flatten)]
+    registration: enrollment::Registration,
     /// Approve hourly local inventory refresh and offline Grype scans of this trusted path.
     #[arg(long, conflicts_with = "version")]
     monitor_local: bool,
-    /// Register this product and version as declared infrastructure inventory.
-    #[arg(long, conflicts_with = "source_kind")]
-    version: Option<String>,
     /// Require and register this kind of local source.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, conflicts_with = "version")]
     source_kind: Option<SourceKind>,
-    /// Short display name. Defaults to the source identifier.
-    #[arg(long)]
-    name: Option<String>,
-    #[arg(long)]
-    owner: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -549,6 +541,7 @@ fn print_json(value: &impl Serialize) -> Result<()> {
 
 // Check permission before profile discovery or opening any database.
 fn check_consent(command: &Command) -> Result<()> {
+    const SCHEDULE_CONSENT: &str = "authorize public advisory lookups with --allow-advisory-lookup or explicitly select local provider work";
     match command {
         Command::Scan(ScanArgs {
             provider: ScanProvider::Osv,
@@ -609,23 +602,17 @@ fn check_consent(command: &Command) -> Result<()> {
             bail!("authorize public advisory lookups with --allow-advisory-lookup");
         }
         Command::Schedule {
-            command:
-                ScheduleCommand::Set {
-                    allow_advisory_lookup: false,
-                    scan_grype: false,
-                    refresh_inventory: false,
-                    ..
-                },
+            command: ScheduleCommand::Set { settings, .. },
+        } if !settings.has_action() => {
+            bail!(SCHEDULE_CONSENT);
         }
-        | Command::RunDue(RunDueArgs {
+        Command::RunDue(RunDueArgs {
             allow_advisory_lookup: false,
             trusted_local_providers: false,
             refresh_source: None,
             ..
         }) => {
-            bail!(
-                "authorize public advisory lookups with --allow-advisory-lookup or explicitly select local provider work"
-            );
+            bail!(SCHEDULE_CONSENT);
         }
         Command::Notify {
             command:
@@ -763,16 +750,16 @@ async fn run(cli: Cli) -> Result<()> {
         return print_json(&serde_json::json!({"snapshot":snapshot, "evidence":report}));
     }
     if let Command::Add(AddArgs {
-        source,
-        version: None,
+        registration,
         source_kind: None,
         monitor_local,
         ..
     }) = &mut command
+        && registration.version.is_none()
         && !*monitor_local
         && config.worker.trusted_local_providers
     {
-        *monitor_local = onboarding::offer_monitor(source)?;
+        *monitor_local = onboarding::offer_monitor(&registration.source)?;
     }
     if let Command::InventoryPolicy(InventoryPolicyArgs {
         gate,
@@ -1118,16 +1105,6 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
     }
 }
 
-fn target_name<'a>(source: &'a str, name: Option<&'a str>, owner: Option<&str>) -> Result<&'a str> {
-    let name = name.unwrap_or(source);
-    ensure!(!name.trim().is_empty(), "target name is required");
-    ensure!(!source.trim().is_empty(), "target source is required");
-    if let Some(owner) = owner {
-        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
-    }
-    Ok(name)
-}
-
 fn print_inventory(snapshot: Snapshot, input: &[u8], raw: bool) -> Result<()> {
     if raw {
         io::stdout().lock().write_all(input)?;
@@ -1146,65 +1123,13 @@ fn print_inventory(snapshot: Snapshot, input: &[u8], raw: bool) -> Result<()> {
     })
 }
 
-async fn register_inventory_target(
-    store: AdvisoryStore<'_>,
-    source: &str,
-    name: Option<&str>,
-    owner: Option<&str>,
-    version: Option<&str>,
-    source_kind: Option<SourceKind>,
-    monitor_local: bool,
-) -> Result<store::Target> {
-    let name = target_name(source, name, owner)?;
-    let declaration;
-    let (recorded, registration) = if let Some(version) = version {
-        declaration = discovery_sources::declaration(source, version)?;
-        (
-            format!("technology:{source}"),
-            store::Registration::Declaration(&declaration),
-        )
-    } else if monitor_local {
-        let recorded =
-            discovery::registration_source(source, Some(source_kind.unwrap_or_default()))?;
-        (
-            recorded,
-            store::Registration::LocalMonitor(crate::runtime::unix_seconds()?),
-        )
-    } else {
-        let recorded = if source_kind.is_none()
-            && let Some(remote) = discovery_sources::registered_remote(source)?
-        {
-            remote
-        } else {
-            discovery::registration_source(source, source_kind)?
-        };
-        (recorded, store::Registration::Target)
-    };
-    store
-        .register_target(name, &recorded, owner, registration)
-        .await
-}
-
 async fn run_inventory(command: Command, store: AdvisoryStore<'_>) -> Result<()> {
     match command {
-        Command::Add(AddArgs {
-            source,
-            version,
-            source_kind,
-            monitor_local,
-            name,
-            owner,
-        }) => print_json(
-            &register_inventory_target(
-                store,
-                &source,
-                name.as_deref(),
-                owner.as_deref(),
-                version.as_deref(),
-                source_kind,
-                monitor_local,
-            )
-            .await?,
+        Command::Add(args) => print_json(
+            &args
+                .registration
+                .register(store, args.source_kind, args.monitor_local)
+                .await?,
         ),
         Command::AddBatch { file, owner } => {
             print_json(&store::bulk::register(store, &file, owner.as_deref()).await?)

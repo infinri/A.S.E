@@ -2410,26 +2410,60 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         assert_eq!(response.status(), expected);
     }
     let schedule_url = format!("{registration}/{registered_id}/schedule");
-    for (options, expected) in [
-        (json!({"every_seconds":299,"scan_grype":true}), 422),
+    let offline_url = format!("{schedule_url}/offline");
+    for (url, options, expected) in [
         (
+            &registration,
+            json!({"source":"demo","monitor_local":true}),
+            422,
+        ),
+        (
+            &registration,
+            json!({"source":"demo","source_kind":"directory"}),
+            422,
+        ),
+        (
+            &schedule_url,
+            json!({"every_seconds":299,"scan_grype":true}),
+            422,
+        ),
+        (
+            &schedule_url,
             json!({"every_seconds":3600,"scan_grype":true,"allow_provider_upload":true}),
             422,
         ),
         (
+            &schedule_url,
             json!({"every_seconds":3600,"scan_grype":true,"allow_source_lookup":true}),
             422,
         ),
-        (json!({"every_seconds":3600,"scan_grype":true}), 200),
+        (
+            &schedule_url,
+            json!({"every_seconds":3600,"scan_grype":true}),
+            200,
+        ),
+        (
+            &offline_url,
+            json!({"every_seconds":3600,"allow_provider_upload":true}),
+            422,
+        ),
+        (&offline_url, json!({"every_seconds":3600}), 200),
     ] {
         let response = client
-            .post(&schedule_url)
+            .post(url)
             .bearer_auth(token)
             .json(&options)
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), expected);
+        assert_eq!(response.status(), expected, "{url} {options}");
+        if expected == 200 {
+            let schedule = response.json::<Value>().await.unwrap();
+            assert_eq!(schedule["scan_grype"], true);
+            assert_eq!(schedule["refresh_inventory"], false);
+            assert_eq!(schedule["evaluate_osv"], false);
+            assert!(schedule["rematch_observation_id"].is_null());
+        }
     }
     let declared: Value = client
         .get(format!("{registration}/{registered_id}/inventory"))
