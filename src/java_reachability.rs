@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::inventory::{Component, usable_purl};
-use crate::store::{Snapshot, advisory::AdvisoryStore, java_reachability as storage};
+use crate::deployed_reachability::{
+    Artifact, Selector, digest_valid, read_signed, selected, show_selected, verify_inventory,
+};
+use crate::inventory::usable_purl;
+use crate::store::{advisory::AdvisoryStore, java_reachability as storage};
 
 const WALA_LIBRARIES: &[(&str, &str)] = &[
     (
@@ -114,41 +117,6 @@ struct Deployment {
     builder_key: String,
 }
 
-#[derive(Args, Deserialize)]
-pub struct Selector {
-    #[arg(long)]
-    pub(crate) advisory: String,
-    #[arg(long)]
-    pub(crate) purl: String,
-}
-
-impl Selector {
-    pub(crate) fn validate_advisory(&self) -> Result<()> {
-        ensure!(
-            (1..=128).contains(&self.advisory.len())
-                && self
-                    .advisory
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
-            "expected an exact advisory identifier"
-        );
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<()> {
-        self.validate_advisory()?;
-        exact_maven(&self.purl)
-    }
-
-    pub(crate) fn digest(&self) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        hash.update(&self.advisory);
-        hash.update([0]);
-        hash.update(&self.purl);
-        hash.finalize().into()
-    }
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Method {
@@ -166,13 +134,6 @@ struct Mapping {
     library_sha256: String,
     advisory_reference: String,
     methods: Vec<Method>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Artifact {
-    pub(crate) purl: String,
-    pub(crate) sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -210,10 +171,6 @@ fn class_name(value: &str) -> bool {
         })
 }
 
-pub(crate) fn digest_valid(digest: &str) -> bool {
-    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 fn method_valid(method: &Method) -> bool {
     class_name(&method.owner)
         && (1..=128).contains(&method.name.len())
@@ -228,42 +185,6 @@ fn method_valid(method: &Method) -> bool {
             .descriptor
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"()[]/$;_".contains(&b))
-}
-
-pub(crate) fn read_signed<T: serde::de::DeserializeOwned>(
-    document: &Path,
-    signature: &Path,
-    pinned_key: &str,
-) -> Result<(T, Value)> {
-    let bytes = crate::input::read_limited(document, 128 * 1024)?;
-    let signature = crate::input::read_limited(signature, 64)?;
-    let signer = crate::vex::authenticate(&bytes, pinned_key, &signature)
-        .context("could not verify signed Java reachability evidence")?;
-    Ok((
-        serde_json::from_slice(&bytes)?,
-        json!({
-            "signer_sha256":signer,
-            "public_key":pinned_key.to_ascii_lowercase(),
-            "signature_hex":signature.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
-            "document_sha256":format!("{:x}", Sha256::digest(&bytes)),
-            "document":std::str::from_utf8(&bytes)?,
-
-        }),
-    ))
-}
-
-pub(crate) fn inventory_identifies(component: &Component, artifact: &Artifact) -> bool {
-    if component.purl.as_deref() != Some(artifact.purl.as_str()) {
-        return false;
-    }
-    let mut sha256 = component
-        .hashes
-        .iter()
-        .filter(|h| h.algorithm.eq_ignore_ascii_case("SHA-256"));
-    sha256
-        .next()
-        .is_some_and(|h| h.value.eq_ignore_ascii_case(&artifact.sha256))
-        && sha256.next().is_none()
 }
 
 fn stage(path: &Path, dest: &Path, expected: &str, limit: usize) -> Result<()> {
@@ -397,14 +318,6 @@ async fn analyze(
         evidence["runtime_classpath"] = runtime_views;
     }
     Ok(evidence)
-}
-
-pub(crate) async fn selected(store: AdvisoryStore<'_>, target: i64) -> Result<Option<Snapshot>> {
-    ensure!(target > 0, "expected a positive target ID");
-    Ok(store
-        .current_snapshot(target)
-        .await?
-        .filter(|snapshot| snapshot.provenance.context == "deployed"))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -683,7 +596,8 @@ async fn record(
         advisory: mapping.advisory.clone(),
         purl: mapping.purl.clone(),
     };
-    selector.validate()?;
+    selector.validate_advisory()?;
+    exact_maven(&selector.purl)?;
     ensure!(
         (1..=64).contains(&mapping.methods.len())
             && mapping.methods.iter().all(method_valid)
@@ -731,27 +645,7 @@ async fn record(
         .context("verified attribution does not identify a library in the signed build")?;
     let raw = store.inventory_for_snapshot(snapshot.id).await?;
     let inventory = crate::parse_inventory(&raw)?;
-    ensure!(
-        inventory
-            .subject
-            .as_ref()
-            .is_some_and(|subject| inventory_identifies(subject, &build.application)),
-        "signed application artifact does not match the selected deployed inventory subject"
-    );
-    for library in &build.libraries {
-        let mut candidates = inventory
-            .components
-            .iter()
-            .filter(|component| component.purl.as_ref() == Some(&library.purl));
-        ensure!(
-            candidates
-                .next()
-                .is_some_and(|component| inventory_identifies(component, library))
-                && candidates.next().is_none(),
-            "signed runtime library does not match an unambiguous deployed inventory component"
-        );
-    }
-
+    verify_inventory(&inventory, &build.application, &build.libraries)?;
     let analysis = analyze(&input, &build, &mapping, match_index).await?;
     let mut report = json!({
         "provider":"wala",
@@ -785,20 +679,9 @@ async fn record(
 }
 
 pub async fn show(store: AdvisoryStore<'_>, target: i64, selector: &Selector) -> Result<Value> {
-    selector.validate()?;
-    let snapshot = selected(store, target).await?;
-    let persisted = if let Some(snapshot) = &snapshot {
-        storage::selected(store, snapshot.provenance.id, selector, None).await?
-    } else {
-        None
-    };
-    Ok(persisted.unwrap_or_else(|| {
-        json!({
-            "target":target, "advisory":selector.advisory, "purl":selector.purl,
-            "observation":snapshot.map(|current| current.provenance.id),
-            "function_reachability":{"status":"unknown","reason":"no_matching_deployed_evidence"}
-        })
-    }))
+    selector.validate_advisory()?;
+    exact_maven(&selector.purl)?;
+    show_selected(store, target, selector).await
 }
 
 pub(crate) async fn for_policy<'a>(
@@ -811,30 +694,23 @@ pub(crate) async fn for_policy<'a>(
     if exact_maven(purl).is_err() {
         return Ok(None);
     }
-    for advisory in advisory_ids {
-        let selector = Selector {
-            advisory: advisory.to_owned(),
-            purl: purl.to_owned(),
-        };
-        if let Some(report) =
-            storage::selected(store, observation, &selector, Some(evidence_id)).await?
-        {
-            let evidence = &report["report"];
-            match evidence["applicability"].as_str() {
-                Some("publisher_mapped_exact_artifact") => return Ok(Some(report)),
-                Some("independently_attested_exact_artifact")
-                    if evidence["independent_attribution"]["release_role"] == "affected"
-                        && evidence["independent_attribution"]["review_evidence_verified"]
-                            == true
-                        && evidence["function_reachability"]["runtime_classpath"].is_object() =>
-                {
-                    return Ok(Some(report));
+    Ok(
+        storage::pinned(store, observation, evidence_id, advisory_ids, purl)
+            .await?
+            .filter(|receipt| {
+                let evidence = &receipt["report"];
+                match evidence["applicability"].as_str() {
+                    Some("publisher_mapped_exact_artifact") => true,
+                    Some("independently_attested_exact_artifact") => {
+                        evidence["independent_attribution"]["release_role"] == "affected"
+                            && evidence["independent_attribution"]["review_evidence_verified"]
+                                == true
+                            && evidence["function_reachability"]["runtime_classpath"].is_object()
+                    }
+                    _ => false,
                 }
-                _ => {}
-            }
-        }
-    }
-    Ok(None)
+            }),
+    )
 }
 
 pub async fn execute(store: AdvisoryStore<'_>, command: Command) -> Result<Value> {

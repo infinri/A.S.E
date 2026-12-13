@@ -409,7 +409,7 @@ async fn audit_events(State(app): State<Shared>, Query(page): Query<Page>) -> Ap
 async fn java_reachability(
     State(app): State<Shared>,
     Path(target): Path<i64>,
-    Query(selector): Query<crate::java_reachability::Selector>,
+    Query(selector): Query<crate::deployed_reachability::Selector>,
 ) -> ApiResult {
     crate::java_reachability::show(app.db.advisory(), target, &selector)
         .await
@@ -420,7 +420,7 @@ async fn java_reachability(
 async fn function_reachability(
     State(app): State<Shared>,
     Path(target): Path<i64>,
-    Query(selector): Query<crate::java_reachability::Selector>,
+    Query(selector): Query<crate::deployed_reachability::Selector>,
 ) -> ApiResult {
     crate::function_reachability::show(app.db.advisory(), target, &selector)
         .await

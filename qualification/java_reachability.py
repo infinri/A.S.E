@@ -118,7 +118,7 @@ def exercise(binary, java, wala, root, profile, compare_wala):
     mismatch = record(ADVISORY, "called", artifact=fixed_jar, success=False)
     assert "artifact bytes differ" in mismatch, mismatch
     tampered = record(ADVISORY, "called", success=False, tamper=True)
-    assert "could not verify signed Java reachability evidence" in tampered, tampered
+    assert "could not verify signed reachability evidence" in tampered, tampered
     assert show()["function_reachability"]["status"] == "unknown"
     start = perf_counter()
     positive = record(ADVISORY, "called")
