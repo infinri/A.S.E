@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::{AdvisoryStore, Config, InventoryDatabase, MysqlInventory, PostgresInventory, Store};
+use crate::{AdvisoryStore, Config, MysqlInventory, PostgresInventory, Store};
 
 pub enum Database {
     Sqlite(Store),
@@ -19,14 +19,6 @@ impl Database {
         } else {
             Self::Sqlite(Store::open(path.unwrap_or(config.database_path())).await?)
         })
-    }
-
-    pub fn inventory(&self) -> InventoryDatabase<'_> {
-        match self {
-            Self::Sqlite(db) => InventoryDatabase::Sqlite(db),
-            Self::Postgres(db) => InventoryDatabase::Postgres(db),
-            Self::Mysql(db) => InventoryDatabase::Mysql(db),
-        }
     }
 
     pub fn advisory(&self) -> AdvisoryStore<'_> {

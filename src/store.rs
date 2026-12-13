@@ -156,6 +156,86 @@ pub(crate) async fn read_inventory(
     Ok((snapshot, crate::parse_inventory(&raw)?))
 }
 
+impl advisory::AdvisoryStore<'_> {
+    pub(crate) async fn register_target(
+        &self,
+        name: &str,
+        source: &str,
+        owner: Option<&str>,
+        registration: Registration<'_>,
+    ) -> Result<Target> {
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .register_target(name, source, owner, registration)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .register_target(name, source, owner, registration)
+                    .await
+            }
+            Self::Mysql(store) => {
+                store
+                    .register_target(name, source, owner, registration)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
+        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
+        match self {
+            Self::Sqlite(store) => store.assign_owner(target, owner).await,
+            Self::Postgres(store) => store.assign_owner(target, owner).await,
+            Self::Mysql(store) => store.assign_owner(target, owner).await,
+        }
+    }
+
+    pub(crate) async fn list_targets(&self) -> Result<Vec<Target>> {
+        match self {
+            Self::Sqlite(store) => store.list_targets().await,
+            Self::Postgres(store) => store.list_targets().await,
+            Self::Mysql(store) => store.list_targets().await,
+        }
+    }
+
+    pub(crate) async fn target_source(&self, target: i64) -> Result<String> {
+        match self {
+            Self::Sqlite(store) => store.target_source(target).await,
+            Self::Postgres(store) => store.target_source(target).await,
+            Self::Mysql(store) => store.target_source(target).await,
+        }
+    }
+
+    pub(crate) async fn import_inventory(
+        &self,
+        target: i64,
+        raw: &[u8],
+        count: usize,
+        origin: InventoryOrigin,
+        context: InventoryContext,
+    ) -> Result<Snapshot> {
+        match self {
+            Self::Sqlite(store) => {
+                store
+                    .import_inventory(target, raw, count, origin, context)
+                    .await
+            }
+            Self::Postgres(store) => {
+                store
+                    .import_inventory(target, raw, count, origin, context)
+                    .await
+            }
+            Self::Mysql(store) => {
+                store
+                    .import_inventory(target, raw, count, origin, context)
+                    .await
+            }
+        }
+    }
+}
+
 impl Store {
     pub async fn open(path: &Path) -> Result<Self> {
         let creation = private_open_options().create_new(true).open(path);

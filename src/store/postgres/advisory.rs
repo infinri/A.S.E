@@ -235,24 +235,16 @@ impl PostgresInventory {
              JOIN inventory_heads AS head ON head.target_id = snapshot.target_id
              WHERE snapshot.target_id = $1 ORDER BY evaluation.id DESC LIMIT 1",
         ).bind(target).bind(include_report).fetch_optional(&mut *transaction).await?;
-        let occurrences = sqlx::query_as(
-            "SELECT occurrence.*, active.id AS active_exception_id, active.expires_at AS exception_expires_at,
-                    remediation.id AS latest_remediation_id,
-                    CASE WHEN remediation.reopened_evaluation_id IS NOT NULL THEN 'reopened'
-                         WHEN remediation.id IS NOT NULL THEN 'resolved' END AS remediation_status
-             FROM advisory_occurrences AS occurrence
-             LEFT JOIN LATERAL (
-                 SELECT id, expires_at FROM advisory_exceptions
-                 WHERE occurrence_id = occurrence.id AND revoked_at IS NULL
-                   AND expires_at > floor(extract(epoch FROM statement_timestamp()))::bigint
-                 ORDER BY id DESC LIMIT 1
-             ) AS active ON true
-             LEFT JOIN LATERAL (
-                 SELECT id, reopened_evaluation_id FROM advisory_remediations
-                 WHERE occurrence_id = occurrence.id ORDER BY id DESC LIMIT 1
-             ) AS remediation ON true
-             WHERE occurrence.target_id = $1 AND occurrence.id > $2 ORDER BY occurrence.id LIMIT $3",
-        ).bind(target).bind(after).bind(i64::from(limit) + 1).fetch_all(&mut *transaction).await?;
+        let occurrences = sqlx::query_as(concat!(
+            "SELECT ",
+            include_str!("../postgres_occurrences.sql"),
+            "WHERE occurrence.target_id = $1 AND occurrence.id > $2 ORDER BY occurrence.id LIMIT $3"
+        ))
+        .bind(target)
+        .bind(after)
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&mut *transaction)
+        .await?;
         transaction.commit().await?;
         Ok((evaluation, occurrences))
     }

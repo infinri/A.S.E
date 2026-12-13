@@ -226,10 +226,10 @@ class Linear:
         require(result["success"] and self.get(issue, marker) == state, "Linear did not confirm the requested state")
 
 
-def candidate_batch(args, route, after):
+def candidate_batch(args, route, after, limit=100):
     command = [args.ase, "--config", args.profile, "ticket-candidates",
                "--target", str(route["target"]), "--destination", route["destination"],
-               "--after", str(after)]
+               "--after", str(after), "--limit", str(limit)]
     result = subprocess.run(command, capture_output=True, timeout=60, check=True)
     return json.loads(result.stdout)
 
@@ -334,7 +334,7 @@ def run(args):
                     status = "preview"
                     if adapter is not None:
                         # Confirm this occurrence again immediately before remote changes.
-                        latest = candidate_batch(args, route, row["id"] - 1)
+                        latest = candidate_batch(args, route, row["id"] - 1, limit=1)
                         selected = next((c for c in latest["candidates"] if c["occurrence"]["id"] == row["id"]), None)
                         require(selected == item and latest["source"] == batch["source"], "ASE evidence changed; reconcile again")
                         status = reconcile(state, adapter, marker, row, item["priority"], args.adopt[1] if args.adopt else None)

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::inventory::Inventory;
 use crate::priority::Assessment;
 use crate::store::StoredScan;
 
@@ -62,7 +63,7 @@ enum Urgency {
     P0,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Impact {
     Low,
@@ -70,7 +71,7 @@ enum Impact {
     High,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Deployment {
     Development,
@@ -102,7 +103,7 @@ struct Conditions {
     publisher_reports_exploitable: Option<bool>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Evidence {
     business_criticality: Option<Impact>,
@@ -145,7 +146,29 @@ struct SignedVex {
     package_purl: String,
 }
 
-fn verify_vex(policy: &Policy, ctx: &Evidence, bundle: &SignedVex) -> Result<Value> {
+pub(crate) struct ReviewedInventory {
+    inventory: Inventory,
+    sha256: String,
+}
+
+impl ReviewedInventory {
+    pub(crate) fn parse(raw: &[u8]) -> Result<Self> {
+        Ok(Self {
+            inventory: crate::parse_inventory(raw)?,
+            // Match RawValue in a simulation. Preserve whitespace inside the document.
+            sha256: format!("{:x}", Sha256::digest(raw.trim_ascii())),
+        })
+    }
+}
+
+fn verify_vex(
+    policy: &Policy,
+    ctx: &Evidence,
+    inventory: &ReviewedInventory,
+    document: &str,
+    signature: &str,
+    package_purl: &str,
+) -> Result<Value> {
     let publisher = policy
         .vex_publisher
         .as_ref()
@@ -155,7 +178,6 @@ fn verify_vex(policy: &Policy, ctx: &Evidence, bundle: &SignedVex) -> Result<Val
         .as_deref()
         .filter(|id| crate::intelligence::is_cve(id))
         .context("VEX policy requires an exact CVE")?;
-    let signature = &bundle.signature_hex;
     ensure!(
         signature.len() == 128 && signature.bytes().all(|b| b.is_ascii_hexdigit()),
         "supply a 64-byte hexadecimal VEX signature"
@@ -164,16 +186,10 @@ fn verify_vex(policy: &Policy, ctx: &Evidence, bundle: &SignedVex) -> Result<Val
         .step_by(2)
         .map(|i| u8::from_str_radix(&signature[i..i + 2], 16))
         .collect::<Result<Vec<_>, _>>()?;
-    let signer = crate::vex::authenticate(
-        bundle.document.as_bytes(),
-        &publisher.public_key,
-        &signature,
-    )?;
-    let inventory_raw = bundle.inventory.get().as_bytes();
-    let inventory = crate::parse_inventory(inventory_raw)?;
-    let evidence = crate::vex::evaluate(&inventory, bundle.document.as_bytes(), advisory)?;
+    let signer = crate::vex::authenticate(document.as_bytes(), &publisher.public_key, &signature)?;
+    let evidence = crate::vex::evaluate(&inventory.inventory, document.as_bytes(), advisory)?;
     let product: packageurl::PackageUrl<'_> = publisher.product_purl.parse()?;
-    let package: packageurl::PackageUrl<'_> = bundle.package_purl.parse()?;
+    let package: packageurl::PackageUrl<'_> = package_purl.parse()?;
     ensure!(
         product.version().is_some() && package.version().is_some(),
         "policy requires versioned product and component package URLs"
@@ -234,7 +250,7 @@ fn verify_vex(policy: &Policy, ctx: &Evidence, bundle: &SignedVex) -> Result<Val
     };
     Ok(
         json!({"signer_sha256":signer,"document_sha256":evidence["document_sha256"],
-        "inventory_sha256":format!("{:x}",Sha256::digest(inventory_raw)),"product_purl":product_id,"package_purl":package_id,
+        "inventory_sha256":inventory.sha256,"product_purl":product_id,"package_purl":package_id,
         "matched_product":matched_product,"matched_go_context":go_matches,"states":states,"unresolved":unresolved,
         "selected_state":state,"publisher_reports_exploitable":exploitable}),
     )
@@ -396,7 +412,7 @@ struct ProviderEvidence {
 }
 
 pub(crate) struct DeploymentEvidence<'a> {
-    pub inventory: Option<&'a [u8]>,
+    pub inventory: Option<&'a Result<ReviewedInventory>>,
     pub portfolio: Option<&'a crate::store::exposure::ConfirmedExposure>,
     pub reachability: Option<&'a Value>,
 }
@@ -449,9 +465,14 @@ impl Activation {
                         && self.context.remediation_available.is_none()),
                 "reviewed control and remediation facts require an exact package URL"
             );
+            let selected = || {
+                inventory
+                    .context("missing deployed inventory")?
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{error}"))
+            };
             if let Some(purl) = &self.package_purl {
-                let selected =
-                    crate::parse_inventory(inventory.context("missing deployed inventory")?)?;
+                let selected = &selected()?.inventory;
                 ensure!(
                     selected
                         .subject
@@ -461,8 +482,14 @@ impl Activation {
                     "package is absent from this deployed snapshot"
                 );
             }
-            let mut context: Evidence =
-                serde_json::from_value(serde_json::to_value(&self.context)?)?;
+            let mut context = Evidence {
+                business_criticality: self.context.business_criticality,
+                deployment: self.context.deployment,
+                internet_exposed: self.context.internet_exposed,
+                compensating_control_verified: self.context.compensating_control_verified,
+                remediation_available: self.context.remediation_available,
+                ..Evidence::default()
+            };
             let policy: Policy = serde_json::from_str(&self.policy)?;
             if policy.uses_portfolio() {
                 context.portfolio = portfolio.cloned();
@@ -557,21 +584,30 @@ impl Activation {
                     version: version.to_owned(),
                 });
             }
-            if bundle.vex_document.is_some() || bundle.vex_signature_hex.is_some() {
-                let selected: Box<serde_json::value::RawValue> =
-                    serde_json::from_slice(inventory.context("missing deployed inventory")?)?;
-                context.signed_vex = Some(SignedVex {
-                    document: bundle.vex_document.context("missing VEX document")?,
-                    signature_hex: bundle.vex_signature_hex.context("missing VEX signature")?,
-                    inventory: selected,
-                    package_purl: purl.to_owned(),
-                });
-            }
+            let vex = if bundle.vex_document.is_some() || bundle.vex_signature_hex.is_some() {
+                verify_vex(
+                    &policy,
+                    &context,
+                    selected()?,
+                    bundle
+                        .vex_document
+                        .as_deref()
+                        .context("missing VEX document")?,
+                    bundle
+                        .vex_signature_hex
+                        .as_deref()
+                        .context("missing VEX signature")?,
+                    purl,
+                )?
+            } else {
+                Value::Null
+            };
             assess_evidence(
                 &policy,
                 context,
                 bundle.ssvc_record.as_ref().map(|r| r.get().as_bytes()),
                 bundle.govulncheck.as_deref().map(str::as_bytes),
+                vex,
                 baseline,
             )
         };
@@ -667,13 +703,22 @@ pub(crate) fn simulate(
     go_report: Option<&[u8]>,
     baseline: Assessment,
 ) -> Result<Value> {
-    let mut report = assess_evidence(
-        &serde_json::from_slice(policy)?,
-        serde_json::from_slice(context)?,
-        record,
-        go_report,
-        &baseline,
-    )?;
+    let parsed_policy = serde_json::from_slice(policy)?;
+    let evidence: Evidence = serde_json::from_slice(context)?;
+    let vex = if let Some(bundle) = &evidence.signed_vex {
+        let inventory = ReviewedInventory::parse(bundle.inventory.get().as_bytes())?;
+        verify_vex(
+            &parsed_policy,
+            &evidence,
+            &inventory,
+            &bundle.document,
+            &bundle.signature_hex,
+            &bundle.package_purl,
+        )?
+    } else {
+        Value::Null
+    };
+    let mut report = assess_evidence(&parsed_policy, evidence, record, go_report, vex, &baseline)?;
     report["policy_sha256"] = json!(format!("{:x}", Sha256::digest(policy)));
     report["context_sha256"] = json!(format!("{:x}", Sha256::digest(context)));
     Ok(report)
@@ -684,6 +729,7 @@ fn assess_evidence(
     mut evidence: Evidence,
     record: Option<&[u8]>,
     go_report: Option<&[u8]>,
+    vex: Value,
     baseline: &Assessment,
 ) -> Result<Value> {
     let mut reachability = Value::Null;
@@ -715,7 +761,7 @@ fn assess_evidence(
         }
     }
     let ssvc = if let Some(bytes) = record {
-        let mission = serde_json::to_value(&evidence.mission)?;
+        let mission = serde_json::to_value(evidence.mission)?;
         crate::ssvc::evaluate_bytes(
             bytes,
             evidence
@@ -727,12 +773,6 @@ fn assess_evidence(
     } else {
         Value::Null
     };
-    let vex = evidence
-        .signed_vex
-        .as_ref()
-        .map(|bundle| verify_vex(policy, &evidence, bundle))
-        .transpose()?
-        .unwrap_or(Value::Null);
     let mut report = evaluate(policy, &evidence, baseline, &ssvc, &vex)?;
     report["publisher_vex"] = vex;
     report["reachability_report"] = reachability;
@@ -812,7 +852,7 @@ mod tests {
                 1,
                 a,
                 DeploymentEvidence {
-                    inventory: Some(&serde_json::to_vec(i)?),
+                    inventory: Some(&ReviewedInventory::parse(&serde_json::to_vec(i)?)),
                     portfolio: None,
                     reachability: None,
                 },
@@ -823,6 +863,10 @@ mod tests {
         let (result, rank) = run(&advisory, &inventory)?;
         assert_eq!(rank, Some(2));
         assert_eq!(result["decision"]["ssvc"]["decision"], "Track*");
+        assert_eq!(
+            result["decision"]["publisher_vex"]["inventory_sha256"],
+            format!("{:x}", Sha256::digest(serde_json::to_vec(&inventory)?))
+        );
         assert_eq!(
             result["decision"]["publisher_vex"]["selected_state"],
             "exploitable"
@@ -847,7 +891,7 @@ mod tests {
         let package = "pkg:maven/example.fixture/library@1";
         let inventory = json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
             "components":[{"type":"library","name":"library","version":"1","purl":package}]});
-        let inventory = serde_json::to_vec(&inventory)?;
+        let inventory = ReviewedInventory::parse(&serde_json::to_vec(&inventory)?);
         let policy = json!({"version":"java-fixture","rules":[
             {"name":"reviewed path to mapped method","priority":"p1","when":{"reachable":true}}
         ]});

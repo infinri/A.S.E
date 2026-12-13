@@ -148,9 +148,9 @@ async function detail() {
       const inventoryView = document.createElement("section"); container.append(inventoryView);
       function inventoryPage(offset) {
         inventoryView.replaceChildren();
-        table(inventoryView, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"],
-          components.slice(offset, offset + 50).map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
         const rows = components.slice(offset, offset + 50);
+        table(inventoryView, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"],
+          rows.map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
         if (!offset && inventory.inventory.subject) rows.unshift(inventory.inventory.subject);
         const identification = rows.filter(c => c.identification_evidence || c.syft_evidence || c.hashes ||
           (c === inventory.inventory.subject && c.component_type === "file"))
@@ -260,7 +260,7 @@ async function detail() {
       });
       table(findings, "Findings", ["Advisory","Package","Provider","State","Remediation","Exceptions"], rows);
       if (page.next_after) button(findings, "More findings", async control => {
-        const next = await api("targets/" + target + "/lifecycle?after=" + page.next_after);
+        const next = await api("targets/" + target + "/lifecycle?report=false&after=" + page.next_after);
         if (current === generation) { control.remove(); findingsPage(next); }
       });
     }

@@ -480,7 +480,7 @@ enum Command {
 }
 
 async fn save_inventory(
-    store: InventoryDatabase<'_>,
+    store: AdvisoryStore<'_>,
     target: i64,
     raw: &[u8],
     origin: InventoryOrigin,
@@ -845,7 +845,7 @@ async fn run(cli: Cli) -> Result<()> {
         trusted_source,
     }) = command
     {
-        let store = db.inventory();
+        let store = db.advisory();
         let registered_source = store.target_source(target).await?;
         if allow_source_lookup {
             let (raw, origin) = discovery_sources::repository_inventory(
@@ -898,7 +898,7 @@ async fn run(cli: Cli) -> Result<()> {
         | Command::Targets
         | Command::Import { .. }
         | Command::Inventory { .. }
-        | Command::Coverage { .. } => run_inventory(command, db.inventory()).await,
+        | Command::Coverage { .. } => run_inventory(command, db.advisory()).await,
         command => run_advisory(command, db.advisory(), &config).await,
     }
 }
@@ -1096,110 +1096,8 @@ fn print_inventory(snapshot: Snapshot, input: &[u8], raw: bool) -> Result<()> {
     })
 }
 
-enum InventoryDatabase<'a> {
-    Sqlite(&'a Store),
-    Postgres(&'a PostgresInventory),
-    Mysql(&'a MysqlInventory),
-}
-
-impl InventoryDatabase<'_> {
-    async fn register_target(
-        &self,
-        name: &str,
-        source: &str,
-        owner: Option<&str>,
-        registration: store::Registration<'_>,
-    ) -> Result<store::Target> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .register_target(name, source, owner, registration)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .register_target(name, source, owner, registration)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .register_target(name, source, owner, registration)
-                    .await
-            }
-        }
-    }
-
-    async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
-        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
-        match self {
-            Self::Sqlite(store) => store.assign_owner(target, owner).await,
-            Self::Postgres(store) => store.assign_owner(target, owner).await,
-            Self::Mysql(store) => store.assign_owner(target, owner).await,
-        }
-    }
-
-    async fn list_targets(&self) -> Result<Vec<store::Target>> {
-        match self {
-            Self::Sqlite(store) => store.list_targets().await,
-            Self::Postgres(store) => store.list_targets().await,
-            Self::Mysql(store) => store.list_targets().await,
-        }
-    }
-
-    async fn target_source(&self, target: i64) -> Result<String> {
-        match self {
-            Self::Sqlite(store) => store.target_source(target).await,
-            Self::Postgres(store) => store.target_source(target).await,
-            Self::Mysql(store) => store.target_source(target).await,
-        }
-    }
-
-    async fn import_inventory(
-        &self,
-        target: i64,
-        raw: &[u8],
-        count: usize,
-        origin: InventoryOrigin,
-        context: InventoryContext,
-    ) -> Result<Snapshot> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .import_inventory(target, raw, count, origin, context)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .import_inventory(target, raw, count, origin, context)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .import_inventory(target, raw, count, origin, context)
-                    .await
-            }
-        }
-    }
-
-    async fn current_snapshot(&self, target: i64) -> Result<Option<Snapshot>> {
-        match self {
-            Self::Sqlite(store) => store.current_snapshot(target).await,
-            Self::Postgres(store) => store.current_snapshot(target).await,
-            Self::Mysql(store) => store.current_snapshot(target).await,
-        }
-    }
-
-    async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
-        match self {
-            Self::Sqlite(store) => store.inventory_for_snapshot(snapshot).await,
-            Self::Postgres(store) => store.inventory_for_snapshot(snapshot).await,
-            Self::Mysql(store) => store.inventory_for_snapshot(snapshot).await,
-        }
-    }
-}
-
 async fn register_inventory_target(
-    store: InventoryDatabase<'_>,
+    store: AdvisoryStore<'_>,
     source: &str,
     name: Option<&str>,
     owner: Option<&str>,
@@ -1237,7 +1135,7 @@ async fn register_inventory_target(
         .await
 }
 
-async fn run_inventory(command: Command, store: InventoryDatabase<'_>) -> Result<()> {
+async fn run_inventory(command: Command, store: AdvisoryStore<'_>) -> Result<()> {
     match command {
         Command::Add {
             source,
@@ -1304,7 +1202,7 @@ async fn run_inventory(command: Command, store: InventoryDatabase<'_>) -> Result
                 "osv_eligibility": osv,
             }))
         }
-        _ => unreachable!("unsupported server command was rejected before opening storage"),
+        _ => unreachable!("only inventory commands enter this dispatcher"),
     }
 }
 

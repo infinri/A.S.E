@@ -33,7 +33,17 @@ pub(super) async fn findings_context(
         return Ok(Vec::new());
     };
     let report: Value = serde_json::from_slice(&raw)?;
-    let evaluation: Value = serde_json::from_slice(&evaluation)?;
+    let Some(rows) = report["provider_report"]["findings"].as_array() else {
+        return Ok(Vec::new());
+    };
+    if rows.is_empty() || !matches!(provider.as_str(), "OSV" | crate::grype::NAME) {
+        return Ok(Vec::new());
+    }
+    let evaluation: Value = if provider == "OSV" {
+        serde_json::from_slice(&evaluation)?
+    } else {
+        Value::Null
+    };
     let osv_advisories: std::collections::BTreeMap<_, _> = evaluation["advisories"]
         .as_array()
         .into_iter()
@@ -48,25 +58,22 @@ pub(super) async fn findings_context(
         .collect();
     let inventory =
         crate::inventory::parse_inventory(&store.inventory_for_snapshot(snapshot).await?)?;
-    let rows = match provider.as_str() {
-        "OSV" | "Grype" => report["provider_report"]["findings"].as_array(),
-        _ => None,
-    };
+    let graph = crate::graph::dependency_report(&inventory);
     let mut seen = BTreeSet::new();
     Ok(rows
-        .into_iter()
-        .flatten()
+        .iter()
         .filter_map(|row| {
-            let (id, purl, fix) = if provider == "OSV" {
+            let (id, purl, parsed, fix) = if provider == "OSV" {
                 let id = row["id"].as_str()?;
                 let purl = row["purl"].as_str()?;
-                let mut package = purl.parse::<PackageUrl>().ok()?;
+                let parsed = purl.parse::<PackageUrl>().ok()?;
+                let mut package = parsed.clone();
                 package.without_version();
                 let fix = row["modified"]
                     .as_str()
                     .and_then(|modified| osv_advisories.get(&(id, modified)))
                     .and_then(|advisory| advisory["published_fixes"][package.to_string()].as_str());
-                (id, purl, fix)
+                (id, purl, parsed, fix)
             } else {
                 let fix = &row["vulnerability"]["fix"];
                 let candidate = fix["versions"]
@@ -76,16 +83,17 @@ pub(super) async fn findings_context(
                 let direct = row["match_types"].as_array().is_some_and(|matches| {
                     matches.len() == 1 && matches[0] == "exact-direct-match"
                 });
+                let purl = row["artifact"]["purl"].as_str()?;
                 (
                     row["vulnerability"]["id"].as_str()?,
-                    row["artifact"]["purl"].as_str()?,
+                    purl,
+                    purl.parse::<PackageUrl>().ok()?,
                     candidate.filter(|_| direct && fix["state"] == "fixed"),
                 )
             };
             if !seen.insert((id, purl)) {
                 return None;
             }
-            let parsed = purl.parse::<PackageUrl>().ok()?;
             let safe_id = id.len() <= 128
                 && id
                     .bytes()
@@ -99,7 +107,9 @@ pub(super) async fn findings_context(
             } else {
                 None
             };
-            let mut path = crate::graph::dependency_path(&inventory, purl);
+            let mut path = graph
+                .as_ref()
+                .and_then(|report| report.dependency_path(purl));
             let relationship = match path.as_ref().map(Vec::len) {
                 Some(2) => "direct",
                 Some(_) => "transitive",
@@ -269,10 +279,10 @@ mod tests {
             "artifact":{"purl":purl}, "match_types":["exact-direct-match"]
         }]}});
         store
-            .record_scan(&snapshot, "Grype", &serde_json::to_vec(&report)?)
+            .record_scan(&snapshot, crate::grype::NAME, &serde_json::to_vec(&report)?)
             .await?;
         let grype_scan = AdvisoryStore::from(&store)
-            .latest_scan(target, Some("Grype"))
+            .latest_scan(target, Some(crate::grype::NAME))
             .await?
             .unwrap();
         lease.target_id = target;

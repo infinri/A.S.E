@@ -60,6 +60,11 @@ def qualify(binary, profiles):
                         except urllib.error.HTTPError as error:
                             return error.code, error.read()
 
+                    lifecycle = f"targets/{first}/lifecycle"
+                    full = json.loads(request(auditor, "GET", lifecycle)[1])
+                    assert full["evaluation"]["report"]["scan_id"] == scan
+                    full["evaluation"]["report"] = None
+                    assert json.loads(request(auditor, "GET", lifecycle + "?report=false&after=0")[1]) == full
                     path = f"targets/{first}/owner"
                     assert request(auditor, "POST", path + "?case=private-audit-marker",
                                    b'{"owner":"private-audit-marker"}')[0] == 403

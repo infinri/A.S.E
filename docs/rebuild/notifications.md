@@ -258,7 +258,10 @@ one route file per scheduled tracker destination. The helper reads exact
 P0/P1 occurrence routing evidence saved for a target and an existing
 notification destination. Select a destination that receives only P0 if
 you want P0-only tickets. It uses the local ASE command for selection,
-including when ASE itself runs on a server database.
+including when ASE itself runs on a server database. Pair the helper with
+the same release of the ASE binary. It reads up to 100 routed occurrences
+per page and rechecks the specific occurrence with `--limit 1` before
+each remote change.
 
 Example route for GitHub Issues:
 

@@ -85,9 +85,9 @@ struct Node<'a> {
     path: Option<Vec<usize>>,
 }
 
-pub(crate) fn dependency_path(inventory: &Inventory, purl: &str) -> Option<Vec<String>> {
+pub(crate) fn dependency_report(inventory: &Inventory) -> Option<Report<'_>> {
     let root = inventory.subject.as_ref()?.bom_ref.clone()?;
-    let report = analyze(
+    analyze(
         inventory,
         &Query {
             root: Some(root),
@@ -96,24 +96,29 @@ pub(crate) fn dependency_path(inventory: &Inventory, purl: &str) -> Option<Vec<S
             ..Query::default()
         },
     )
-    .ok()?;
-    let mut matching = report.nodes.iter().filter(|node| node.purl == Some(purl));
-    let node = matching.next()?;
-    if matching.next().is_some() {
-        return None;
+    .ok()
+}
+
+impl Report<'_> {
+    pub(crate) fn dependency_path(&self, purl: &str) -> Option<Vec<String>> {
+        let mut matching = self.nodes.iter().filter(|node| node.purl == Some(purl));
+        let node = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        let path = node.path.as_ref()?;
+        if path.len() < 2 {
+            return None;
+        }
+        Some(
+            path.iter()
+                .map(|&index| {
+                    let node = &self.nodes[index];
+                    node.name.unwrap_or(node.reference).to_owned()
+                })
+                .collect(),
+        )
     }
-    let path = node.path.as_ref()?;
-    if path.len() < 2 {
-        return None;
-    }
-    Some(
-        path.iter()
-            .map(|&index| {
-                let node = &report.nodes[index];
-                node.name.unwrap_or(node.reference).to_owned()
-            })
-            .collect(),
-    )
 }
 
 pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Report<'a>> {

@@ -56,7 +56,7 @@ pub(crate) async fn refresh(
         }
         let count = sources.len();
         return Ok(vec![
-            bulk::register_sources(db.inventory(), sources, count, None).await?,
+            bulk::register_sources(db.advisory(), sources, count, None).await?,
         ]);
     }
     refresh_organization(
@@ -85,7 +85,7 @@ pub(crate) async fn refresh_organization(
     loop {
         let data = discovery_sources::catalog(organization, page, None, include_subgroups).await?;
         let sources = serde_json::from_value(data["sources"].clone())?;
-        receipts.push(bulk::register_page(db.inventory(), sources, owner).await?);
+        receipts.push(bulk::register_page(db.advisory(), sources, owner).await?);
         if data["next_page"].is_null() {
             break;
         }
