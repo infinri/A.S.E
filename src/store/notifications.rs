@@ -12,7 +12,13 @@ pub(crate) const MAX_DESTINATIONS: usize = 64;
 pub(super) const MAX_ATTEMPTS: i32 = 5;
 pub(super) const LEASE_SECONDS: i64 = 120;
 const RETRY_START_SECONDS: u32 = 30;
-const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
+pub(crate) const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
+
+#[derive(Clone, Copy)]
+pub(crate) enum NotificationKind {
+    Advisory,
+    PackageBehavior,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct DeliveryLease {
@@ -193,7 +199,7 @@ impl Store {
     }
 }
 
-pub(super) fn delivery_transition(
+fn delivery_transition(
     attempt: i32,
     now: i64,
     outcome: DeliveryOutcome,
@@ -244,16 +250,27 @@ impl AdvisoryStore<'_> {
 
     pub async fn complete_notification(
         self,
+        kind: NotificationKind,
         lease: &DeliveryLease,
         now: i64,
         outcome: DeliveryOutcome,
     ) -> Result<bool> {
         validate_timestamp(now)?;
+        if matches!(kind, NotificationKind::PackageBehavior)
+            && now < lease.expires_at.saturating_sub(LEASE_SECONDS)
+        {
+            return Ok(false);
+        }
         let (state, next, reason) = delivery_transition(lease.attempt, now, outcome);
+        let update = match kind {
+            NotificationKind::Advisory => "UPDATE notification_deliveries SET state = ",
+            NotificationKind::PackageBehavior => "UPDATE package_behavior_deliveries SET state = ",
+        };
         // Only the worker holding this exact, unexpired attempt may finish it.
         macro_rules! finish {
-            ($store:expr, $key:expr) => {
-                sqlx::QueryBuilder::new("UPDATE notification_deliveries SET state = ")
+            ($store:expr, $key:expr) => {{
+                let mut query = sqlx::QueryBuilder::new(update);
+                query
                     .push_bind(state)
                     .push(", next_attempt_at = ")
                     .push_bind(next)
@@ -270,14 +287,12 @@ impl AdvisoryStore<'_> {
                     .push(" AND lease_expires_at = ")
                     .push_bind(lease.expires_at)
                     .push(" AND lease_expires_at > ")
-                    .push_bind(now)
-                    .push(" AND last_attempt_at <= ")
-                    .push_bind(now)
-                    .build()
-                    .execute(&$store.pool)
-                    .await?
-                    .rows_affected()
-            };
+                    .push_bind(now);
+                if matches!(kind, NotificationKind::Advisory) {
+                    query.push(" AND last_attempt_at <= ").push_bind(now);
+                }
+                query.build().execute(&$store.pool).await?.rows_affected()
+            }};
         }
         let changed = match self {
             Self::Sqlite(store) => finish!(store, &lease.idempotency_key),
@@ -410,13 +425,19 @@ pub(super) async fn claim_and_schedule_retry(
     let key = std::mem::replace(&mut claim.idempotency_key, "wrong-key".into());
     assert!(
         !store
-            .complete_notification(&claim, now + 1, DeliveryOutcome::Delivered)
+            .complete_notification(
+                NotificationKind::Advisory,
+                &claim,
+                now + 1,
+                DeliveryOutcome::Delivered
+            )
             .await?
     );
     claim.idempotency_key = key;
     assert!(
         store
             .complete_notification(
+                NotificationKind::Advisory,
                 &claim,
                 now + 1,
                 DeliveryOutcome::Retry {
@@ -449,12 +470,22 @@ pub(super) async fn verify_reopened_retry(
     assert_eq!(retry.attempt, 2);
     assert!(
         !store
-            .complete_notification(claim, now + 123, DeliveryOutcome::Delivered)
+            .complete_notification(
+                NotificationKind::Advisory,
+                claim,
+                now + 123,
+                DeliveryOutcome::Delivered
+            )
             .await?
     );
     assert!(
         store
-            .complete_notification(&retry, now + 123, DeliveryOutcome::Delivered)
+            .complete_notification(
+                NotificationKind::Advisory,
+                &retry,
+                now + 123,
+                DeliveryOutcome::Delivered
+            )
             .await?
     );
     assert_eq!(
@@ -649,7 +680,12 @@ mod tests {
         assert_eq!(lease.destination, "team-b");
         assert!(
             AdvisoryStore::from(&store)
-                .complete_notification(&lease, 101, DeliveryOutcome::Delivered)
+                .complete_notification(
+                    NotificationKind::Advisory,
+                    &lease,
+                    101,
+                    DeliveryOutcome::Delivered
+                )
                 .await?
         );
         assert_eq!(
@@ -686,12 +722,18 @@ mod tests {
         let b = store.claim_notification(100, &all).await?.unwrap();
         assert!(
             AdvisoryStore::from(&store)
-                .complete_notification(&a, 101, DeliveryOutcome::Delivered)
+                .complete_notification(
+                    NotificationKind::Advisory,
+                    &a,
+                    101,
+                    DeliveryOutcome::Delivered
+                )
                 .await?
         );
         assert!(
             AdvisoryStore::from(&store)
                 .complete_notification(
+                    NotificationKind::Advisory,
                     &b,
                     101,
                     DeliveryOutcome::Retry {
@@ -710,12 +752,22 @@ mod tests {
         assert_eq!(retry.idempotency_key, b.idempotency_key);
         assert!(
             !AdvisoryStore::from(&reopened)
-                .complete_notification(&b, 3_702, DeliveryOutcome::Delivered)
+                .complete_notification(
+                    NotificationKind::Advisory,
+                    &b,
+                    3_702,
+                    DeliveryOutcome::Delivered
+                )
                 .await?
         );
         assert!(
             AdvisoryStore::from(&reopened)
-                .complete_notification(&retry, 3_702, DeliveryOutcome::PermanentFailure)
+                .complete_notification(
+                    NotificationKind::Advisory,
+                    &retry,
+                    3_702,
+                    DeliveryOutcome::PermanentFailure
+                )
                 .await?
         );
         let rows = reopened.notification_deliveries(evaluation).await?;
@@ -747,7 +799,12 @@ mod tests {
             let replacement = right.claim_notification(now, &destinations).await?.unwrap();
             assert!(
                 !AdvisoryStore::from(&left)
-                    .complete_notification(&lease, now, DeliveryOutcome::Delivered)
+                    .complete_notification(
+                        NotificationKind::Advisory,
+                        &lease,
+                        now,
+                        DeliveryOutcome::Delivered
+                    )
                     .await?
             );
             assert_eq!(replacement.attempt, lease.attempt + 1);
