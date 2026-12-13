@@ -341,3 +341,11 @@ concurrent manual file edits while using managed writes.
 
 
 On Linux, the browser acceptance run reassigned a declared target to a new owner, enabled a 600-second offline scan, paused it, and re-enabled it from the saved settings. The same session verified remediation history, exception evidence, queue deduplication, 390-pixel layout and disconnect using a private fixture database.
+
+### API server errors
+
+For authenticated requests reaching the audit and handler stages, check
+standard error for the HTTP method, registered route template and 5xx
+status. Use the intent ID when available to correlate a write with its
+audit history. An audit intent failure returns 503 before the write runs.
+These diagnostics omit request URLs, credentials, bodies and database errors.

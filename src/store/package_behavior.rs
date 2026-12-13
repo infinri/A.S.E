@@ -680,7 +680,9 @@ pub async fn queue(
             tx.commit().await?;
         }};
     }
-    on_database!(store, enqueue);
+    if !jobs.is_empty() {
+        on_database!(store, enqueue);
+    }
     Ok(
         json!({"evidence_id":id,"queued":inserted,"next_after_target":report["correlation"]["next_after_target"]}),
     )
@@ -717,9 +719,7 @@ pub(crate) async fn claim(
         attempts: i32,
     }
     validate_timestamp(at)?;
-    if authorized_routes.is_empty() {
-        return Ok(None);
-    }
+
     // The conditional update is the lease boundary on all three SQL drivers.
     macro_rules! claim {
         ($pool:expr, $driver:ident) => {{
@@ -730,14 +730,17 @@ pub(crate) async fn claim(
             );
             terminal.push_bind(MAX_ATTEMPTS).push(" AND lease_expires_at <= ").push_bind(at);
             terminal.build().execute($pool).await?;
+            if authorized_routes.is_empty() {
+                return Ok(None);
+            }
             let mut select = QueryBuilder::new(
                 "SELECT d.id,d.evidence_id,d.target_id,d.destination,d.idempotency_key,d.attempts
                  FROM package_behavior_deliveries d JOIN inventory_heads h ON h.target_id = d.target_id
                  AND h.observation_id = d.observation_id JOIN targets t ON t.id = d.target_id WHERE d.attempts < ",
             );
-            select.push_bind(MAX_ATTEMPTS).push(" AND (d.next_attempt_at <= ").push_bind(at)
-                .push(" OR d.lease_expires_at <= ").push_bind(at)
-                .push(") AND (");
+            select.push_bind(MAX_ATTEMPTS).push(" AND ((d.state IN ('pending','retry_wait') AND d.next_attempt_at <= ").push_bind(at)
+                .push(") OR (d.state='leased' AND d.lease_expires_at <= ").push_bind(at)
+                .push(")) AND (");
             let mut slots = select.separated(" OR ");
             for &(owner, destination) in authorized_routes {
                 slots.push(if stringify!($driver) == "MySql" {
@@ -776,8 +779,8 @@ pub(crate) async fn claim(
             );
             update.push_bind(expires_at).push(" WHERE id = ").push_bind(candidate.id)
                 .push(" AND attempts = ").push_bind(candidate.attempts)
-                .push(" AND (next_attempt_at <= ").push_bind(at).push(" OR lease_expires_at <= ")
-                .push_bind(at).push(")");
+                .push(" AND ((state IN ('pending','retry_wait') AND next_attempt_at <= ").push_bind(at).push(") OR (state='leased' AND lease_expires_at <= ")
+                .push_bind(at).push("))");
             let changed = update.build().execute($pool).await?.rows_affected();
             (changed == 1).then(|| DeliveryLease {
                 id: candidate.id, destination: candidate.destination, evaluation_id: candidate.evidence_id,

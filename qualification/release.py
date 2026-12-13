@@ -1,6 +1,5 @@
 """Build a native candidate and verify its detached owner signature before installation."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import platform
@@ -8,19 +7,11 @@ import re
 import subprocess
 import tempfile
 
-from package import prepare
+from package import digest, prepare
 
 
 STATEMENT = "release.json"
 TOOLCHAIN = "+1.100.1"
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        value = hashlib.sha256()
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            value.update(block)
-        return value.hexdigest()
 
 
 def output(*cmd):

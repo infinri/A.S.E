@@ -1936,6 +1936,42 @@ async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Re
         good["operations"]["targets"][0]["providers"]["OSV"]["status"],
         "current"
     );
+    // An expired final lease still needs recovery when the route has been removed.
+    sqlx::query("INSERT INTO package_behavior_evidence(evidence_key,release_key,purl,provider,report,recorded_at,principal) VALUES('e','r','pkg:npm/example@1.0.0','guarddog',x'7b7d',1,'operator')")
+        .execute(&pool).await?;
+    sqlx::query("INSERT INTO package_behavior_deliveries(evidence_id,target_id,observation_id,requires_review,destination,state,attempts,queued_at,lease_expires_at) VALUES(1,1,?,0,'ops','leased',5,1,2)")
+        .bind(observation).execute(&pool).await?;
+    for state in ["leased", "failed"] {
+        let output = run(dir, &["doctor"]);
+        assert!(!output.status.success());
+        let health: Value = serde_json::from_slice(&output.stdout)?;
+        let notifications = &health["operations"]["notifications"];
+        assert_eq!(notifications["status"], "degraded");
+        let issue = &notifications["package_behavior_issues"][0];
+        assert_eq!(issue["evidence_id"], 1);
+        assert_eq!(issue["state"], state);
+        if state == "leased" {
+            let result = run(
+                dir,
+                &[
+                    "notify",
+                    "deliver",
+                    "--destination",
+                    "ops",
+                    "--allow-notification-delivery",
+                ],
+            );
+            assert!(!result.status.success());
+            let batch: Value = serde_json::from_slice(&result.stdout)?;
+            assert_eq!(batch["blocked_destinations"], json!(["ops"]));
+            assert_eq!(batch["attempts"], json!([]));
+        } else {
+            assert_eq!(issue["outcome"], "lease_expired");
+        }
+    }
+    sqlx::query("DELETE FROM package_behavior_deliveries")
+        .execute(&pool)
+        .await?;
     for (raw, issue) in [
         (b"invalid JSON".as_slice(), "unreadable"),
         (br#"{"provider":"OSV","scan_id":-1}"#, "scan_mismatch"),

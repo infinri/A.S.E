@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Compatibility entry point for existing jobs. New jobs can use ase run-renovate."""
 import argparse
+import os
+from pathlib import Path
 import subprocess
 
 if __name__ == "__main__":
+    sibling = Path(__file__).resolve().parents[1] / ("ase.exe" if os.name == "nt" else "ase")
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("--ase", default="ase")
+    parser.add_argument("--ase", default=sibling if sibling.is_file() else "ase")
     options, args = parser.parse_known_args()
     raise SystemExit(subprocess.call([options.ase, "run-renovate", *args]))
