@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::{Read, copy};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -138,20 +137,8 @@ pub(crate) async fn verify(
 }
 
 fn artifact_digest(path: &Path) -> Result<String> {
-    let limit = 1u64 << 30;
-    ensure!(path.is_file(), "expected regular artifact file");
-    let artifact = fs::File::open(path)?;
-    let metadata = artifact.metadata()?;
-    ensure!(
-        metadata.is_file() && metadata.len() <= limit,
-        "expected regular artifact up to 1 GiB"
-    );
-    let mut hash = Sha256::new();
-    ensure!(
-        copy(&mut artifact.take(limit + 1), &mut hash)? <= limit,
-        "artifact exceeds 1 GiB"
-    );
-    Ok(format!("{:x}", hash.finalize()))
+    let (_, digest) = crate::input::hash_limited(path, 1 << 30)?;
+    Ok(digest)
 }
 
 pub async fn run(options: Options) -> Result<()> {

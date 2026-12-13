@@ -30,26 +30,29 @@ pub fn parse_spdx(raw: &[u8]) -> Result<Inventory> {
         "SPDX document namespace must be an absolute URI without a fragment"
     );
 
-    let package_ids = validate_element_ids(&document)?;
-    let document_authorities = creation
-        .external_document_references
-        .iter()
-        .map(|reference| reference.id_string.as_str())
-        .collect();
-    let described = described_elements(&document);
-    let subject_id = unique_value(Some(&described)).filter(|id| package_ids.contains(id));
-    let graph = package_graph(&document.relationships, &package_ids, &document_authorities);
+    // The graph borrows relationships only. Release the validation indexes before
+    // moving the package fields into the normalized inventory.
+    let (subject_id, graph) = {
+        let (package_ids, authorities) = validate_element_ids(&document)?;
+        let described = described_elements(&document);
+        let subject_id = unique_value(Some(&described))
+            .filter(|id| package_ids.contains(id))
+            .map(str::to_owned);
+        (
+            subject_id,
+            package_graph(&document.relationships, &package_ids, &authorities),
+        )
+    };
 
     let mut subject = None;
-    let mut components = Vec::new();
-    for package in &document.package_information {
+    let mut components = Vec::with_capacity(document.package_information.len());
+    for package in document.package_information {
         let id = package.package_spdx_identifier.as_str();
-        let component = normalize_package(
-            package,
-            unique_value(graph.parents.get(id)).map(str::to_owned),
-            unique_value(graph.scopes.get(id)).map(str::to_owned),
-        );
-        if subject_id == Some(id) {
+        let parent = unique_value(graph.parents.get(id)).map(str::to_owned);
+        let scope = unique_value(graph.scopes.get(id)).map(str::to_owned);
+        let is_subject = subject_id.as_deref() == Some(id);
+        let component = normalize_package(package, parent, scope);
+        if is_subject {
             subject = Some(component);
         } else {
             components.push(component);
@@ -97,7 +100,7 @@ pub fn parse_spdx(raw: &[u8]) -> Result<Inventory> {
     })
 }
 
-fn validate_element_ids(document: &SPDX) -> Result<HashSet<&str>> {
+fn validate_element_ids(document: &SPDX) -> Result<(HashSet<&str>, HashSet<&str>)> {
     let packages: HashSet<_> = document
         .package_information
         .iter()
@@ -145,7 +148,7 @@ fn validate_element_ids(document: &SPDX) -> Result<HashSet<&str>> {
             "SPDX external document identifier is invalid or duplicate"
         );
     }
-    Ok(packages)
+    Ok((packages, authorities))
 }
 
 fn is_reference(value: &str, prefix: &str) -> bool {
@@ -252,29 +255,27 @@ fn unique_value<'a>(values: Option<&BTreeSet<&'a str>>) -> Option<&'a str> {
 }
 
 fn normalize_package(
-    package: &PackageInformation,
+    package: PackageInformation,
     parent_ref: Option<String>,
     scope: Option<String>,
 ) -> Component {
-    let mut version = package.package_version.clone();
-    let cpe = package
-        .external_reference
-        .iter()
-        .filter(|reference| {
-            reference.reference_category == ExternalPackageReferenceCategory::Security
-                && matches!(reference.reference_type.as_str(), "cpe23Type" | "cpe22Type")
-        })
-        .map(|reference| reference.reference_locator.as_str())
-        .collect::<BTreeSet<_>>();
-    let reported = package
-        .external_reference
-        .iter()
-        .filter(|reference| {
-            reference.reference_category == ExternalPackageReferenceCategory::PackageManager
-                && reference.reference_type == "purl"
-        })
-        .map(|reference| reference.reference_locator.as_str())
-        .collect::<BTreeSet<_>>();
+    let mut version = package.package_version;
+    let mut cpe = BTreeSet::new();
+    let mut reported = BTreeSet::new();
+    for reference in package.external_reference {
+        match (
+            reference.reference_category,
+            reference.reference_type.as_str(),
+        ) {
+            (ExternalPackageReferenceCategory::Security, "cpe23Type" | "cpe22Type") => {
+                cpe.insert(reference.reference_locator);
+            }
+            (ExternalPackageReferenceCategory::PackageManager, "purl") => {
+                reported.insert(reference.reference_locator);
+            }
+            _ => {}
+        }
+    }
     let usable = if package.primary_package_purpose == Some(PrimaryPackagePurpose::File) {
         Err("SPDX identifies this component as a file")
     } else {
@@ -290,13 +291,13 @@ fn normalize_package(
         Err(reason) => (None, Some(reason.to_owned())),
     };
     Component {
-        name: package.package_name.clone(),
+        name: package.package_name,
         version,
         purl,
-        reported_purl: unique_value(Some(&reported)).map(str::to_owned),
+        reported_purl: unique_reference(reported),
         coverage_warning,
-        cpe: unique_value(Some(&cpe)).map(str::to_owned),
-        bom_ref: Some(package.package_spdx_identifier.clone()),
+        cpe: unique_reference(cpe),
+        bom_ref: Some(package.package_spdx_identifier),
         parent_ref,
         component_type: match package.primary_package_purpose {
             Some(PrimaryPackagePurpose::Application) => "application",
@@ -334,8 +335,16 @@ fn normalize_package(
     }
 }
 
+fn unique_reference(mut values: BTreeSet<String>) -> Option<String> {
+    if values.len() == 1 {
+        values.pop_first()
+    } else {
+        None
+    }
+}
+
 fn package_purl(
-    values: &BTreeSet<&str>,
+    values: &BTreeSet<String>,
     declared_version: Option<&str>,
 ) -> std::result::Result<PackageUrl<'static>, &'static str> {
     let mut chosen = None;

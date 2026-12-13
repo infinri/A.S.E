@@ -188,12 +188,11 @@ fn method_valid(method: &Method) -> bool {
 }
 
 fn stage(path: &Path, dest: &Path, expected: &str, limit: usize) -> Result<()> {
-    let bytes = crate::input::read_limited(path, limit)?;
+    let (_, digest) = crate::input::copy_and_hash(path, limit, std::fs::File::create_new(dest)?)?;
     ensure!(
-        format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(expected),
+        digest.eq_ignore_ascii_case(expected),
         "artifact bytes differ from their verified SHA-256"
     );
-    std::fs::write(dest, bytes)?;
     Ok(())
 }
 
@@ -448,10 +447,9 @@ fn verify_indexed_record(
     path: &Path,
     limit: usize,
 ) -> Result<()> {
-    let bytes = crate::input::read_limited(path, limit)?;
-    let actual = format!("{:x}", Sha256::digest(&bytes));
+    let (length, actual) = crate::input::hash_limited(path, limit)?;
     ensure!(
-        !bytes.is_empty() && records.remove(name).as_deref() == Some(&actual),
+        length > 0 && records.remove(name).as_deref() == Some(&actual),
         "{name} differs from the signed review index"
     );
     Ok(())
@@ -522,8 +520,7 @@ async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) 
             &attribution.patched,
         ),
     ] {
-        let bytes = crate::input::read_limited(path, 128 * 1024 * 1024)?;
-        let actual = format!("{:x}", Sha256::digest(&bytes));
+        let (_, actual) = crate::input::hash_limited(path, 128 * 1024 * 1024)?;
         ensure!(
             actual.eq_ignore_ascii_case(&release.artifact.sha256),
             "release or rebuild bytes differ from the independently attested SHA-256"
@@ -729,13 +726,17 @@ mod tests {
     fn indexed_review_record_rejects_tampering() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let name = "advisory.json";
-        let original = b"archived advisory";
-        let digest = format!("{:x}", Sha256::digest(original));
+        let original = vec![42u8; 32 * 1024 + 7];
+        let digest = format!("{:x}", Sha256::digest(&original));
         let mut records = BTreeMap::from([(name.into(), digest)]);
         std::fs::write(file.path(), b"modified advisory").unwrap();
         assert!(verify_indexed_record(&mut records.clone(), name, file.path(), 1024).is_err());
-        std::fs::write(file.path(), original).unwrap();
-        verify_indexed_record(&mut records, name, file.path(), 1024).unwrap();
+        std::fs::write(file.path(), &original).unwrap();
+        assert!(
+            verify_indexed_record(&mut records.clone(), name, file.path(), original.len() - 1)
+                .is_err()
+        );
+        verify_indexed_record(&mut records, name, file.path(), original.len()).unwrap();
         assert!(records.is_empty());
     }
 

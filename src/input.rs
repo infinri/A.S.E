@@ -1,13 +1,18 @@
+use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
-pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let metadata = path
-        .metadata()
-        .with_context(|| format!("could not inspect {}", path.display()))?;
+fn open_limited(path: &Path, limit: usize) -> Result<(File, usize)> {
+    ensure!(
+        path.is_file(),
+        "expected a regular file: {}",
+        path.display()
+    );
+    let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let metadata = file.metadata()?;
     ensure!(
         metadata.is_file(),
         "expected a regular file: {}",
@@ -17,14 +22,44 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
         metadata.len() <= limit as u64,
         "input exceeds {limit} bytes"
     );
+    Ok((file, metadata.len() as usize))
+}
 
-    let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
-    let mut input = Vec::new();
+pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let (file, length) = open_limited(path, limit)?;
+    let mut input = Vec::with_capacity(length);
     file.take(limit as u64 + 1)
         .read_to_end(&mut input)
         .with_context(|| format!("could not read {}", path.display()))?;
     ensure!(input.len() <= limit, "input exceeds {limit} bytes");
     Ok(input)
+}
+
+pub(crate) fn hash_limited(path: &Path, limit: usize) -> Result<(usize, String)> {
+    copy_and_hash(path, limit, std::io::sink())
+}
+
+/// Hash exactly the bytes sent to the private staging file, even if the source changes.
+pub(crate) fn copy_and_hash(
+    path: &Path,
+    limit: usize,
+    mut destination: impl Write,
+) -> Result<(usize, String)> {
+    let (mut file, _) = open_limited(path, limit)?;
+    let mut hash = Sha256::new();
+    let mut chunk = [0; 16 * 1024];
+    let mut total = 0;
+    loop {
+        let count = file.read(&mut chunk)?;
+        if count == 0 {
+            break;
+        }
+        ensure!(count <= limit - total, "input exceeds {limit} bytes");
+        total += count;
+        hash.update(&chunk[..count]);
+        destination.write_all(&chunk[..count])?;
+    }
+    Ok((total, format!("{:x}", hash.finalize())))
 }
 
 pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(

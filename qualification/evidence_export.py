@@ -100,6 +100,11 @@ def qualify(binary):
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
                     self.wfile.write(b'{"role":"auditor"}')
+                elif self.path == "/api/targets/2/inventory":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"snapshot":{"target_id":1}}')
                 else:
                     self.send_response(302)
                     self.send_header("Location", "/unauthorized-destination")
@@ -110,11 +115,15 @@ def qualify(binary):
             worker = Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
-                collect(f"http://127.0.0.1:{server.server_port}", "redirect.zip", auditor, ok=False)
+                origin = f"http://127.0.0.1:{server.server_port}"
+                collect(origin, "redirect.zip", auditor, ok=False)
+                collect(origin, "mismatch.zip", auditor, "2", ok=False)
             finally:
                 server.shutdown()
                 worker.join()
-        assert calls == ["/api/session", "/api/targets/1/inventory"]
+        assert calls == ["/api/session", "/api/targets/1/inventory",
+                         "/api/session", "/api/targets/2/inventory"]
+        assert not (root / "mismatch.zip").exists()
         assert not (root / "redirect.zip").exists() and not list(root.glob(".ase-evidence-*"))
     print("Live project and auditor bundles verified offline; paging, denied scope, redirection, tampering and overwrite checks passed.")
 

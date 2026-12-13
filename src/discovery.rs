@@ -6,14 +6,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
 const STDOUT_LIMIT: usize = 16 * 1024 * 1024;
 const STDERR_LIMIT: usize = 64 * 1024;
-const PROVIDER_LIMIT: u64 = 256 * 1024 * 1024;
+const PROVIDER_LIMIT: usize = 256 * 1024 * 1024;
 const LOCAL_FILE_LIMIT: u64 = 512 * 1024 * 1024;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -321,38 +320,10 @@ fn copy_verified_provider(
         expected_sha256.len() == 64 && expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "{name} SHA-256 must be exactly 64 hexadecimal characters"
     );
+    let (_, digest) = crate::input::copy_and_hash(provider, PROVIDER_LIMIT, destination)
+        .with_context(|| format!("reading or staging {name} executable"))?;
     ensure!(
-        provider.is_file(),
-        "{name} provider path must name a regular file"
-    );
-    let mut provider = File::open(provider)
-        .with_context(|| format!("opening operator-supplied {name} executable"))?;
-    let metadata = provider.metadata()?;
-    ensure!(
-        metadata.is_file() && metadata.len() <= PROVIDER_LIMIT,
-        "{name} provider must be a regular file of at most 256 MiB"
-    );
-
-    let mut hasher = Sha256::new();
-    let mut chunk = [0; 16 * 1024];
-    let mut remaining = PROVIDER_LIMIT;
-    loop {
-        let count = provider
-            .read(&mut chunk)
-            .with_context(|| format!("reading {name} executable"))?;
-        if count == 0 {
-            break;
-        }
-        remaining = remaining
-            .checked_sub(count as u64)
-            .with_context(|| format!("{name} provider exceeded the 256 MiB size limit"))?;
-        hasher.update(&chunk[..count]);
-        destination
-            .write_all(&chunk[..count])
-            .with_context(|| format!("writing verified copy of {name}"))?;
-    }
-    ensure!(
-        format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected_sha256),
+        digest.eq_ignore_ascii_case(expected_sha256),
         "{name} executable SHA-256 did not match its configured digest"
     );
     Ok(())
@@ -472,6 +443,7 @@ async fn read_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn verifies_the_exact_executable_bytes_before_selecting_the_copy() -> Result<()> {
