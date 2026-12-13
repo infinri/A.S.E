@@ -1478,6 +1478,23 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
             .iter()
             .any(|row| row == &owner)
     );
+    let reassigned = json_output(call(&[
+        "assign-owner",
+        "--target",
+        &id,
+        "--owner",
+        "platform",
+    ]));
+    assert_eq!(reassigned["owner"], "platform");
+    assert!(
+        json_output(call(&["targets"]))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == owner["id"]
+                && row["owner"] == "platform"
+                && row["source"] == owner["source"])
+    );
     assert!(!call(&["inventory", "--target", &id]).status.success());
 
     let declared = json_output(call(&[

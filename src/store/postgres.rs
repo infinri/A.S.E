@@ -59,25 +59,14 @@ impl PostgresInventory {
         .await?)
     }
 
-    #[cfg(test)]
-    pub async fn add_target(
-        &self,
-        name: &str,
-        source: &str,
-        owner: Option<&str>,
-    ) -> Result<Target> {
-        self.register_target(name, source, owner, crate::store::Registration::Target)
-            .await
-    }
+    crate::store::targets::target_operations!("created_at");
 
-    pub async fn register_target(
-        &self,
+    async fn insert_target_in(
+        connection: &mut PgConnection,
         name: &str,
         source: &str,
         owner: Option<&str>,
-        registration: crate::store::Registration<'_>,
     ) -> Result<Target> {
-        let mut transaction = self.pool.begin().await?;
         let target = sqlx::query_as::<_, Target>(
             "INSERT INTO targets (name, source, owner) VALUES ($1, $2, $3)
              RETURNING id, name, source, owner, created_at",
@@ -85,82 +74,10 @@ impl PostgresInventory {
         .bind(name)
         .bind(source)
         .bind(owner)
-        .fetch_one(&mut *transaction)
+        .fetch_one(connection)
         .await
         .context("could not register target")?;
-        match registration {
-            crate::store::Registration::Target => {}
-            crate::store::Registration::Declaration(raw) => {
-                Self::import_inventory_in(
-                    &mut transaction,
-                    target.id,
-                    raw,
-                    1,
-                    InventoryOrigin::Import,
-                    InventoryContext::Declared,
-                )
-                .await?;
-            }
-            crate::store::Registration::LocalMonitor(now) => {
-                Self::set_schedule_in(
-                    &mut transaction,
-                    target.id,
-                    crate::store::schedule::LOCAL_MONITOR_INTERVAL,
-                    now,
-                    None,
-                    crate::store::schedule::ScheduledActions::LOCAL_MONITOR,
-                )
-                .await?;
-            }
-        }
-        transaction.commit().await?;
         Ok(target)
-    }
-
-    pub async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
-        let result = sqlx::query("UPDATE targets SET owner = $1 WHERE id = $2")
-            .bind(owner)
-            .bind(target)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn list_targets(&self) -> Result<Vec<Target>> {
-        sqlx::query_as("SELECT id, name, source, owner, created_at FROM targets ORDER BY id")
-            .fetch_all(&self.pool)
-            .await
-            .context("could not list targets")
-    }
-
-    pub async fn target_source(&self, target: i64) -> Result<String> {
-        sqlx::query_scalar("SELECT source FROM targets WHERE id = $1")
-            .bind(target)
-            .fetch_optional(&self.pool)
-            .await?
-            .with_context(|| format!("target {target} does not exist"))
-    }
-
-    pub async fn import_inventory(
-        &self,
-        target_id: i64,
-        raw: &[u8],
-        component_count: usize,
-        origin: InventoryOrigin,
-        context: InventoryContext,
-    ) -> Result<Snapshot> {
-        let mut transaction = self.pool.begin().await?;
-        let snapshot = Self::import_inventory_in(
-            &mut transaction,
-            target_id,
-            raw,
-            component_count,
-            origin,
-            context,
-        )
-        .await?;
-        transaction.commit().await?;
-        Ok(snapshot)
     }
 
     async fn import_inventory_in(

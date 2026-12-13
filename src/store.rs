@@ -9,6 +9,7 @@ pub mod package_behavior;
 pub mod portable;
 pub mod remediation;
 pub mod schedule;
+mod targets;
 
 pub mod exposure;
 pub mod mysql;
@@ -288,28 +289,14 @@ impl Store {
         Ok(Self { pool })
     }
 
-    #[cfg(test)]
-    pub async fn add_target(
-        &self,
+    crate::store::targets::target_operations!("created_at");
+
+    async fn insert_target_in(
+        connection: &mut sqlx::SqliteConnection,
         name: &str,
         source: &str,
         owner: Option<&str>,
     ) -> Result<Target> {
-        self.register_target(name, source, owner, crate::store::Registration::Target)
-            .await
-    }
-
-    pub async fn register_target(
-        &self,
-        name: &str,
-        source: &str,
-        owner: Option<&str>,
-        registration: crate::store::Registration<'_>,
-    ) -> Result<Target> {
-        ensure!(!name.trim().is_empty(), "target name must not be empty");
-        ensure!(!source.trim().is_empty(), "target source must not be empty");
-
-        let mut transaction = self.pool.begin().await?;
         let target = sqlx::query_as::<_, Target>(
             "INSERT INTO targets (name, source, owner) VALUES (?, ?, ?)
              RETURNING id, name, source, owner, created_at",
@@ -317,84 +304,10 @@ impl Store {
         .bind(name)
         .bind(source)
         .bind(owner)
-        .fetch_one(&mut *transaction)
+        .fetch_one(connection)
         .await
         .context("could not register target")?;
-        match registration {
-            crate::store::Registration::Target => {}
-            crate::store::Registration::Declaration(raw) => {
-                Self::import_inventory_in(
-                    &mut transaction,
-                    target.id,
-                    raw,
-                    1,
-                    InventoryOrigin::Import,
-                    InventoryContext::Declared,
-                )
-                .await?;
-            }
-            crate::store::Registration::LocalMonitor(now) => {
-                Self::set_schedule_in(
-                    &mut transaction,
-                    target.id,
-                    crate::store::schedule::LOCAL_MONITOR_INTERVAL,
-                    now,
-                    None,
-                    crate::store::schedule::ScheduledActions::LOCAL_MONITOR,
-                )
-                .await?;
-            }
-        }
-        transaction.commit().await?;
         Ok(target)
-    }
-
-    pub async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
-        let result = sqlx::query("UPDATE targets SET owner = ? WHERE id = ?")
-            .bind(owner)
-            .bind(target)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn list_targets(&self) -> Result<Vec<Target>> {
-        sqlx::query_as::<_, Target>(
-            "SELECT id, name, source, owner, created_at FROM targets ORDER BY id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("could not list targets")
-    }
-
-    pub async fn target_source(&self, target: i64) -> Result<String> {
-        sqlx::query_scalar("SELECT source FROM targets WHERE id = ?")
-            .bind(target)
-            .fetch_optional(&self.pool)
-            .await?
-            .with_context(|| format!("target {target} does not exist"))
-    }
-
-    pub async fn import_inventory(
-        &self,
-        target_id: i64,
-        raw: &[u8],
-        component_count: usize,
-        origin: InventoryOrigin,
-        context: InventoryContext,
-    ) -> Result<Snapshot> {
-        let mut transaction = self.pool.begin().await?;
-        let snapshot = Self::import_inventory_in(
-            &mut transaction,
-            target_id,
-            raw,
-            component_count,
-            origin,
-            context,
-        )
-        .await?;
-        transaction.commit().await?;
-        Ok(snapshot)
     }
 
     async fn import_inventory_in(
