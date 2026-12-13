@@ -165,14 +165,10 @@ impl Store {
             .push_bind(now + LEASE_SECONDS)
             .push(
                 ", next_attempt_at = NULL WHERE id = (
-                SELECT id FROM notification_deliveries WHERE attempts < ",
-            )
-            .push_bind(MAX_ATTEMPTS)
-            .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
-            .push_bind(now)
-            .push(") OR (state = 'leased' AND lease_expires_at <= ")
-            .push_bind(now)
-            .push(")) AND destination IN (");
+                SELECT id FROM notification_deliveries WHERE ",
+            );
+        push_due_filter(&mut claim, now);
+        claim.push(" AND destination IN (");
         let mut names = claim.separated(", ");
         for destination in enabled {
             names.push_bind(destination);
@@ -214,6 +210,22 @@ impl Store {
         transaction.commit().await?;
         Ok(rows)
     }
+}
+
+// Use the same due predicate for candidate selection and the final lease check.
+pub(super) fn push_due_filter<DB: sqlx::Database>(query: &mut QueryBuilder<DB>, now: i64)
+where
+    i32: sqlx::Encode<'static, DB> + sqlx::Type<DB>,
+    i64: sqlx::Encode<'static, DB> + sqlx::Type<DB>,
+{
+    query
+        .push("attempts < ")
+        .push_bind(MAX_ATTEMPTS)
+        .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
+        .push_bind(now)
+        .push(") OR (state = 'leased' AND lease_expires_at <= ")
+        .push_bind(now)
+        .push("))");
 }
 
 fn delivery_transition(

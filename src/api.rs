@@ -1,4 +1,5 @@
 use std::{
+    io::Write,
     net::Ipv4Addr,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -167,7 +168,8 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
         {
             Ok(id) => Some(id),
             Err(_) => {
-                eprintln!(
+                let _ = writeln!(
+                    std::io::stderr(),
                     "A.S.E. API audit intent failed method={method} route={route} status=503"
                 );
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -190,7 +192,8 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
         }
     };
     if result.status().is_server_error() {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "A.S.E. API failure method={method} route={route} status={} intent={intent:?}",
             result.status().as_u16()
         );
@@ -201,7 +204,10 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
             .await
             .is_err()
     {
-        eprintln!("A.S.E. could not record HTTP outcome for API audit intent {id}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "A.S.E. could not record HTTP outcome for API audit intent {id}"
+        );
     }
     result
 }
@@ -997,7 +1003,10 @@ pub async fn serve(
             h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
             response
         }));
-    eprintln!("A.S.E. dashboard listening at http://{address}");
+    let _ = writeln!(
+        std::io::stderr(),
+        "A.S.E. dashboard listening at http://{address}"
+    );
     axum::serve(listener, router).await?;
     Ok(())
 }

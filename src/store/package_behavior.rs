@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::QueryBuilder;
 
-use super::notifications::{DeliveryLease, LEASE_SECONDS, MAX_ATTEMPTS, validate_timestamp};
+use super::notifications::{
+    DeliveryLease, LEASE_SECONDS, MAX_ATTEMPTS, push_due_filter, validate_timestamp,
+};
 use crate::{Config, inventory::usable_purl, store::advisory::AdvisoryStore};
 
 #[derive(Clone, Copy, Deserialize, ValueEnum)]
@@ -386,18 +388,46 @@ async fn correlate(
     Ok(out)
 }
 
-pub async fn show(
+struct Assessment {
+    receipt: Receipt,
+    release_key: String,
+    evidence: Value,
+    exposure: Exposure,
+    status: &'static str,
+    priority: &'static str,
+    automatic_review_priority: bool,
+    review: Option<Event>,
+    exception: Option<Event>,
+}
+
+impl Assessment {
+    fn destinations<'a>(&self, config: &'a Config, target: &Selection) -> Vec<&'a str> {
+        if self.exception.is_some() || self.priority != "P1" || target.context != "deployed" {
+            return Vec::new();
+        }
+        target
+            .owner
+            .as_ref()
+            .and_then(|owner| config.notification_routes.get(owner))
+            .map(|route| {
+                route
+                    .thresholds()
+                    .into_iter()
+                    .filter_map(|(name, threshold)| (threshold <= 1).then_some(name))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+// Preview and enqueue must use the same live decisions. Only preview needs history.
+async fn assess(
     store: AdvisoryStore<'_>,
-    config: &Config,
     id: i64,
     after_target: i64,
-    after_event: i64,
     cache: &MatchCache,
-) -> Result<Option<Value>> {
-    ensure!(
-        id > 0 && after_target >= 0 && after_event >= 0,
-        "invalid evidence ID or cursor"
-    );
+) -> Result<Option<Assessment>> {
+    ensure!(id > 0 && after_target >= 0, "invalid evidence ID or cursor");
     macro_rules! read {
         ($pool:expr, $driver:ident) => {{
             use sqlx::{FromRow, Row};
@@ -411,36 +441,28 @@ pub async fn show(
             let receipt = Receipt::from_row(&row)?;
             let report: Vec<u8> = row.try_get("report")?;
             let release_key: String = row.try_get("release_key")?;
-            let mut related = QueryBuilder::new(
-                "SELECT id,purl,provider,recorded_at,principal FROM package_behavior_evidence WHERE release_key = ",
-            );
-            related.push_bind(release_key).push(" AND id <> ").push_bind(id).push(" ORDER BY id DESC LIMIT 50");
-            let related = related.build_query_as::<Receipt>().fetch_all($pool).await?;
-            let mut history = QueryBuilder::new(
-                "SELECT id,action,recorded_at,principal,reason,expires_at FROM package_behavior_events WHERE evidence_id = ",
-            );
-            history.push_bind(id).push(" AND id > ").push_bind(after_event)
-                .push(" ORDER BY id LIMIT 51");
-            let events = history.build_query_as::<Event>().fetch_all($pool).await?;
             let mut state = QueryBuilder::new(
                 "SELECT id,action,recorded_at,principal,reason,expires_at FROM package_behavior_events WHERE evidence_id = ",
             );
             state.push_bind(id).push(" AND id IN (SELECT MAX(id) FROM package_behavior_events WHERE evidence_id = ")
                 .push_bind(id).push(" GROUP BY CASE WHEN action IN ('except','revoke') THEN 1 ELSE 0 END)");
             let latest = state.build_query_as::<Event>().fetch_all($pool).await?;
-            (receipt, serde_json::from_slice::<Value>(&report)?, events, latest, related)
+            (receipt, serde_json::from_slice::<Value>(&report)?, latest, release_key)
         }};
     }
-    let (receipt, evidence, mut events, latest, related) = on_database!(store, read);
-    let next_event = (events.len() > 50).then(|| events[49].id);
-    events.truncate(50);
+    let (receipt, evidence, latest, release_key) = on_database!(store, read);
     let current_time = crate::runtime::unix_seconds()?;
-    let exception = latest.iter().find(|event| {
-        event.action == "except" && event.expires_at.is_some_and(|end| end > current_time)
-    });
-    let review = latest
-        .iter()
-        .find(|event| !matches!(event.action.as_str(), "except" | "revoke"));
+    let mut review = None;
+    let mut exception = None;
+    for event in latest {
+        match event.action.as_str() {
+            "except" if event.expires_at.is_some_and(|end| end > current_time) => {
+                exception = Some(event)
+            }
+            "except" | "revoke" => {}
+            _ => review = Some(event),
+        }
+    }
     let exposure = correlate(store, &receipt.purl, after_target, cache).await?;
     let release_named_by_provider = evidence["subject_scope"] == "package_release_identifier_only";
     let status = match evidence["status"].as_str() {
@@ -475,7 +497,7 @@ pub async fn show(
     };
     let automatic_review_priority = status == "heuristic_signals" && release_named_by_provider;
     let priority = match (
-        review.map(|event| event.action.as_str()),
+        review.as_ref().map(|event| event.action.as_str()),
         status,
         exposure.deployed,
     ) {
@@ -485,26 +507,64 @@ pub async fn show(
         (Some("escalate"), _, _) | (_, "heuristic_signals" | "dynamic_observations", _) => "P2",
         _ => "unknown",
     };
-    let routes = exposure
-        .targets
-        .iter()
-        .map(|target| {
-            let destinations: Vec<_> = target
-                .owner
-                .as_ref()
-                .and_then(|owner| config.notification_routes.get(owner))
-                .filter(|_| exception.is_none() && priority == "P1" && target.context == "deployed")
-                .map(|route| {
-                    route
-                        .thresholds()
-                        .into_iter()
-                        .filter_map(|(name, threshold)| (threshold <= 1).then_some(name))
-                        .collect()
-                })
-                .unwrap_or_default();
-            json!({"target_id":target.target_id,"eligible_destinations":destinations})
-        })
-        .collect::<Vec<_>>();
+    Ok(Some(Assessment {
+        receipt,
+        evidence,
+        release_key,
+        exposure,
+        status,
+        priority,
+        automatic_review_priority,
+        review,
+        exception,
+    }))
+}
+
+pub async fn show(
+    store: AdvisoryStore<'_>,
+    config: &Config,
+    id: i64,
+    after_target: i64,
+    after_event: i64,
+    cache: &MatchCache,
+) -> Result<Option<Value>> {
+    ensure!(after_event >= 0, "invalid evidence ID or cursor");
+    let Some(assessment) = assess(store, id, after_target, cache).await? else {
+        return Ok(None);
+    };
+    macro_rules! history {
+        ($pool:expr, $driver:ident) => {{
+            let mut related = QueryBuilder::new(
+                "SELECT id,purl,provider,recorded_at,principal FROM package_behavior_evidence WHERE release_key = ",
+            );
+            related.push_bind(&assessment.release_key).push(" AND id <> ").push_bind(id).push(" ORDER BY id DESC LIMIT 50");
+            let related = related.build_query_as::<Receipt>().fetch_all($pool).await?;
+            let mut history = QueryBuilder::new(
+                "SELECT id,action,recorded_at,principal,reason,expires_at FROM package_behavior_events WHERE evidence_id = ",
+            );
+            history.push_bind(id).push(" AND id > ").push_bind(after_event)
+                .push(" ORDER BY id LIMIT 51");
+            let events = history.build_query_as::<Event>().fetch_all($pool).await?;
+            (events, related)
+        }};
+    }
+    let (mut events, related) = on_database!(store, history);
+    let next_event = (events.len() > 50).then(|| events[49].id);
+    events.truncate(50);
+    let routes = assessment.exposure.targets.iter().map(|target| {
+        json!({"target_id":target.target_id,"eligible_destinations":assessment.destinations(config, target)})
+    }).collect::<Vec<_>>();
+    let Assessment {
+        receipt,
+        evidence,
+        exposure,
+        status,
+        priority,
+        automatic_review_priority,
+        review,
+        exception,
+        ..
+    } = assessment;
     let deliveries = delivery_status(store, id).await?;
     Ok(Some(json!({
         "receipt":receipt, "evidence":evidence, "related_receipts":related, "scope":"selected_database",
@@ -617,32 +677,17 @@ pub async fn queue(
     after_target: i64,
     cache: &MatchCache,
 ) -> Result<Value> {
-    let report = show(store, config, id, after_target, 0, cache)
+    let assessment = assess(store, id, after_target, cache)
         .await?
         .context("package behavior evidence does not exist")?;
     let at = crate::runtime::unix_seconds()?;
-    let requires_review = i32::from(report["policy"]["automatic_review_priority"] != true);
+    let requires_review = i32::from(!assessment.automatic_review_priority);
     let mut inserted = 0;
-    let targets = report["correlation"]["targets"]
-        .as_array()
-        .context("missing targets")?;
-    let routes = report["policy"]["route_preview"]
-        .as_array()
-        .context("missing routes")?;
     let mut jobs = Vec::new();
-    for (target, route) in targets.iter().zip(routes) {
-        let target_id = target["target_id"].as_i64().context("missing target ID")?;
-        let observation_id = target["observation_id"]
-            .as_i64()
-            .context("missing observation ID")?;
-        for destination in route["eligible_destinations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let destination = destination.as_str().context("invalid destination")?;
+    for target in &assessment.exposure.targets {
+        for destination in assessment.destinations(config, target) {
             if config.notifications.contains_key(destination) {
-                jobs.push((target_id, observation_id, destination));
+                jobs.push((target.target_id, target.observation_id, destination));
             }
         }
     }
@@ -683,9 +728,7 @@ pub async fn queue(
     if !jobs.is_empty() {
         on_database!(store, enqueue);
     }
-    Ok(
-        json!({"evidence_id":id,"queued":inserted,"next_after_target":report["correlation"]["next_after_target"]}),
-    )
+    Ok(json!({"evidence_id":id,"queued":inserted,"next_after_target":assessment.exposure.next}))
 }
 
 pub(crate) fn authorized_routes<'a>(
@@ -736,11 +779,10 @@ pub(crate) async fn claim(
             let mut select = QueryBuilder::new(
                 "SELECT d.id,d.evidence_id,d.target_id,d.destination,d.idempotency_key,d.attempts
                  FROM package_behavior_deliveries d JOIN inventory_heads h ON h.target_id = d.target_id
-                 AND h.observation_id = d.observation_id JOIN targets t ON t.id = d.target_id WHERE d.attempts < ",
+                 AND h.observation_id = d.observation_id JOIN targets t ON t.id = d.target_id WHERE ",
             );
-            select.push_bind(MAX_ATTEMPTS).push(" AND ((d.state IN ('pending','retry_wait') AND d.next_attempt_at <= ").push_bind(at)
-                .push(") OR (d.state='leased' AND d.lease_expires_at <= ").push_bind(at)
-                .push(")) AND (");
+            push_due_filter(&mut select, at);
+            select.push(" AND (");
             let mut slots = select.separated(" OR ");
             for &(owner, destination) in authorized_routes {
                 slots.push(if stringify!($driver) == "MySql" {
@@ -779,8 +821,8 @@ pub(crate) async fn claim(
             );
             update.push_bind(expires_at).push(" WHERE id = ").push_bind(candidate.id)
                 .push(" AND attempts = ").push_bind(candidate.attempts)
-                .push(" AND ((state IN ('pending','retry_wait') AND next_attempt_at <= ").push_bind(at).push(") OR (state='leased' AND lease_expires_at <= ")
-                .push_bind(at).push("))");
+                .push(" AND ");
+            push_due_filter(&mut update, at);
             let changed = update.build().execute($pool).await?.rows_affected();
             (changed == 1).then(|| DeliveryLease {
                 id: candidate.id, destination: candidate.destination, evaluation_id: candidate.evidence_id,

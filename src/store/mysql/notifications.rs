@@ -5,7 +5,7 @@ use super::MysqlInventory;
 use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
-        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
+        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids, push_due_filter,
         validate_destinations, validate_timestamp,
     },
 };
@@ -75,7 +75,7 @@ impl MysqlInventory {
         for destination in destinations {
             values.push_bind(destination.as_bytes());
         }
-        values.push_unseparated(")");
+        values.push_unseparated(") AND ");
         push_due_filter(&mut candidates, now);
         candidates.push(" ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 32");
         let candidates = candidates
@@ -95,7 +95,7 @@ impl MysqlInventory {
         for id in candidates {
             values.push_bind(id);
         }
-        values.push_unseparated(")");
+        values.push_unseparated(") AND ");
         push_due_filter(&mut select, now);
         select.push(" ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 1 FOR UPDATE SKIP LOCKED");
         let selected = select
@@ -191,17 +191,6 @@ impl MysqlInventory {
         .fetch_all(&self.pool)
         .await?)
     }
-}
-
-fn push_due_filter(query: &mut QueryBuilder<MySql>, now: i64) {
-    query
-        .push(" AND attempts < ")
-        .push_bind(MAX_ATTEMPTS)
-        .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
-        .push_bind(now)
-        .push(") OR (state = 'leased' AND lease_expires_at <= ")
-        .push_bind(now)
-        .push("))");
 }
 
 /// The caller holds the target lock used by all advisory and exception writers.
