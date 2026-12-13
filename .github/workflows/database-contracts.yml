@@ -6,6 +6,10 @@ on:
     paths:
       - .github/workflows/database-contracts.yml
       - qualification/database_contracts.sh
+      - src/store/targets.rs
+      - src/store.rs
+      - src/store/mysql.rs
+      - src/store/postgres.rs
 
 permissions:
   contents: read
