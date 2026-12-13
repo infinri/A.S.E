@@ -12,6 +12,7 @@ mod discovery_sources;
 mod doctor;
 mod enrollment;
 mod evaluation;
+mod evidence;
 mod function_reachability;
 mod graph;
 mod grype;
@@ -46,6 +47,7 @@ mod spdx;
 mod ssvc;
 mod store;
 mod ticket;
+mod ticket_sync;
 mod vex;
 
 use std::io::{self, Write};
@@ -188,6 +190,11 @@ enum Command {
     Ci(ci::Options),
     /// Preview or apply a verified remediation label to a bound GitHub issue.
     SyncTicket(ticket::Options),
+    /// Reconcile an authorized GitHub, Jira or Linear route (preview by default).
+    SyncTickets(ticket_sync::Options),
+    /// Collect scoped evidence or verify a saved archive offline.
+    #[command(subcommand)]
+    ExportEvidence(evidence::Command),
     /// List exact urgent occurrences for a configured ticket routing destination.
     TicketCandidates(ticket::Candidates),
     /// Verify a signed SLSA v1 build attestation for a local artifact.
@@ -610,6 +617,7 @@ fn check_consent(command: &Command) -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     let mut command = match cli.command {
+        Command::ExportEvidence(options) => return evidence::run(options).await,
         Command::VerifyProvenance(options) => return artifact::provenance(options).await,
         Command::VerifyArtifact(options) => return artifact::run(options).await,
         Command::PackageBehavior(options) => return behavior::run(options),
@@ -664,6 +672,9 @@ async fn run(cli: Cli) -> Result<()> {
     check_consent(&command)?;
     if let Command::SyncRepositories { owner, .. } = &command {
         ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
+    }
+    if matches!(command, Command::SyncTickets(_)) {
+        ensure!(cli.config.is_some(), "sync-tickets requires --config");
     }
     if matches!(command, Command::RunRenovate(_)) {
         ensure!(cli.config.is_some(), "run-renovate requires --config");
@@ -864,6 +875,7 @@ async fn run(cli: Cli) -> Result<()> {
     match command {
         Command::TicketCandidates(options) => print_json(&ticket::candidates(&db, options).await?),
         Command::SyncTicket(options) => print_json(&ticket::sync(&db, options).await?),
+        Command::SyncTickets(options) => ticket_sync::run(&db, options).await,
         Command::SyncRepositories {
             organization,
             owner,

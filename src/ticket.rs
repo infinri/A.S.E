@@ -28,13 +28,13 @@ pub struct Options {
 #[derive(Args)]
 pub struct Candidates {
     #[arg(long)]
-    target: i64,
+    pub(crate) target: i64,
     #[arg(long)]
-    destination: String,
+    pub(crate) destination: String,
     #[arg(long, default_value_t = 0)]
-    after: i64,
+    pub(crate) after: i64,
     #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=100))]
-    limit: u16,
+    pub(crate) limit: u16,
 }
 
 pub async fn candidates(db: &Database, options: Candidates) -> Result<Value> {

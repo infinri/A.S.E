@@ -52,7 +52,6 @@ jobs:
           test -d qualification
           python3 -m compileall -q qualification
           python3 qualification/ci_scope_test.py
-          python3 qualification/ticket_sync_test.py
           python3 qualification/package_guides.py
       - name: Validate the standalone Compose plan
         env:
@@ -156,6 +155,9 @@ jobs:
       - name: API authorization and audit
         id: api_audit
         run: python3 qualification/api_audit.py "$ASE_QUALIFICATION_BINARY"
+      - name: Ticket route compatibility
+        if: matrix.os == 'ubuntu-24.04'
+        run: python3 qualification/ticket_sync_test.py "$ASE_QUALIFICATION_BINARY"
       - name: Evidence export
         if: needs.scope.outputs.tier == 'full'
         id: evidence_export

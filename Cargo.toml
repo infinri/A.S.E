@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+uuid = "1"
 base64 = "0.22"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false }

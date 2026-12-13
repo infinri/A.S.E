@@ -64,8 +64,8 @@ worker. Check individual delivery receipts with `ase notify status --evaluation 
 Slack, Teams and HTTPS destinations can include a sample of the saved finding
 context when explicitly enabled. Review what that destination is allowed to see.
 
-For GitHub Issues, Jira Cloud or Linear, preview the packaged
-`ase-sync-tickets` helper against the intended target and route before scheduling
+For GitHub Issues, Jira Cloud or Linear, preview the native
+`ase sync-tickets` command against the intended target and route before scheduling
 it with write credentials. Ticket closure or reopening follows ASE's verified
 remediation evidence. Retain the private ticket state database alongside the
 ASE recovery data. [Routing, retry and tracker setup](rebuild/notifications.md)

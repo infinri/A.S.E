@@ -252,16 +252,20 @@ no closure evidence. Jira and Linear mappings are for an external relay.
 
 ## Scheduled native ticket reconciliation
 
-Run the packaged `bin/ase-sync-tickets` helper with Python 3.11 or later
+Run `ase --config PROFILE sync-tickets` directly from the Rust binary
 after the ASE worker or from a timer. Use one private state database and
-one route file per scheduled tracker destination. The helper reads exact
+one route file per scheduled tracker destination. The command reads exact
 P0/P1 occurrence routing evidence saved for a target and an existing
 notification destination. Select a destination that receives only P0 if
-you want P0-only tickets. It uses the local ASE command for selection,
-including when ASE itself runs on a server database. Pair the helper with
-the same release of the ASE binary. It reads up to 100 routed occurrences
-per page and rechecks the specific occurrence with `--limit 1` before
-each remote change.
+you want P0-only tickets. The command reads the configured ASE database
+in pages of 100 and rechecks each selected occurrence before reconciliation.
+This works with SQLite, PostgreSQL, MySQL and MariaDB.
+
+Existing jobs can use the Python launcher `bin/ase-sync-tickets` with
+`--profile` and `--ase` pointing to the updated binary. Keep the installation
+UUID, tracker scope, route and state file unchanged during migration.
+Stop the old job before enabling the new schedule. The singular
+`sync-ticket` command manages a GitHub label on one existing issue.
 
 Example route for GitHub Issues:
 
@@ -309,21 +313,21 @@ token_env = "ASE_LINEAR_TICKET_TOKEN"
 ```
 
 Use the actual Linear team and workflow state UUIDs. New Linear P0 issues
-use Urgent priority and P1 issues use High. The helper rejects
+use Urgent priority and P1 issues use High. The command rejects
 redirects and validates ticket identity and the ASE binding before it
 changes state.
 
 ```sh
 install -d -m 700 /path/to/private/tickets
-python3 bin/ase-sync-tickets --profile /path/to/ase.toml \
+ase --config /path/to/ase.toml sync-tickets \
   --route /path/to/tickets.toml --state /path/to/private/tickets/state.db
 ```
 
 Preview makes no tracker calls and requires no tracker credentials. Add
 `--apply` to create or synchronize issues, then schedule that same command.
 Creation requires an observed routed occurrence without an active
-exception. The helper closes or reopens an existing bound issue only
-when ASE supplies a new verified remediation episode. The helper preserves
+exception. The command closes or reopens an existing bound issue only
+when ASE supplies a new verified remediation episode. The command preserves
 operator priority changes on existing issues. A skipped or
 incomplete scan never closes a ticket. Each status change is confirmed
 against the provider and applied once per episode and lifecycle state.
@@ -331,7 +335,7 @@ against the provider and applied once per episode and lifecycle state.
 Keep the state database in backups. If a create response is lost, the
 database retains a reservation and blocks another create. Find the issue
 by the emitted binding marker and adopt it with
-`--apply --adopt OCCURRENCE_ID REMOTE_ID`. The helper checks its repository,
+`--apply --adopt OCCURRENCE_ID REMOTE_ID`. The command checks its repository,
 project or team and exact binding before adopting it. If the tracker
 never created an issue, an operator must first confirm that in the
 tracker and reconcile the reservation in the private state database.

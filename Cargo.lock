@@ -120,6 +120,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "uuid",
  "zip",
 ]
 
