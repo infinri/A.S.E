@@ -132,8 +132,9 @@ pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
         "CycloneDX document version must be positive"
     );
 
-    let mut components = Vec::new();
-    let mut refs = HashSet::new();
+    let count = bom.components.as_ref().map_or(0, |list| list.0.len());
+    let mut components = Vec::with_capacity(count);
+    let mut refs = HashSet::with_capacity(count);
     let mut subject = None;
     let mut binary_identification = None;
     let mut timestamp = None;
@@ -187,7 +188,7 @@ pub fn parse_cyclonedx(raw: &[u8]) -> Result<Inventory> {
 
 fn collect_component(
     input: CycloneDxComponent,
-    parent_ref: Option<&str>,
+    parent_ref: Option<String>,
     refs: &mut HashSet<String>,
     components: &mut Vec<Component>,
 ) -> Result<()> {
@@ -195,7 +196,7 @@ fn collect_component(
     ensure!(!name.trim().is_empty(), "CycloneDX component name is empty");
     let bom_ref = input.bom_ref;
     register_ref(bom_ref.as_deref(), refs)?;
-    let reported_purl = input.purl.map(|value| value.to_string());
+    let reported_purl = input.purl.map(|value| value.as_ref().to_owned());
     let mut version = input.version.map(String::from);
     let (purl, coverage_warning) = match usable_purl(
         reported_purl.as_deref(),
@@ -286,6 +287,7 @@ fn collect_component(
             value: String::from(property.value),
         })
         .collect();
+    let parent_index = components.len();
     components.push(Component {
         name,
         version,
@@ -293,8 +295,8 @@ fn collect_component(
         reported_purl,
         coverage_warning,
         cpe: input.cpe.map(|value| value.to_string()),
-        bom_ref: bom_ref.clone(),
-        parent_ref: parent_ref.map(str::to_owned),
+        bom_ref,
+        parent_ref,
         component_type: input.component_type.to_string(),
         group: input.group.map(String::from),
         scope: input.scope.map(|value| value.to_string()),
@@ -305,7 +307,12 @@ fn collect_component(
     });
     if let Some(children) = input.components {
         for child in children.0 {
-            collect_component(child, bom_ref.as_deref(), refs, components)?;
+            collect_component(
+                child,
+                components[parent_index].bom_ref.clone(),
+                refs,
+                components,
+            )?;
         }
     }
     Ok(())

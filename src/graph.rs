@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use petgraph::{Direction, algo::kosaraju_scc, graphmap::DiGraphMap};
@@ -142,7 +142,7 @@ pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Rep
         "inventory exceeds graph analysis limits (100,000 references or declarations, 250,000 reported dependencies)"
     );
     let mut graph = DiGraphMap::<&str, ()>::new();
-    let mut components = HashMap::<&str, &Component>::new();
+    let mut components = HashMap::<&str, &Component>::with_capacity(inventory.components.len());
     let mut components_without_reference = 0;
     for item in inventory.subject.iter().chain(&inventory.components) {
         if let Some(reference) = item.bom_ref.as_deref() {
@@ -155,7 +155,7 @@ pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Rep
     for reference in &inventory.service_refs {
         graph.add_node(reference);
     }
-    let mut declared = BTreeSet::new();
+    let mut declared = HashSet::with_capacity(links.len());
     let mut provides = 0;
     for row in links {
         let source = row.source_ref.as_str();
@@ -220,24 +220,27 @@ pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Rep
         visible.push((root, Some(vec![0])));
         positions.insert(root, 0);
         let mut cursor = 0;
+        let mut neighbors = Vec::new();
         while cursor < visible.len() {
-            let (reference, path) = &visible[cursor];
-            let path = path.as_ref().expect("root traversal has paths").clone();
-            let mut neighbors = graph
-                .neighbors_directed(reference, direction)
-                .collect::<Vec<_>>();
+            neighbors.clear();
+            neighbors.extend(graph.neighbors_directed(visible[cursor].0, direction));
             neighbors.sort_unstable();
-            for neighbor in neighbors {
+            for &neighbor in &neighbors {
                 if positions.contains_key(neighbor) {
                     continue;
                 }
+                let path = visible[cursor]
+                    .1
+                    .as_deref()
+                    .expect("root traversal has paths");
                 if path.len() > query.depth {
                     result.depth_limited = true;
                 } else if visible.len() == query.limit {
                     result.node_limited = true;
                 } else {
                     let index = visible.len();
-                    let mut next = path.clone();
+                    let mut next = Vec::with_capacity(path.len() + 1);
+                    next.extend_from_slice(path);
                     next.push(index);
                     positions.insert(neighbor, index);
                     visible.push((neighbor, Some(next)));
@@ -250,11 +253,16 @@ pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Rep
             .nodes()
             .filter(|r| query.after.as_deref().is_none_or(|after| *r > after))
             .collect();
+        let has_more = refs.len() > query.limit;
+        if has_more {
+            refs.select_nth_unstable(query.limit);
+            refs.truncate(query.limit);
+        }
         refs.sort_unstable();
-        if refs.len() > query.limit {
+        if has_more {
             result.next_after = Some(refs[query.limit - 1]);
         }
-        for r in refs.into_iter().take(query.limit) {
+        for r in refs {
             positions.insert(r, visible.len());
             visible.push((r, None));
         }
@@ -279,13 +287,16 @@ pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Rep
             path,
         });
     }
+    let mut targets = Vec::new();
     for (from, node) in result.nodes.iter().enumerate() {
-        let mut targets: Vec<_> = graph
-            .neighbors(node.reference)
-            .filter_map(|r| positions.get(r).copied())
-            .collect();
+        targets.clear();
+        targets.extend(
+            graph
+                .neighbors(node.reference)
+                .filter_map(|r| positions.get(r).copied()),
+        );
         targets.sort_unstable();
-        for to in targets {
+        for &to in &targets {
             if result.edges.len() == 512 {
                 result.edges_truncated = true;
                 return Ok(result);
