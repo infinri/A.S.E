@@ -7,7 +7,6 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::Args;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::discovery::{isolated_command, stage_verified_provider};
 use crate::input::read_limited;
@@ -131,8 +130,8 @@ pub(crate) async fn verify(
 
     let receipt = json!({"certificate_identity":options.certificate_identity,"certificate_issuer":options.certificate_issuer,
         "workflow_commit":options.workflow_commit,"cosign_sha256":options.cosign_sha256,
-        "bundle_sha256":format!("{:x}",Sha256::digest(&bundle)),
-        "trusted_root_sha256":format!("{:x}",Sha256::digest(&root))});
+        "bundle_sha256":crate::input::sha256_hex(&bundle),
+        "trusted_root_sha256":crate::input::sha256_hex(&root)});
     Ok((bundle, receipt))
 }
 
@@ -161,7 +160,7 @@ pub async fn run(options: Options) -> Result<()> {
     receipt["status"] = json!("verified");
     receipt["artifact"] = json!(filename);
     receipt["artifact_sha256"] = json!(actual);
-    receipt["manifest_sha256"] = json!(format!("{:x}", Sha256::digest(&manifest)));
+    receipt["manifest_sha256"] = json!(crate::input::sha256_hex(&manifest));
     crate::print_json(&receipt)
 }
 

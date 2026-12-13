@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use git2::{Oid, Repository};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::grype::{Finding, GrypeReport};
 use crate::provider_setup::{LocalProvider, LocalProviders};
@@ -133,7 +132,7 @@ fn compare(base: &Snapshot, head: &Snapshot) -> Result<(Value, bool)> {
     }
     let mut results = vec![];
     for (key, (finding, paths)) in introduced {
-        let fingerprint = Sha256::digest(serde_json::to_vec(&key)?);
+        let fingerprint = crate::input::sha256_hex(serde_json::to_vec(&key)?);
         let locations: Vec<_> = paths
             .into_iter()
             .map(|uri| {
@@ -146,7 +145,7 @@ fn compare(base: &Snapshot, head: &Snapshot) -> Result<(Value, bool)> {
             "ruleId": finding.vulnerability.id, "baselineState": "new", "level": "error",
             "message": {"text": format!("{} affects {} {} ({})", finding.vulnerability.id,
                 finding.artifact.name, finding.artifact.version, finding.vulnerability.severity)},
-            "partialFingerprints": {"asePackageAdvisory/v1": format!("{fingerprint:x}")},
+            "partialFingerprints": {"asePackageAdvisory/v1": fingerprint},
             "locations": locations,
             "properties": {"namespace": key[0], "packageType": key[2], "package": key[3],
                 "version": key[4], "purl": finding.artifact.purl, "severity": finding.vulnerability.severity,
@@ -159,8 +158,8 @@ fn compare(base: &Snapshot, head: &Snapshot) -> Result<(Value, bool)> {
             "$schema":"https://json.schemastore.org/sarif-2.1.0.json", "version":"2.1.0",
             "runs":[{"tool":{"driver":{"name":"A.S.E. CI", "version": env!("CARGO_PKG_VERSION")}},
                 "properties":{"baseCommit":base.commit.to_string(), "headCommit":head.commit.to_string(),
-                  "baseInventorySha256":format!("{:x}", Sha256::digest(&base.inventory)),
-              "headInventorySha256":format!("{:x}", Sha256::digest(&head.inventory)),
+                  "baseInventorySha256":crate::input::sha256_hex(&base.inventory),
+              "headInventorySha256":crate::input::sha256_hex(&head.inventory),
               "provider":head.report.provider, "providerVersion":head.report.provider_version,
                   "database":head.report.database, "baseCoverage":base.report.coverage,
                   "headCoverage":head.report.coverage, "policy":"deny-new-package-advisories"},
@@ -254,7 +253,7 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
     Ok(
         json!({"advisory":plan.advisory,"affectedPurl":plan.purl,"expectedFix":plan.fixed_version,
         "observedVersions":versions,"ambiguousIdentity":ambiguous,"advisoryStillReported":still_reported,
-        "passed":passed,"planSha256":format!("{:x}", Sha256::digest(bytes))}),
+        "passed":passed,"planSha256":crate::input::sha256_hex(bytes)}),
     )
 }
 

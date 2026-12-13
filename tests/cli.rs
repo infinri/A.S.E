@@ -819,7 +819,7 @@ fn provider_configuration_checks_pins_without_running_or_opening_storage() {
     let fixture = b"fixture bytes, deliberately not an executable";
     fs::write(&executable, fixture).unwrap();
     fs::create_dir_all(cache.join("6")).unwrap();
-    let digest = format!("{:x}", Sha256::digest(fixture));
+    let digest = hex::encode(Sha256::digest(fixture));
     let config = toml::to_string(&json!({
         "providers": {
             "syft": { "executable": executable, "sha256": digest },
@@ -1570,7 +1570,7 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
     let pin_file = directory.join("monitor-provider");
     let pin_bytes = b"inert pinned provider";
     fs::write(&pin_file, pin_bytes).unwrap();
-    let pin = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(pin_bytes));
+    let pin = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(pin_bytes));
     let cache = directory.join("monitor-cache");
     fs::create_dir_all(cache.join("6")).unwrap();
     fs::write(cache.join("6/vulnerability.db"), b"inert cache").unwrap();
@@ -1680,7 +1680,7 @@ fn exercise_inventory_database(directory: &Path, flags: &[&str]) {
             std::str::from_utf8(&exact).unwrap()
         );
         fs::write(&source, &fixture).unwrap();
-        let digest = format!("{:x}", Sha256::digest(fixture.as_bytes()));
+        let digest = hex::encode(Sha256::digest(fixture.as_bytes()));
         let run_discovery = |kind: &str, path: &str, pin: &str| {
             call(&[
                 "discover",
@@ -2040,7 +2040,7 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     let provider = dir.join("provider-fixture");
     fs::write(&provider, b"pinned test fixture").unwrap();
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(b"pinned test fixture"));
+    let digest = hex::encode(Sha256::digest(b"pinned test fixture"));
     json_output(run(
         dir,
         &[
@@ -2349,10 +2349,7 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     let read_profile = || client.get(&settings).bearer_auth(token).send();
     let refreshed: Value = read_profile().await.unwrap().json().await.unwrap();
     assert_eq!(refreshed["destinations"], json!(["updated"]));
-    assert_eq!(
-        refreshed["revision"],
-        format!("{:x}", Sha256::digest(&edited))
-    );
+    assert_eq!(refreshed["revision"], hex::encode(Sha256::digest(&edited)));
     fs::write(
         &path,
         edited.replace("[notifications.updated]", "[notifications.updated!"),

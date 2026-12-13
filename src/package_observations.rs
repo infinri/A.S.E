@@ -4,7 +4,6 @@ use anyhow::{Result, anyhow, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 #[derive(Args)]
 pub struct Options {
@@ -163,7 +162,7 @@ pub(crate) fn inspect(raw: &[u8], selected: &str) -> Result<Value> {
         "subject_scope": "package_release_identifier_only",
         "purl": purl.to_string(),
         "created_timestamp": record.created_timestamp,
-        "report_sha256": format!("{:x}", Sha256::digest(raw)),
+        "report_sha256": crate::input::sha256_hex(raw),
         "phases": {
             "install": phases.install.as_ref().map(summarize),
             "import": phases.import.as_ref().map(summarize),
@@ -213,10 +212,7 @@ mod tests {
         assert!(evidence["phases"]["import"]["file_records"].is_null());
         assert!(evidence["phases"]["execute"].is_null());
         assert_eq!(evidence["authority"], "operator_supplied_unverified");
-        assert_eq!(
-            evidence["report_sha256"],
-            format!("{:x}", Sha256::digest(REPORT))
-        );
+        assert_eq!(evidence["report_sha256"], crate::input::sha256_hex(REPORT));
         let encoded = evidence.to_string();
         for private in ["private", "127.0.0.1", "user-specific-command", "PRIVATE"] {
             assert!(!encoded.contains(private));

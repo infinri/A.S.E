@@ -6,7 +6,6 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::deployed_reachability::{
     Artifact, Selector, digest_valid, read_signed, selected, show_selected, verify_inventory,
@@ -476,7 +475,7 @@ async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) 
         (Some(expected), Some(path), Some(evidence)) => {
             let index = crate::input::read_limited(path, 128 * 1024)?;
             ensure!(
-                format!("{:x}", Sha256::digest(&index)) == *expected,
+                crate::input::sha256_hex(&index) == *expected,
                 "review evidence index differs from the independently attested SHA-256"
             );
             let mut records: BTreeMap<String, String> = serde_json::from_slice(&index)?;
@@ -556,7 +555,7 @@ async fn record_independent(store: AdvisoryStore<'_>, input: IndependentRecord) 
         AttributionProof::Independent(json!({
             "release_role":role,
             "document":std::str::from_utf8(&bytes)?,
-            "document_sha256":format!("{:x}", Sha256::digest(&bytes)),
+            "document_sha256":crate::input::sha256_hex(&bytes),
             "verification":proof,
             "review_index_sha256":attribution.review_index_sha256,
             "review_evidence_verified":review_evidence_verified,
@@ -727,7 +726,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let name = "advisory.json";
         let original = vec![42u8; 32 * 1024 + 7];
-        let digest = format!("{:x}", Sha256::digest(&original));
+        let digest = crate::input::sha256_hex(&original);
         let mut records = BTreeMap::from([(name.into(), digest)]);
         std::fs::write(file.path(), b"modified advisory").unwrap();
         assert!(verify_indexed_record(&mut records.clone(), name, file.path(), 1024).is_err());

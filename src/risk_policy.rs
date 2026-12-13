@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::inventory::Inventory;
 use crate::priority::Assessment;
@@ -156,7 +155,7 @@ impl ReviewedInventory {
         Ok(Self {
             inventory: crate::parse_inventory(raw)?,
             // Match RawValue in a simulation. Preserve whitespace inside the document.
-            sha256: format!("{:x}", Sha256::digest(raw.trim_ascii())),
+            sha256: crate::input::sha256_hex(raw.trim_ascii()),
         })
     }
 }
@@ -435,7 +434,7 @@ impl Activation {
             portfolio,
             reachability,
         } = evidence;
-        let digest = format!("{:x}", Sha256::digest(self.policy.as_bytes()));
+        let digest = crate::input::sha256_hex(self.policy.as_bytes());
         let mut review = json!({"target":self.target,"observation":self.observation,"advisory":self.advisory,
             "approved_by":self.approved_by,"evidence_reference":self.evidence_reference,"expires_at":self.expires_at,
             "context":self.context,"policy_sha256":digest,"package_purl":self.package_purl,
@@ -446,7 +445,7 @@ impl Activation {
         if let Some(id) = self.function_reachability_evidence {
             review["function_reachability_evidence"] = json!(id);
         }
-        review["binding_sha256"] = json!(format!("{:x}", Sha256::digest(review.to_string())));
+        review["binding_sha256"] = json!(crate::input::sha256_hex(review.to_string()));
         let checked = || -> Result<Value> {
             ensure!(
                 !self.approved_by.trim().is_empty() && !self.evidence_reference.trim().is_empty(),
@@ -543,7 +542,7 @@ impl Activation {
                 anyhow::anyhow!("reviewed evidence file is unavailable or exceeds 512 KiB")
             })?;
             ensure!(
-                format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&pinned.sha256),
+                crate::input::sha256_hex(&bytes).eq_ignore_ascii_case(&pinned.sha256),
                 "reviewed evidence digest mismatch"
             );
             let bundle: ProviderEvidence = serde_json::from_slice(&bytes)?;
@@ -719,8 +718,8 @@ pub(crate) fn simulate(
         Value::Null
     };
     let mut report = assess_evidence(&parsed_policy, evidence, record, go_report, vex, &baseline)?;
-    report["policy_sha256"] = json!(format!("{:x}", Sha256::digest(policy)));
-    report["context_sha256"] = json!(format!("{:x}", Sha256::digest(context)));
+    report["policy_sha256"] = json!(crate::input::sha256_hex(policy));
+    report["context_sha256"] = json!(crate::input::sha256_hex(context));
     Ok(report)
 }
 
@@ -833,7 +832,7 @@ mod tests {
         let activation: Activation = serde_json::from_value(
             json!({"target":12,"observation":32,"advisory":"OSV-1",
             "approved_by":"team","evidence_reference":"review/45","package_purl":package,
-            "evidence":{"file":path,"sha256":format!("{:x}",Sha256::digest(&bytes))},"expires_at":"2100-01-01T00:00:00Z",
+            "evidence":{"file":path,"sha256":crate::input::sha256_hex(&bytes)},"expires_at":"2100-01-01T00:00:00Z",
             "policy":policy.to_string(),"context":{}}),
         )?;
         let scan = deployed_scan();
@@ -865,7 +864,7 @@ mod tests {
         assert_eq!(result["decision"]["ssvc"]["decision"], "Track*");
         assert_eq!(
             result["decision"]["publisher_vex"]["inventory_sha256"],
-            format!("{:x}", Sha256::digest(serde_json::to_vec(&inventory)?))
+            crate::input::sha256_hex(serde_json::to_vec(&inventory)?)
         );
         assert_eq!(
             result["decision"]["publisher_vex"]["selected_state"],

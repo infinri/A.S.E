@@ -11,13 +11,14 @@ publish = false
 uuid = "1"
 base64 = "0.22"
 anyhow = "1"
-chrono = { version = "0.4", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
 clap = { version = "4.5", features = ["derive"] }
 cyclonedx-bom = "0.9"
 cvss = "3"
 deb-version = "0.1.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+hex = "0.4"
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "ring", "rustls-native-certs", "smtp-transport", "tokio1-rustls"] }
 packageurl = "0.7"
 regex = "1"
@@ -25,13 +26,17 @@ ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10"
+sha2 = { version = "0.11", default-features = false }
 spdx-rs = "0.5.5"
 spdx-license = { package = "spdx", version = "0.13" }
-sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "postgres", "mysql", "runtime-tokio", "tls-rustls-ring-native-roots", "migrate", "macros"] }
+# Use bundled SQLite with lock notifications, without extension loading or database deserialization.
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "sqlite-bundled", "sqlite-unlock-notify", "postgres", "mysql",
+    "runtime-tokio", "tls-rustls-ring-native-roots", "migrate", "macros",
+] }
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 toml = "0.9"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path"] }

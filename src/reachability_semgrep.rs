@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 const SCA_SCHEMA: u32 = 20220913;
 
@@ -262,7 +261,7 @@ fn evaluate(raw: &[u8], options: &Options) -> Result<Value> {
         "provider": "semgrep",
         "provider_version": report.version,
         "authority": "operator_supplied_unverified",
-        "report_sha256": format!("{:x}", Sha256::digest(raw)),
+        "report_sha256": crate::input::sha256_hex(raw),
         "rule": options.rule,
         "ecosystem": options.ecosystem,
         "package": options.package,

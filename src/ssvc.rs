@@ -5,7 +5,6 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 const TABLE: &str = include_str!("../data/cisa-coordinator-2.0.3.tsv");
 const CISA: &str = "134c704f-9b21-4f2e-91b3-4a467353bcc0";
@@ -52,7 +51,7 @@ pub(crate) fn evaluate_bytes(bytes: &[u8], cve: &str, mission: Option<&str>) -> 
         "expected a matching CVE 5.x record"
     );
     let mut report = json!({"cve":cve,"model":"CISA Coordinator 2.0.3",
-        "record_sha256":format!("{:x}", Sha256::digest(bytes)),
+        "record_sha256":crate::input::sha256_hex(bytes),
         "mission":mission, "decision":null, "scenarios":{}, "coverage":"missing_cisa_assessment"});
     if record["cveMetadata"]["state"] != "PUBLISHED" {
         report["coverage"] = json!("unpublished_record");

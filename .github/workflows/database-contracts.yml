@@ -33,5 +33,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/debug
-          key: ase-tests-ubuntu-24.04-${{ runner.arch }}-rust-1.100.1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          key: ase-tests-v2-ubuntu-24.04-${{ runner.arch }}-rust-1.100.1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
       - run: bash qualification/database_contracts.sh
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "1"

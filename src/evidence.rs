@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Url, header};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::File,
@@ -132,7 +131,7 @@ impl Bundle<'_> {
         self.files.push(json!({
             "member": member, "endpoint": format!("/api/{path}"),
             "retrieved_at": utc(), "bytes": raw.len(),
-            "sha256": format!("{:x}", Sha256::digest(raw))
+            "sha256": crate::input::sha256_hex(raw)
         }));
         Ok(())
     }
@@ -307,15 +306,9 @@ fn verify(path: &Path) -> Result<()> {
         );
         total += size;
         ensure!(total <= TOTAL, "bundle exceeds size limit");
-        let mut digest = Sha256::new();
-        ensure!(
-            std::io::copy(&mut file.take(size + 1), &mut digest)? == size,
-            "incorrect member size"
-        );
-        ensure!(
-            item["sha256"] == format!("{:x}", digest.finalize()),
-            "member digest mismatch"
-        );
+        let (actual, digest) = crate::input::hash_reader(file.take(size + 1))?;
+        ensure!(actual == size, "incorrect member size");
+        ensure!(item["sha256"] == digest, "member digest mismatch");
     }
     println!(
         "Verified {} member digests for target {target}",

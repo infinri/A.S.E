@@ -5,7 +5,6 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 #[derive(Args)]
 pub struct Options {
@@ -147,7 +146,7 @@ pub(crate) fn inspect(raw: &[u8], purl: &str) -> Result<Evidence> {
         } else {
             "operator_asserted_package_release"
         },
-        report_sha256: format!("{:x}", Sha256::digest(raw)),
+        report_sha256: crate::input::sha256_hex(raw),
         provider_reported_version: report.package_version,
         status,
         signals,

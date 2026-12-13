@@ -5,7 +5,6 @@ use clap::Args;
 use reqwest::{Client, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{discovery_sources, input, runtime::Database};
 
@@ -87,7 +86,7 @@ async fn ticket(db: &Database, options: &Options) -> Result<Ticket> {
         .filter(|r| r.id == options.occurrence)
         .context("occurrence is absent from the selected target")?;
     let row = serde_json::to_value(row)?;
-    let digest = Sha256::digest(serde_json::to_vec(&(
+    let digest = crate::input::sha256_hex(serde_json::to_vec(&(
         repo.to_ascii_lowercase(),
         options.issue,
         options.target,
@@ -103,7 +102,7 @@ async fn ticket(db: &Database, options: &Options) -> Result<Ticket> {
     };
     Ok(Ticket {
         repo: repo.to_owned(),
-        marker: format!("{BINDING_PREFIX}{digest:x} -->"),
+        marker: format!("{BINDING_PREFIX}{digest} -->"),
         episode: row["latest_remediation_id"].as_i64(),
         resolved,
     })

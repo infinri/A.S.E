@@ -5,7 +5,6 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use spdx_license::{AdditionItem, Expression, LicenseReq};
 
 use crate::inventory::{Inventory, LicenseEvidence};
@@ -117,7 +116,7 @@ pub(crate) fn lifecycle_evidence(input: LifecycleInput) -> Result<Value> {
         product: input.product,
         cycle: input.cycle,
         generated_at: data.generated_at,
-        document_sha256: format!("{:x}", Sha256::digest(bytes)),
+        document_sha256: crate::input::sha256_hex(bytes),
     };
     let source = format!(
         "https://endoflife.date/api/v1/products/{}/",
@@ -283,7 +282,7 @@ pub(crate) fn evaluate(
     });
     let mut report = json!({
         "target":snapshot.target_id, "snapshot_id":snapshot.id, "inventory_digest":snapshot.digest,
-        "inventory_provenance":snapshot.provenance, "policy_sha256":format!("{:x}", Sha256::digest(bytes)),
+        "inventory_provenance":snapshot.provenance, "policy_sha256":crate::input::sha256_hex(bytes),
         "as_of":as_of, "components":components,
     });
     if let Some(assessment) = assessment {

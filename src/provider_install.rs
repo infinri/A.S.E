@@ -6,7 +6,6 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use flate2::read::GzDecoder;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::provider_setup::LocalProvider;
@@ -252,14 +251,13 @@ async fn download(release: &Release<'_>) -> Result<File> {
 
 fn publish(release: &Release<'_>, directory: &Path, mut archive: File) -> Result<Value> {
     archive.rewind()?;
-    let mut digest = Sha256::new();
-    let size = io::copy(&mut (&mut archive).take(ARCHIVE_LIMIT + 1), &mut digest)?;
+    let (size, digest) = crate::input::hash_reader((&mut archive).take(ARCHIVE_LIMIT + 1))?;
     ensure!(
         size <= ARCHIVE_LIMIT,
         "provider release archive exceeds 64 MiB"
     );
     ensure!(
-        format!("{:x}", digest.finalize()) == release.archive_sha256,
+        digest == release.archive_sha256,
         "{} release archive SHA-256 did not match the pinned digest",
         release.file_name()
     );
@@ -282,9 +280,7 @@ fn publish(release: &Release<'_>, directory: &Path, mut archive: File) -> Result
     }
 
     staged.as_file_mut().rewind()?;
-    let mut digest = Sha256::new();
-    io::copy(staged.as_file_mut(), &mut digest)?;
-    let executable_sha256 = format!("{:x}", digest.finalize());
+    let (_, executable_sha256) = crate::input::hash_reader(staged.as_file_mut())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -407,7 +403,7 @@ mod tests {
         ])?;
         assert!(publish(&release, dir.path(), archive_file(&bytes)?).is_err());
         assert_eq!(fs::read_dir(dir.path())?.count(), 0);
-        let pin = format!("{:x}", Sha256::digest(&bytes));
+        let pin = crate::input::sha256_hex(&bytes);
         let release = Release {
             archive_sha256: &pin,
             ..release
@@ -422,7 +418,7 @@ mod tests {
         );
         assert_eq!(
             output["provider_config"]["sha256"],
-            format!("{:x}", Sha256::digest(b"fixture executable"))
+            crate::input::sha256_hex(b"fixture executable")
         );
         #[cfg(unix)]
         {
@@ -431,7 +427,7 @@ mod tests {
         }
 
         let replacement = tar(&[("syft", b"replacement", tar::EntryType::Regular)])?;
-        let pin = format!("{:x}", Sha256::digest(&replacement));
+        let pin = crate::input::sha256_hex(&replacement);
         let release = Release {
             archive_sha256: &pin,
             ..release

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +10,6 @@ use anyhow::{Context, Result, ensure};
 use cyclonedx_bom::models::component::Component;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::discovery::{isolated_command, run_bounded, stage_verified_provider};
 
@@ -247,14 +246,8 @@ pub async fn supplement(
         let mut file = File::open(input)?;
         let mut head = [0; 4];
         let length = file.read(&mut head)?;
-        let mut hash = Sha256::new();
-        hash.update(&head[..length]);
-        let size = length as u64 + io::copy(&mut file, &mut hash)?;
-        Ok((
-            format!("{:x}", hash.finalize()),
-            length == 4 && head == *b"\x7fELF",
-            size,
-        ))
+        let (size, digest) = crate::input::hash_reader(head[..length].chain(file))?;
+        Ok((digest, length == 4 && head == *b"\x7fELF", size))
     })
     .await??;
     let binding = format!("sha256:{artifact_sha256}");
