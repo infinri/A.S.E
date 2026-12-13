@@ -1,9 +1,9 @@
 # Preparing and verifying native releases
 
 Build each archive on the OS and architecture that will run it. The Rust
-matrix covers Ubuntu x86-64 and ARM64, macOS Intel and Apple silicon, and
-Windows x86-64. The same workflow exercises installation, provider checks
-and scheduled monitoring. The package includes the platform worker definition,
+matrix covers Ubuntu x86-64 and ARM64, Apple silicon macOS, and Windows x86-64.
+It exercises installation, provider checks and scheduled monitoring. Qualify
+the Intel macOS bundle separately on a native Intel Mac before distribution. The package includes the platform worker definition,
 license, Cargo lockfile and operator guides. See [worker management](monitoring.md)
 for installation, supervision and shutdown on each platform.
 
@@ -93,11 +93,24 @@ python3 rust/qualification/signed_upgrade.py PRIOR_DIR PRIOR_FULL_COMMIT CANDIDA
 
 The rehearsal signs temporary copies and removes the test key when it exits.
 Production signature acceptance requires the owner's authorized release key
-and independently distributed public key. The native workflow schedules the
-rehearsal on all five platforms. Pull requests use the base and exact PR head. Integrated master pushes use
-the previous and current master. Commit- and attempt-labelled Actions artifacts
+and independently distributed public key. Dispatch the native workflow on the exact release candidate and provide the
+previous reviewed commit as its baseline. On an Intel Mac, run the native
+installation fixture against the exact candidate archive and run the signed
+upgrade rehearsal above against the reviewed Intel baseline. Review the
+four hosted receipts and the native Intel receipt before approving all five
+bundles. Check routine PR and master results separately. Actions artifacts
 retain redacted receipts, manifests, checksums and SBOMs for 30 days. Stage
 archives separately on the owner-controlled native hosts above.
+
+On the Intel host, resolve the candidate binary from the clean checkout's
+exact commit and pass its archive directory to the installation fixture:
+
+```sh
+commit="$(git rev-parse HEAD)"
+python3 rust/qualification/native_install.py \
+  "target/ase-release-builds/$commit/release/ase" \
+  --candidate-dir /private/staging/ase-candidate --verify-service
+```
 
 ## Local validation
 

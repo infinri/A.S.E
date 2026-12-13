@@ -127,10 +127,31 @@ python3 rust/qualification/ci.py target/debug/ase --config /absolute/path/to/pro
 ## Required master check
 
 The stable check is **A.S.E. required checks**, supplied by GitHub Actions.
-It requires package guide verification on every PR targeting master. A PR containing only the listed documentation and image paths can
-skip the native matrix. Unclassified or empty diffs require the matrix.
-Every push to master performs the full five-profile run. Only a successful
-matrix can satisfy a change that requires native checks.
+Every PR verifies package guides, CI classification, ticket fixtures, and
+Compose configuration. The check then requires the coverage below on the
+proposed merge result.
+
+| Change | Coverage |
+| --- | --- |
+| Documentation and images | Package and syntax preflight |
+| Code, test, packaging or workflow changes | Locked Rust tests on Linux x64, Windows x64, and Apple silicon macOS. Each runs authorization and organization isolation fixtures. Linux formatting and Clippy run in a separate parallel job. |
+| Push to master | The same classified checks on the integrated commit. |
+| Manual release qualification | Four hosted native platforms, packaged installation, restart, provider and cross-platform fixtures, signed upgrade and restore. Supply the full SHA of the previous reviewed revision as the baseline. |
+
+Ordinary test and lint jobs cache Cargo downloads and debug build artifacts
+by runner, architecture, toolchain and lockfile. Release builds retain their
+clean, commit-specific target directories. Superseded PR jobs are canceled.
+Compose smoke is automatic for container packaging changes and can be
+dispatched on an exact candidate before release.
+
+The earlier [baseline run](https://github.com/infinri/A.S.E/actions/runs/49059585761)
+took 32m 35s on Intel macOS and 27m 18s on Windows, excluding queue time. A
+[first revision](https://github.com/infinri/A.S.E/actions/runs/49113707215)
+still sent a workflow-only PR through full release qualification. The normal
+PR lane now runs without candidate packaging, live provider downloads,
+baseline rebuilds. Intel macOS qualification runs separately on a native
+Intel Mac before distributing that build. Record cold and warm run timings
+with queue time broken out.
 
 Before enforcing the rule, verify the check on a branch with an intentional
 failing job and on a documentation-only PR. In a master branch ruleset,

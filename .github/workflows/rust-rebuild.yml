@@ -6,6 +6,17 @@ on:
   pull_request:
     branches: [master]
 
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Full SHA of the previous reviewed revision for upgrade qualification
+        type: string
+        required: true
+
+concurrency:
+  group: ase-rust-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -13,7 +24,8 @@ jobs:
   scope:
     runs-on: ubuntu-latest
     outputs:
-      native: ${{ steps.scope.outputs.native }}
+      tier: ${{ steps.scope.outputs.tier }}
+      matrix: ${{ steps.scope.outputs.matrix }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -23,31 +35,22 @@ jobs:
         id: scope
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 rust/qualification/ci_scope.py
+      - name: Validate a manually selected upgrade baseline
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BASELINE: ${{ inputs.baseline }}
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import os, subprocess
-          native = True
-          if os.environ["EVENT"] == "pull_request":
-              changed = subprocess.check_output([
-                  "git", "diff", "--no-renames", "--name-only", "-z",
-                  os.environ["BASE"] + "..." + os.environ["HEAD"],
-              ]).split(b"\0")
-              paths = [path for path in changed if path]
-              root_guides = {b"README.md", b"CHANGELOG.md", b"HANDBOOK.md",
-                             b"CONTRIBUTING.md", b"CODE_OF_CONDUCT.md", b"SECURITY.md"}
-              native = not paths or not all(
-                  path in root_guides or path.startswith(b"docs/")
-                  and path.endswith((b".md", b".webp", b".jpg", b".png", b".svg"))
-                  for path in paths
-              )
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("native=" + str(native).lower(), file=output)
-          PY
+          [[ "$BASELINE" =~ ^[0-9a-f]{40}$ ]]
+          test "$BASELINE" != "$GITHUB_SHA"
+          git cat-file -e "$BASELINE^{commit}"
       - name: Validate qualification scripts and packaged operator guides
         run: |
           python3 -m compileall -q rust/qualification
+          python3 rust/qualification/ci_scope_test.py
           python3 rust/qualification/ticket_sync_test.py
           python3 rust/qualification/package_guides.py
       - name: Validate the standalone Compose plan
@@ -59,21 +62,38 @@ jobs:
           ASE_TOKEN_FILE: /tmp/ase-token
         run: docker compose config --quiet
 
+  lint:
+    needs: scope
+    if: needs.scope.outputs.tier == 'standard' || needs.scope.outputs.tier == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug
+          key: ase-lint-${{ runner.os }}-${{ runner.arch }}-rust-1.100.1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - run: cargo +1.100.1 fmt --all -- --check
+      - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+
   check:
     needs: scope
-    if: needs.scope.outputs.native == 'true'
+    if: needs.scope.outputs.tier == 'standard' || needs.scope.outputs.tier == 'full'
     timeout-minutes: 60
     env:
-      ASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      ASE_CANDIDATE_SHA: ${{ github.sha }}
+      ASE_QUALIFICATION_TIER: ${{ needs.scope.outputs.tier }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
-        include:
-          # Keep the existing check name while pinning the native ARM64 image.
-          - os: macos-latest
-            runner: macos-15
-    runs-on: ${{ matrix.runner || matrix.os }}
+      matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
     defaults:
       run:
         shell: bash
@@ -82,12 +102,19 @@ jobs:
         with:
           ref: ${{ env.ASE_CANDIDATE_SHA }}
           persist-credentials: false
-      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
-      - run: cargo +1.100.1 fmt --all -- --check
-      - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        if: needs.scope.outputs.tier == 'standard'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug
+          key: ase-tests-${{ matrix.runner }}-${{ runner.arch }}-rust-1.100.1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
       - run: cargo +1.100.1 test --locked
       - name: Check signed deployed function evidence
-        if: matrix.os == 'ubuntu-24.04'
+        if: needs.scope.outputs.tier == 'full' && matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
           python3 rust/qualification/runtime_npm_php_identity_test.py
@@ -97,42 +124,54 @@ jobs:
             "$fixture/app.py" "$fixture/ase_fixture-1.0.0-py3-none-any.whl" \
             "$fixture/call/raw.json" "$fixture/call/report.json" --expect reachable
       - name: Prepare private native release candidate
+        if: needs.scope.outputs.tier == 'full'
         shell: bash
         run: python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-candidate"
       - name: Resolve exact candidate executable
         id: candidate
         run: |
-          executable="target/ase-release-builds/$ASE_CANDIDATE_SHA/release/ase"
+          executable="target/debug/ase"
+          if [ "$ASE_QUALIFICATION_TIER" = full ]; then
+            executable="target/ase-release-builds/$ASE_CANDIDATE_SHA/release/ase"
+          fi
           if [ "$RUNNER_OS" = Windows ]; then executable="${executable}.exe"; fi
           echo "ASE_QUALIFICATION_BINARY=$executable" >> "$GITHUB_ENV"
       - name: Dependency graph
+        if: needs.scope.outputs.tier == 'full'
         id: graph
         run: python3 rust/qualification/graph.py "$ASE_QUALIFICATION_BINARY"
       - name: Inventory policy
+        if: needs.scope.outputs.tier == 'full'
         id: inventory_policy
         run: python3 rust/qualification/inventory_policy.py "$ASE_QUALIFICATION_BINARY"
       - name: Exposure and SLA
+        if: needs.scope.outputs.tier == 'full'
         id: exposure
         run: python3 rust/qualification/exposure.py "$ASE_QUALIFICATION_BINARY"
       - name: Renovate integration
+        if: needs.scope.outputs.tier == 'full'
         id: renovate
         run: python3 rust/qualification/renovate.py "$ASE_QUALIFICATION_BINARY"
       - name: API authorization and audit
         id: api_audit
         run: python3 rust/qualification/api_audit.py "$ASE_QUALIFICATION_BINARY"
       - name: Evidence export
+        if: needs.scope.outputs.tier == 'full'
         id: evidence_export
         run: python3 rust/qualification/evidence_export.py "$ASE_QUALIFICATION_BINARY"
       - name: Organization isolation
         id: organizations
         run: python3 rust/qualification/organizations.py "$ASE_QUALIFICATION_BINARY"
       - name: Package behavior
+        if: needs.scope.outputs.tier == 'full'
         id: package_behavior
         run: python3 rust/qualification/package_behavior.py "$ASE_QUALIFICATION_BINARY"
       - name: Database transfer
+        if: needs.scope.outputs.tier == 'full'
         id: database_transfer
         run: python3 rust/tests/fixtures/database_transfer.py "$ASE_QUALIFICATION_BINARY"
       - name: Native installation, scheduled monitoring and service restart
+        if: needs.scope.outputs.tier == 'full'
         id: native_install
         run: |
           args=()
@@ -140,31 +179,18 @@ jobs:
           python3 rust/qualification/native_install.py "$ASE_QUALIFICATION_BINARY" \
             --candidate-dir "$RUNNER_TEMP/ase-candidate" --verify-service "${args[@]}"
       - name: Verify catalog registration against local TLS fixtures
-        if: runner.os == 'Linux'
+        if: needs.scope.outputs.tier == 'full' && runner.os == 'Linux'
         run: |
           python3 rust/tests/fixtures/catalog_batch.py "$ASE_QUALIFICATION_BINARY"
 
       - name: Check out the previous revision for the native upgrade rehearsal
         id: previous
-        if: >-
-          github.event_name == 'pull_request' ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/master' &&
-           github.event.before != '0000000000000000000000000000000000000000')
+        if: needs.scope.outputs.tier == 'full'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          ref: ${{ inputs.baseline }}
           path: prior
           persist-credentials: false
-
-      - name: Verify the pull request base on Intel macOS
-        if: steps.previous.outcome == 'success' && github.event_name == 'pull_request' && matrix.os == 'macos-15-intel'
-        shell: bash
-        working-directory: prior
-        run: |
-          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
-          cargo +1.100.1 fmt --all -- --check
-          cargo +1.100.1 clippy --locked --all-targets -- -D warnings
-          cargo +1.100.1 test --locked
 
       - name: Rehearse signed upgrade and restore on the native host
         id: upgrade
@@ -172,7 +198,7 @@ jobs:
         shell: bash
         working-directory: prior
         env:
-          ASE_PRIOR_REVISION: ${{ github.event.pull_request.base.sha || github.event.before }}
+          ASE_PRIOR_REVISION: ${{ inputs.baseline }}
         run: |
           test "$(git rev-parse HEAD)" = "$ASE_PRIOR_REVISION"
           test "$ASE_PRIOR_REVISION" != "$ASE_CANDIDATE_SHA"
@@ -200,7 +226,7 @@ jobs:
           receipt="$RUNNER_TEMP/ase-qualification/qualification.txt"
           printf '%s\n' "commit=$ASE_CANDIDATE_SHA" "profile=$PROFILE" \
             "run=$GITHUB_RUN_ID" "attempt=$GITHUB_RUN_ATTEMPT" "job=$QUALIFICATION" \
-            "organization=$ORGANIZATION" "install=$INSTALL" "test_signed_upgrade_restore=$UPGRADE" > "$receipt"
+            "tier=$ASE_QUALIFICATION_TIER" "organization=$ORGANIZATION" "install=$INSTALL" "test_signed_upgrade_restore=$UPGRADE" > "$receipt"
           cat "$receipt" >> "$GITHUB_STEP_SUMMARY"
           candidate="$RUNNER_TEMP/ase-candidate"
           if [ -f "$candidate/release.json" ]; then
@@ -218,18 +244,19 @@ jobs:
   required:
     name: A.S.E. required checks
     if: always()
-    needs: [scope, check]
+    needs: [scope, lint, check]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful jobs for the classified change
         env:
           SCOPE: ${{ needs.scope.result }}
           NATIVE: ${{ needs.check.result }}
-          EXPECT_NATIVE: ${{ needs.scope.outputs.native }}
+          LINT: ${{ needs.lint.result }}
+          TIER: ${{ needs.scope.outputs.tier }}
         run: |
-          printf '%s\n' "Scope: $SCOPE" "Legacy PHP: $LEGACY" "Native: $NATIVE (required: $EXPECT_NATIVE)"
+          printf '%s\n' "Scope: $SCOPE" "Lint: $LINT" "Native: $NATIVE (tier: $TIER)"
           test "$SCOPE" = success || exit 1
-          case "$EXPECT_NATIVE:$NATIVE" in
-            true:success|false:skipped) ;;
+          case "$TIER:$LINT:$NATIVE" in
+            standard:success:success|full:success:success|docs:skipped:skipped) ;;
             *) exit 1 ;;
           esac
