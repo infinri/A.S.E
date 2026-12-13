@@ -1,42 +1,33 @@
+![A.S.E. V2, Automated Security Evaluator. Discover. Prioritize. Remediate. Verify. Engineered by Infinri.](docs/assets/ase-v2-banner.webp)
+
+[![MIT license](https://img.shields.io/badge/license-MIT-483666)](LICENSE)
+[![General CI](https://github.com/infinri/A.S.E/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/infinri/A.S.E/actions/workflows/ci.yml)
+[![Native platform checks](https://github.com/infinri/A.S.E/actions/workflows/rust-rebuild.yml/badge.svg?branch=master)](https://github.com/infinri/A.S.E/actions/workflows/rust-rebuild.yml)
+
 # A.S.E. V2 (Automated Security Evaluator)
 
-**Current development candidate: `2.1.0-rc.1`.** Use a reviewed build in an isolated environment. Public signed V2 packages and production acceptance are pending.
+A.S.E. helps you answer three questions about the software you run. What is installed? Which known vulnerabilities need attention first? Did the fix reach the deployed application? It keeps inventory, risk evidence and fix history on your own computer or server.
 
-A.S.E. is a self-hosted security monitoring platform written in Rust. It helps individuals and teams discover software, track known vulnerabilities, prioritize risks and verify fixes across applications, servers and software supply chains.
+![Authenticated A.S.E. monitoring dashboard showing operational health and a demonstration target](docs/assets/ase-v2-dashboard.webp)
 
-[Get started](docs/getting-started.md) · [Documentation](docs/README.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+*The running application in an isolated demonstration environment.*
 
-## What can A.S.E. do for you?
+## What you can do
 
-- **Discover your software.** Register application directories, repositories, container images or software inventories.
-- **Find known security risks.** Syft inventories your software and Grype checks it against a local vulnerability catalog. A.S.E. schedules these checks and keeps the evidence. Optional online providers can add intelligence with your permission.
-- **Prioritize and notify.** Focus on actionable findings and route alerts to Slack, Teams, email or HTTPS webhooks.
-- **Track fixes.** Review proposed updates, verify deployed remediation and reopen findings after a rollback.
-- **Manage security in one place.** Use the browser dashboard, command line or API. Configure access, policies and audit history for your team.
+- Register an application directory, repository, container image or existing software inventory. Schedule checks as the software changes.
+- Prioritize findings using business context and available evidence. For qualified builds, inspect whether the deployed application reaches an affected function. [Coverage and limits](docs/rebuild/function-reachability.md)
+- Route alerts to the responsible team, review a proposed update and verify the deployed fix. A.S.E. can reopen a finding after a rollback.
 
-## Getting started
+## Get started
 
-A.S.E. runs on your own computer or server. Choose SQLite for a simple setup, or use PostgreSQL, MySQL or MariaDB. The core does not require PHP, Docker, Dependency-Track or an Infinri account.
+**Current evaluation build: `2.0.0-rc.1`.** Request a reviewed native package from the maintainer for an isolated evaluation. Public signed V2 packages and production acceptance are pending.
 
-The [beginner's installation guide](docs/getting-started.md) walks through setup, your first scan and opening the dashboard. Optional providers have their own prerequisites.
+Choose SQLite for a local installation. The guide takes you through package verification, initial setup, your first scan with Syft and Grype, and signing in to the dashboard. [Installation and first scan](docs/getting-started.md)
 
-## Supported environments
-
-| Area | Supported scope |
+| Runs on | Stores data in |
 | --- | --- |
-| Operating systems | Ubuntu x64/ARM64, macOS Intel/Apple silicon, Windows x64 |
-| Databases | SQLite, PostgreSQL, MySQL, MariaDB |
-| Application ecosystems | Go, Java, Rust, JavaScript/TypeScript, Python, PHP, .NET, Ruby, plus additional provider-dependent inventory coverage |
-| Interfaces | Browser dashboard, CLI, authenticated API |
+| Ubuntu x86-64 or ARM64, macOS Intel or Apple silicon, Windows x86-64 | SQLite, PostgreSQL, MySQL or MariaDB |
 
-For qualified applications, A.S.E. can show whether a deployed program reaches an affected function. Coverage depends on the provider, build and deployment evidence. A.S.E. does not guarantee detection of every vulnerability. Unknown or incomplete evidence is not proof that software is safe. See [coverage](docs/rebuild/technology-coverage.md) and [function-level evidence](docs/rebuild/function-reachability.md).
+[Documentation](docs/README.md) · [Support](https://github.com/infinri/A.S.E/issues) · [Private security reporting](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Infinri](https://infinri.com)
 
-## Help and trust
-
-- [Installation and everyday use](docs/getting-started.md)
-- [Documentation index](docs/README.md)
-- [Report a bug or request a feature](https://github.com/infinri/A.S.E/issues)
-- [Report a security vulnerability privately](SECURITY.md)
-- [Contributing](CONTRIBUTING.md) and [Code of conduct](CODE_OF_CONDUCT.md)
-
-A.S.E. is MIT-licensed. Native bundles include dependency notices. Optional third-party tools retain their own licenses. The repository retains the [historical PHP integration guide](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-readme.md).
+Maintaining an older PHP installation? Use the [historical PHP integration guide](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-readme.md).
