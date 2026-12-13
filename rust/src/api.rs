@@ -946,6 +946,7 @@ pub async fn serve(
         .route("/", get(|| async { Html(include_str!("../dashboard/index.html")) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE,"text/javascript")],include_str!("../dashboard/app.js")) }))
         .route("/app.css", get(|| async { ([(header::CONTENT_TYPE,"text/css")],include_str!("../dashboard/app.css")) }))
+        .route("/infinri-mark.svg", get(|| async { ([(header::CONTENT_TYPE,"image/svg+xml")],include_str!("../dashboard/infinri-mark.svg")) }))
         .nest("/api", api).with_state(app)
         .layer(middleware::from_fn(move |request: Request, next: Next| async move {
             let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok());
@@ -956,7 +957,7 @@ pub async fn serve(
             let h = response.headers_mut();
             h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
+            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
             response
         }));
     eprintln!("A.S.E. dashboard listening at http://{address}");

@@ -22,6 +22,10 @@
 body { margin: 0; }
 
 header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem;
     padding: 1rem max(5vw, 1rem);
     border-bottom: 1px solid var(--border);
     background: var(--royal-purple);
@@ -29,12 +33,15 @@ header {
 }
 
 header strong {
-    margin-right: 0.75em;
     font-family: var(--font-heading);
     font-weight: 400;
     font-size: 1.25rem;
     color: var(--text);
 }
+
+.brand-mark { flex: none; object-fit: contain; }
+.brand-version { font-size: 0.75rem; font-weight: 600; color: var(--accent-light); }
+.brand-context { margin-left: 0.3rem; }
 
 main { max-width: 64rem; margin: clamp(1.5rem, 5vw, 3rem) auto; padding: 0 1.25rem; }
 h1, h2, h3 { font-family: var(--font-heading); font-weight: 400; letter-spacing: -0.025em; }
