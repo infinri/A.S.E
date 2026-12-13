@@ -171,7 +171,9 @@ if __name__ == "__main__":
         shutil.unpack_archive(archive, root / "install")
         install = root / "install"
         for guide in ("docs/getting-started.md", "docs/README.md", "docs/security-operations.md",
-                      "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "CHANGELOG.md"):
+                      "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "CHANGELOG.md", "docs/release-notes-v2.md",
+                      "docs/assets/ase-v2-banner.webp", "docs/assets/ase-v2-dashboard.webp",
+                      "docs/assets/ase-v2-inventory.webp"):
             assert (install / guide).is_file(), guide
         if args.candidate_dir:
             binary_version = subprocess.check_output([install / args.binary.name, "--version"], text=True).strip()

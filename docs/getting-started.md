@@ -10,7 +10,7 @@ Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple 
 
 - **Ubuntu and macOS:** Open a terminal in the extracted directory. Run `export PATH="$PWD:$PATH"` to let this terminal find the executable.
 - **Windows:** Use **Extract All** on the verified ZIP. Open PowerShell in the folder containing `ase.exe` and run `$env:Path = "$((Get-Location).Path);$env:Path"`.
-- Run `ase --version`. For this candidate, expect `ase 2.1.0-rc.1`. Repeat the path setup in each new terminal, starting in the executable directory.
+- Run `ase --version`. For this candidate, expect `ase 2.0.0-rc.1`. Repeat the path setup in each new terminal, starting in the executable directory.
 
 This guide uses SQLite, a database kept in a local file. A database administrator can instead provision PostgreSQL, MySQL or MariaDB and configure its connection and TLS certificate using [monitoring profiles](rebuild/monitoring.md).
 
@@ -56,6 +56,8 @@ ase doctor
 
 Windows users can use a quoted path such as `"C:\Projects\MyApp"`. The command registers the application and creates a local monitoring schedule. The first scan discovers software and checks for known vulnerabilities using the configured providers. It does not prove the discovered inventory is what is deployed in production.
 
+Check that the first attempt reports `succeeded` and includes a Grype evaluation ID. `ase doctor` can still report a failed check after a successful scan. Read the provider and coverage fields to see what needs attention. For example, Grype can report matches that A.S.E. cannot track through remediation, and an optional online provider can have no observation.
+
 ## 3. Open the dashboard
 
 Open another terminal, make the executable available there, and select the same configuration file using its absolute path. Generate a random secret of at least 32 letters and digits with a password manager. Save it there and enter it at the hidden prompt below. Anyone with this token can act as the local operator.
@@ -82,6 +84,10 @@ Remove-Item Env:ASE_API_TOKEN
 ```
 
 Open the local address printed by A.S.E. in a browser on the same computer. Paste the token into the password field and select **Connect**. Look for your registered target and its operational health. **Disconnect** clears the browser session. Ctrl+C in this terminal stops the dashboard. Keep the dashboard on the local interface.
+
+The inventory below came from scanning a demonstration application’s package lockfile with the pinned local providers. The file entry has no package identifier, so its coverage stays unknown.
+
+![Actual demonstration inventory showing identified packages and a lockfile with unknown coverage](assets/ase-v2-inventory.webp)
 
 ## 4. Keep monitoring
 

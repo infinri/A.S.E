@@ -14,7 +14,8 @@ def prepare(binary, output, root=None, notices=()):
     files = [(binary, binary.name), (root / "LICENSE", "LICENSE"),
              (root / "README.md", "README.md"), (root / "Cargo.lock", "Cargo.lock")]
     guides = [root / name for name in ("CHANGELOG.md", "HANDBOOK.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md")]
-    guides.extend(root / "docs" / name for name in ("README.md", "getting-started.md", "security-operations.md"))
+    guides.extend(root / "docs" / name for name in ("README.md", "getting-started.md", "security-operations.md", "release-notes-v2.md"))
+    guides.extend(root / "docs/assets" / name for name in ("ase-v2-banner.webp", "ase-v2-dashboard.webp", "ase-v2-inventory.webp"))
     guides.extend(sorted((root / "docs/rebuild").glob("*.md")))
     files.extend((p, p.relative_to(root).as_posix()) for p in guides)
     collectors = (

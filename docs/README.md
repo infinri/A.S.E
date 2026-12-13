@@ -18,6 +18,7 @@ Start with the [beginner's guide](getting-started.md). The standalone V2 product
 | Database setup | [PostgreSQL](rebuild/postgresql-inventory.md), [MySQL/MariaDB](rebuild/mysql-inventory.md) |
 | Backup, transfer and recovery | [Backup](rebuild/server-backup.md), [database transfer](rebuild/database-transfer.md) |
 | Troubleshooting | [Health checks](rebuild/quick-start.md), [operational qualification](rebuild/operational-health.md) |
+| Release notes and publication | [V2 notes](release-notes-v2.md), [owner checklist](rebuild/v2-owner-acceptance.md) |
 | Verify packages and upgrades | [Release verification](rebuild/release.md) |
 | Development installation and live acceptance | [Development guide](rebuild/development-testing.md) |
 
