@@ -74,6 +74,7 @@ pub async fn renovate_config(
     query: &Selection,
     approved_scan: Option<i64>,
     reviewers: &[String],
+    reviewed: Option<&Value>,
 ) -> Result<Value> {
     let source = db.advisory().target_source(target).await?;
     let remote = crate::discovery_sources::registered_remote(&source)?
@@ -89,6 +90,12 @@ pub async fn renovate_config(
         ("gitlab", path)
     };
     let plan = build(db.advisory(), target, query).await?;
+    if let Some(reviewed) = reviewed {
+        ensure!(
+            reviewed == &plan,
+            "reviewed plan differs from current evidence"
+        );
+    }
     ensure!(
         plan["status"] == "candidate_for_review",
         "no reviewable plan: {}",

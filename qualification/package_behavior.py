@@ -266,7 +266,18 @@ def exercise(binary, root, database, transport, dashboard, browser_executable):
 
             path = "/api/package-behavior/" + ident
             assert request(path, secrets.token_urlsafe(32))[0] == 401
-            assert request(path, auditor)[0] == 200
+            # Use one live process to exercise cached results across selection and context changes.
+            for release, context, total, deployed_count in [
+                (PURL, "deployed", 2, 1),
+                (PURL, "declared", 2, 0),
+                (PURL.replace("1.2.3", "1.2.4"), "deployed", 1, 0),
+                (PURL, "deployed", 2, 1),
+            ]:
+                run("import", inventory(release), "--target", deployed, "--context", context)
+                status, data = request(path, auditor)
+                assert status == 200
+                matches = json.loads(data)["correlation"]
+                assert (matches["matched_targets"], matches["matched_deployed_targets"]) == (total, deployed_count)
             assert request(path + "/review", auditor, {"action": "dismiss", "reason": "denied"})[0] == 403
             assert request(path + "/review", operator, {"action": "escalate", "reason": "checked"})[0] == 200
             receipt = json.loads(request(path, operator)[1])

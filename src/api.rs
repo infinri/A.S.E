@@ -31,6 +31,7 @@ struct App {
     operator_gateway: Option<crate::operator_gateway::OperatorGateway>,
     projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
+    package_matches: package_behavior::MatchCache,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -651,6 +652,7 @@ async fn behavior_show(
         evidence,
         page.after_target,
         page.after_event,
+        &app.package_matches,
     )
     .await
     .map_err(stored)?
@@ -676,10 +678,16 @@ async fn behavior_queue(
     Path(evidence): Path<i64>,
     Query(page): Query<BehaviorPage>,
 ) -> ApiResult {
-    package_behavior::queue(app.db.advisory(), &config, evidence, page.after_target)
-        .await
-        .map(Json)
-        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+    package_behavior::queue(
+        app.db.advisory(),
+        &config,
+        evidence,
+        page.after_target,
+        &app.package_matches,
+    )
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
 async fn exposure(
@@ -855,6 +863,7 @@ pub async fn serve(
         token_hash,
         projects,
         requests: Semaphore::new(8),
+        package_matches: Default::default(),
     });
     let api = Router::new()
         .route("/session", get(session))

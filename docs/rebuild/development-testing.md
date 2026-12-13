@@ -125,3 +125,18 @@ To uninstall the foreground setup, stop the API and worker with Ctrl+C, revoke t
 ## Owner acceptance checklist
 
 Record the private results of the [eight owner-controlled actions](engineering-completion.md#owner-controlled-acceptance) against the full candidate commit. The [owner guide](v2-owner-acceptance.md) describes how to retain the decision and evidence. The [release procedure](release.md) covers preparation and verification of each native package.
+
+### Disposable server database contracts
+
+Run `bash qualification/database_contracts.sh` from the repository root on
+a disposable Ubuntu runner with Docker, sudo, OpenSSL, jq, Python 3.11+ and
+Rust 1.100.1. Use the default Cargo target directory. The **Server database
+contracts** workflow runs the same command on manual dispatch and PRs that
+change the fixture or its workflow.
+
+The fixture starts PostgreSQL 17, MySQL 8.4 and MariaDB 11.8 in parallel on
+random loopback ports, with generated certificates and credentials. Each
+ignored database contract gets a fresh database. The outbox fixture also
+checks monitoring and ticket selection. Package behavior runs against a
+separate empty database on each server. The script removes its own containers,
+volumes and temporary keys on exit. No customer profiles are required.

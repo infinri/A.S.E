@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Subcommand, ValueEnum};
@@ -303,8 +303,48 @@ struct Exposure {
     next: Option<i64>,
 }
 
-async fn correlate(store: AdvisoryStore<'_>, purl: &str, after_target: i64) -> Result<Exposure> {
+type DigestPair = ([u8; 32], [u8; 32]);
+
+// Only cache immutable membership, never ownership, deployment, decisions or routes.
+#[derive(Default)]
+pub(crate) struct MatchCache(Mutex<HashMap<DigestPair, bool>>);
+
+impl MatchCache {
+    fn contains(
+        &self,
+        release: [u8; 32],
+        key: &(String, String, String),
+        raw: &[u8],
+    ) -> Result<bool> {
+        let id = (release, Sha256::digest(raw).into());
+        if let Some(found) = self.0.lock().unwrap().get(&id).copied() {
+            return Ok(found);
+        }
+        let inventory = crate::parse_inventory(raw)?;
+        let found = inventory
+            .subject
+            .iter()
+            .chain(&inventory.components)
+            .filter_map(|component| component.purl.as_deref())
+            .filter_map(|purl| exact_release(purl).ok())
+            .any(|package| registry_key(&package) == *key);
+        let mut cache = self.0.lock().unwrap();
+        if cache.len() >= 8192 {
+            cache.clear();
+        }
+        cache.insert(id, found);
+        Ok(found)
+    }
+}
+
+async fn correlate(
+    store: AdvisoryStore<'_>,
+    purl: &str,
+    after_target: i64,
+    cache: &MatchCache,
+) -> Result<Exposure> {
     let key = registry_key(&exact_release(purl)?);
+    let release = Sha256::digest(purl.as_bytes()).into();
     let mut out = Exposure {
         selected_inventories: 0,
         matched: 0,
@@ -335,13 +375,8 @@ async fn correlate(store: AdvisoryStore<'_>, purl: &str, after_target: i64) -> R
                 use sqlx::{FromRow, Row};
                 let raw: Vec<u8> = row.try_get("raw")?;
                 let selection = Selection::from_row(&row)?;
-                let inventory = crate::parse_inventory(&raw)?;
                 out.selected_inventories += 1;
-                if inventory.subject.iter().chain(&inventory.components)
-                    .filter_map(|component| component.purl.as_deref())
-                    .filter_map(|purl| exact_release(purl).ok())
-                    .any(|package| registry_key(&package) == key)
-                {
+                if cache.contains(release, &key, &raw)? {
                     out.matched += 1;
                     out.deployed += u64::from(selection.context == "deployed");
                     if selection.target_id > after_target {
@@ -365,6 +400,7 @@ pub async fn show(
     id: i64,
     after_target: i64,
     after_event: i64,
+    cache: &MatchCache,
 ) -> Result<Option<Value>> {
     ensure!(
         id > 0 && after_target >= 0 && after_event >= 0,
@@ -413,7 +449,7 @@ pub async fn show(
     let review = latest
         .iter()
         .find(|event| !matches!(event.action.as_str(), "except" | "revoke"));
-    let exposure = correlate(store, &receipt.purl, after_target).await?;
+    let exposure = correlate(store, &receipt.purl, after_target, cache).await?;
     let release_named_by_provider = evidence["subject_scope"] == "package_release_identifier_only";
     let status = match evidence["status"].as_str() {
         Some("heuristic_signals" | "heuristic_signals_with_errors") => "heuristic_signals",
@@ -512,13 +548,29 @@ pub async fn execute(store: AdvisoryStore<'_>, config: &Config, command: Command
             evidence,
             after_target,
             after_event,
-        } => show(store, config, evidence, after_target, after_event)
-            .await?
-            .context("package behavior evidence does not exist"),
+        } => show(
+            store,
+            config,
+            evidence,
+            after_target,
+            after_event,
+            &MatchCache::default(),
+        )
+        .await?
+        .context("package behavior evidence does not exist"),
         Command::Queue {
             evidence,
             after_target,
-        } => queue(store, config, evidence, after_target).await,
+        } => {
+            queue(
+                store,
+                config,
+                evidence,
+                after_target,
+                &MatchCache::default(),
+            )
+            .await
+        }
         Command::Decide {
             evidence,
             action,
@@ -571,8 +623,9 @@ pub async fn queue(
     config: &Config,
     id: i64,
     after_target: i64,
+    cache: &MatchCache,
 ) -> Result<Value> {
-    let report = show(store, config, id, after_target, 0)
+    let report = show(store, config, id, after_target, 0, cache)
         .await?
         .context("package behavior evidence does not exist")?;
     let at = crate::runtime::unix_seconds()?;
