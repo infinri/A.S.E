@@ -77,19 +77,30 @@ pub async fn require_snapshot<'a>(
         .into()
         .current_snapshot(target)
         .await?
-        .with_context(|| {
-            format!("target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file")
-        })
+        .with_context(|| missing_inventory(target))
+}
+
+fn missing_inventory(target: i64) -> String {
+    format!("target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file")
+}
+
+pub(crate) async fn require_inventory(
+    store: AdvisoryStore<'_>,
+    target: i64,
+) -> Result<(Snapshot, Vec<u8>)> {
+    store
+        .current_inventory(target)
+        .await?
+        .with_context(|| missing_inventory(target))
 }
 
 pub async fn grype_report(
-    store: AdvisoryStore<'_>,
+    inventory: Vec<u8>,
     snapshot: &Snapshot,
     executable: &std::path::Path,
     digest: &str,
     cache: &std::path::Path,
 ) -> Result<Value> {
-    let inventory = store.inventory_for_snapshot(snapshot.id).await?;
     let output = crate::grype::scan_cyclonedx(&inventory, executable, digest, cache).await?;
     Ok(json!({
         "target": snapshot.target_id, "snapshot_id": snapshot.id,
@@ -110,7 +121,7 @@ pub async fn match_osv<'a>(
     lease: Option<&EvaluationLease>,
 ) -> Result<MatchOutcome> {
     let store = store.into();
-    let snapshot = require_snapshot(store, target).await?;
+    let (snapshot, raw) = require_inventory(store, target).await?;
     if let Some(lease) = lease {
         ensure!(
             lease.target_id == target
@@ -119,7 +130,8 @@ pub async fn match_osv<'a>(
         );
     }
 
-    let inventory = parse_inventory(&store.inventory_for_snapshot(snapshot.id).await?)?;
+    let inventory = parse_inventory(&raw)?;
+    drop(raw);
     let (inputs, coverage) = provider_inputs(inventory, provider);
     if inputs.is_empty() {
         return Ok(MatchOutcome {

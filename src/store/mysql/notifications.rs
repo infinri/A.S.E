@@ -5,7 +5,7 @@ use super::MysqlInventory;
 use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
-        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, MAX_DESTINATIONS,
+        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
         validate_destinations, validate_timestamp,
     },
 };
@@ -42,31 +42,13 @@ impl MysqlInventory {
         });
         insert.push(" ON DUPLICATE KEY UPDATE id = id");
         insert.build().execute(&mut *transaction).await?;
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM notification_deliveries WHERE evaluation_id = ?",
-        )
-        .bind(evaluation)
-        .fetch_one(&mut *transaction)
-        .await?;
-        ensure!(
-            count <= MAX_DESTINATIONS as i64,
-            "an evaluation can have at most {MAX_DESTINATIONS} notification destinations"
-        );
         let deliveries: Vec<(Vec<u8>, i64)> = sqlx::query_as(
             "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = ?",
         )
         .bind(evaluation)
         .fetch_all(&mut *transaction)
         .await?;
-        let mut ids = Vec::with_capacity(destinations.len());
-        for destination in destinations {
-            let id = deliveries
-                .iter()
-                .find(|(name, _)| name == destination.as_bytes())
-                .map(|(_, id)| *id)
-                .context("notification destination was not persisted")?;
-            ids.push(id);
-        }
+        let ids = delivery_ids(evaluation, &destinations, &deliveries)?;
         transaction.commit().await?;
         Ok(ids)
     }

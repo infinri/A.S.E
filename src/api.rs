@@ -357,15 +357,11 @@ async fn current_inventory(
     target: i64,
 ) -> Result<(crate::store::Snapshot, crate::inventory::Inventory), StatusCode> {
     let db = app.db.advisory();
-    let snapshot = db
-        .current_snapshot(target)
+    let (snapshot, raw) = db
+        .current_inventory(target)
         .await
         .map_err(stored)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let raw = db
-        .inventory_for_snapshot(snapshot.id)
-        .await
-        .map_err(stored)?;
     Ok((snapshot, parse_inventory(&raw).map_err(stored)?))
 }
 

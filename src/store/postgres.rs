@@ -152,9 +152,10 @@ impl PostgresInventory {
         Ok(snapshot)
     }
 
-    pub async fn current_snapshot(&self, target_id: i64) -> Result<Option<Snapshot>> {
-        let row = sqlx::query(
-            "SELECT snapshot.id, snapshot.target_id, encode(snapshot.digest, 'hex') AS digest,
+    snapshot_reads!(
+        sqlx::postgres::PgRow,
+        "snapshot.raw",
+        "snapshot.id, snapshot.target_id, encode(snapshot.digest, 'hex') AS digest,
                     snapshot.component_count, snapshot.created_at, observation.id AS observation_id,
                     observation.origin, observation.context, observation.first_recorded_at
              FROM targets
@@ -163,17 +164,8 @@ impl PostgresInventory {
                ON snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id
              LEFT JOIN inventory_observations AS observation
                ON observation.id = head.observation_id AND observation.snapshot_id = snapshot.id
-             WHERE targets.id = $1",
-        )
-        .bind(target_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .with_context(|| format!("target {target_id} does not exist"))?;
-        if row.try_get::<Option<i64>, _>("id")?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(Snapshot::from_row(&row)?))
-    }
+             WHERE targets.id = $1"
+    );
 
     pub async fn inventory_for_snapshot(&self, snapshot_id: i64) -> Result<Vec<u8>> {
         sqlx::query_scalar("SELECT raw FROM inventory_snapshots WHERE id = $1")

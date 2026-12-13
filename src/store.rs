@@ -9,6 +9,38 @@ macro_rules! with_store {
     };
 }
 
+// Keep both projections on the same head and observation joins. Metadata-only
+// callers must never fetch the SBOM, which can be many megabytes.
+macro_rules! snapshot_reads {
+    ($row:ty, $raw:literal, $fields:literal) => {
+        async fn selected_row(&self, target: i64, sql: &'static str) -> Result<Option<$row>> {
+            let row = sqlx::query(sql)
+                .bind(target)
+                .fetch_optional(&self.pool)
+                .await?
+                .with_context(|| format!("target {target} does not exist"))?;
+            Ok(row.try_get::<Option<i64>, _>("id")?.map(|_| row))
+        }
+
+        pub async fn current_snapshot(&self, target: i64) -> Result<Option<Snapshot>> {
+            self.selected_row(target, concat!("SELECT ", $fields))
+                .await?
+                .map(|row| Ok(Snapshot::from_row(&row)?))
+                .transpose()
+        }
+
+        pub(super) async fn current_inventory(
+            &self,
+            target: i64,
+        ) -> Result<Option<(Snapshot, Vec<u8>)>> {
+            self.selected_row(target, concat!("SELECT ", $raw, ", ", $fields))
+                .await?
+                .map(|row| Ok((Snapshot::from_row(&row)?, row.try_get("raw")?)))
+                .transpose()
+        }
+    };
+}
+
 pub mod advisory;
 pub mod api_audit;
 pub(crate) mod bulk;
@@ -163,8 +195,7 @@ pub(crate) async fn read_inventory(
         })
     };
     let store = db.advisory();
-    let snapshot = crate::scan::require_snapshot(store, target).await?;
-    let raw = store.inventory_for_snapshot(snapshot.id).await?;
+    let (snapshot, raw) = crate::scan::require_inventory(store, target).await?;
     Ok((snapshot, crate::parse_inventory(&raw)?))
 }
 
@@ -366,9 +397,7 @@ impl Store {
         Ok(snapshot)
     }
 
-    pub async fn current_snapshot(&self, target_id: i64) -> Result<Option<Snapshot>> {
-        let row = sqlx::query(
-            "SELECT snapshots.id, snapshots.target_id, lower(hex(snapshots.digest)) AS digest,
+    snapshot_reads!(sqlx::sqlite::SqliteRow, "snapshots.raw", "snapshots.id, snapshots.target_id, lower(hex(snapshots.digest)) AS digest,
                     snapshots.component_count, snapshots.created_at, observation.id AS observation_id,
                     observation.origin, observation.context, observation.first_recorded_at
              FROM targets
@@ -377,18 +406,7 @@ impl Store {
                  ON snapshots.target_id = heads.target_id AND snapshots.digest = heads.digest
              LEFT JOIN inventory_observations AS observation
                  ON observation.id = heads.observation_id AND observation.snapshot_id = snapshots.id
-             WHERE targets.id = ?",
-        )
-        .bind(target_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .with_context(|| format!("target {target_id} does not exist"))?;
-
-        if row.try_get::<Option<i64>, _>("id")?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(Snapshot::from_row(&row)?))
-    }
+             WHERE targets.id = ?");
 
     pub async fn inventory_for_snapshot(&self, snapshot_id: i64) -> Result<Vec<u8>> {
         sqlx::query_scalar::<_, Vec<u8>>("SELECT raw FROM inventory_snapshots WHERE id = ?")
@@ -632,12 +650,10 @@ mod tests {
             )
             .await?;
         assert_ne!(original.id, replacement.id);
-        assert_eq!(
-            store
-                .inventory_for_snapshot(store.current_snapshot(target.id).await?.unwrap().id)
-                .await?,
-            b"updated"
-        );
+        let (selected, raw) = store.current_inventory(target.id).await?.unwrap();
+        assert_eq!(selected.id, replacement.id);
+        assert_eq!(selected.provenance.id, replacement.provenance.id);
+        assert_eq!(raw, b"updated");
 
         let restored = store
             .import_inventory(
@@ -662,12 +678,10 @@ mod tests {
         assert_eq!(restored.component_count, 2);
         assert_eq!(restored.digest, separate.digest);
         assert_ne!(restored.id, separate.id);
-        assert_eq!(
-            store
-                .inventory_for_snapshot(store.current_snapshot(target.id).await?.unwrap().id)
-                .await?,
-            b"original"
-        );
+        let (selected, raw) = store.current_inventory(target.id).await?.unwrap();
+        assert_eq!(selected.id, restored.id);
+        assert_eq!(selected.provenance.id, restored.provenance.id);
+        assert_eq!(raw, b"original");
         Ok(())
     }
 
@@ -726,10 +740,19 @@ mod tests {
         let missing_id = target.id + 1;
 
         assert!(store.current_snapshot(target.id).await?.is_none());
+        assert!(store.current_inventory(target.id).await?.is_none());
         let read_error = store.current_snapshot(missing_id).await.unwrap_err();
         assert_eq!(
             read_error.to_string(),
             format!("target {missing_id} does not exist")
+        );
+        assert_eq!(
+            store
+                .current_inventory(missing_id)
+                .await
+                .unwrap_err()
+                .to_string(),
+            read_error.to_string()
         );
         let import_error = store
             .import_inventory(

@@ -210,9 +210,7 @@ impl MysqlInventory {
         Ok(snapshot)
     }
 
-    pub async fn current_snapshot(&self, target: i64) -> Result<Option<Snapshot>> {
-        let row = sqlx::query(
-            "SELECT snapshot.id, snapshot.target_id,
+    snapshot_reads!(sqlx::mysql::MySqlRow, "snapshot.raw", "snapshot.id, snapshot.target_id,
                     CAST(LOWER(HEX(snapshot.digest)) AS CHAR CHARACTER SET utf8mb4) AS digest,
                     snapshot.component_count,
                     CONCAT(LEFT(DATE_FORMAT(snapshot.created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at,
@@ -226,18 +224,7 @@ impl MysqlInventory {
                ON snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id
              LEFT JOIN inventory_observations AS observation
                ON observation.id = head.observation_id AND observation.snapshot_id = snapshot.id
-             WHERE targets.id = ?",
-        )
-        .bind(target)
-        .fetch_optional(&self.pool)
-        .await?
-        .with_context(|| format!("target {target} does not exist"))?;
-        if row.try_get::<Option<i64>, _>("id")?.is_some() {
-            Ok(Some(Snapshot::from_row(&row)?))
-        } else {
-            Ok(None)
-        }
-    }
+             WHERE targets.id = ?");
 
     pub async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
         sqlx::query_scalar("SELECT raw FROM inventory_snapshots WHERE id = ?")
