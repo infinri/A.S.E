@@ -58,12 +58,24 @@ pub(crate) async fn read_response(
 }
 
 pub(crate) async fn read_response_body(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>> {
     if response.status() != reqwest::StatusCode::OK {
         return Err(RemoteStatus(response.status()).into());
     }
+    read_success_body(response, limit).await
+}
+
+pub(crate) async fn read_success_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    ensure!(
+        response.status().is_success(),
+        "remote returned HTTP {}",
+        response.status()
+    );
     ensure!(
         response
             .content_length()

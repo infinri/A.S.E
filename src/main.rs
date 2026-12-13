@@ -12,6 +12,7 @@ mod discovery_sources;
 mod doctor;
 mod enrollment;
 mod evaluation;
+mod evidence;
 mod function_reachability;
 mod graph;
 mod grype;
@@ -46,6 +47,7 @@ mod spdx;
 mod ssvc;
 mod store;
 mod ticket;
+mod ticket_sync;
 mod vex;
 
 use std::io::{self, Write};
@@ -182,12 +184,136 @@ struct ScanArgs {
     trusted_provider_data: bool,
 }
 
+// Separate argument builders keep Clap from reserving every option on one stack frame.
+#[derive(clap::Args)]
+struct RenovateConfigArgs {
+    #[arg(long)]
+    target: i64,
+    #[command(flatten)]
+    selection: remediation_plan::Selection,
+    /// Permit PR orchestration for this exact reviewed scan. Default is a full dry run.
+    #[arg(long)]
+    approve_scan: Option<i64>,
+    /// Request this repository reviewer (repeatable, GitHub teams use team:slug).
+    #[arg(long)]
+    reviewer: Vec<String>,
+}
+
+#[derive(clap::Args)]
+struct InventoryPolicyArgs {
+    /// Fail when selected policy evidence denies a component or remains unknown.
+    #[arg(long, value_enum)]
+    gate: Option<inventory_policy::Gate>,
+    #[arg(long)]
+    target: i64,
+    #[arg(long)]
+    policy: PathBuf,
+    #[arg(long)]
+    as_of: chrono::NaiveDate,
+}
+
+#[derive(clap::Args)]
+struct AddArgs {
+    /// Existing local path or a source identifier.
+    source: String,
+    /// Approve hourly local inventory refresh and offline Grype scans of this trusted path.
+    #[arg(long, conflicts_with = "version")]
+    monitor_local: bool,
+    /// Register this product and version as declared infrastructure inventory.
+    #[arg(long, conflicts_with = "source_kind")]
+    version: Option<String>,
+    /// Require and register this kind of local source.
+    #[arg(long, value_enum)]
+    source_kind: Option<SourceKind>,
+    /// Short display name. Defaults to the source identifier.
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    owner: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct SyncRepositoriesArgs {
+    organization: String,
+    /// Assign this owner to newly registered targets.
+    #[arg(long)]
+    owner: String,
+    /// Include GitLab projects under nested groups.
+    #[arg(long)]
+    include_subgroups: bool,
+    /// Authorize read-only catalog requests for this organization.
+    #[arg(long, required = true)]
+    allow_source_lookup: bool,
+}
+
+#[derive(clap::Args)]
+struct EvaluateArgs {
+    #[arg(long)]
+    target: i64,
+    #[arg(long, value_enum, default_value = "osv")]
+    provider: ScanProvider,
+    /// Authorize lookup of public advisory and CVE IDs at OSV, CISA and FIRST.
+    #[arg(long)]
+    allow_advisory_lookup: bool,
+}
+
+#[derive(clap::Args)]
+struct LifecycleArgs {
+    #[arg(long)]
+    target: i64,
+    #[arg(long, default_value_t = 0)]
+    after: i64,
+    #[arg(long, default_value_t = 100)]
+    limit: u16,
+    /// Include the full saved advisory and source evidence.
+    #[arg(long)]
+    report: bool,
+}
+
+#[derive(clap::Args)]
+struct RemediateArgs {
+    #[arg(long)]
+    target: i64,
+    #[arg(long, value_enum, default_value = "osv")]
+    provider: ScanProvider,
+    #[arg(long)]
+    occurrence: i64,
+    #[arg(long)]
+    allow_advisory_lookup: bool,
+    /// Require a current Grype report and reject conflicting matches before recording an OSV fix.
+    #[arg(long)]
+    require_grype_check: bool,
+}
+
+#[derive(clap::Args)]
+struct RunDueArgs {
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=16))]
+    max_jobs: u8,
+    /// Authorize package and version uploads for already opted-in rematch schedules.
+    #[arg(long)]
+    allow_provider_upload: bool,
+    /// Authorize network lookups of public advisory and CVE identifiers.
+    #[arg(long)]
+    allow_advisory_lookup: bool,
+    /// Authorize verified Syft and Grype on registered sources and trusted provider caches.
+    #[arg(long)]
+    trusted_local_providers: bool,
+    /// Allow a scheduled lookup for exactly this registered remote source.
+    #[arg(long)]
+    refresh_source: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Compare dependency findings between immutable Git commits using offline providers.
     Ci(ci::Options),
     /// Preview or apply a verified remediation label to a bound GitHub issue.
     SyncTicket(ticket::Options),
+    /// Reconcile an authorized GitHub, Jira or Linear route (preview by default).
+    SyncTickets(ticket_sync::Options),
+    /// Collect scoped evidence or verify a saved archive offline.
+    #[command(subcommand)]
+    ExportEvidence(evidence::Command),
     /// List exact urgent occurrences for a configured ticket routing destination.
     TicketCandidates(ticket::Candidates),
     /// Verify a signed SLSA v1 build attestation for a local artifact.
@@ -240,18 +366,7 @@ enum Command {
     /// Run a reviewed plan in an isolated Renovate process. Defaults to dry run.
     RunRenovate(renovate::Options),
     /// Export a self-hosted Renovate configuration for one reviewed finding.
-    RenovateConfig {
-        #[arg(long)]
-        target: i64,
-        #[command(flatten)]
-        selection: remediation_plan::Selection,
-        /// Permit PR orchestration for this exact reviewed scan. Default is a full dry run.
-        #[arg(long)]
-        approve_scan: Option<i64>,
-        /// Request this repository reviewer (repeatable, GitHub teams use team:slug).
-        #[arg(long)]
-        reviewer: Vec<String>,
-    },
+    RenovateConfig(RenovateConfigArgs),
     /// Plan a dependency update from the selected Grype finding.
     RemediationPlan {
         #[arg(long)]
@@ -260,17 +375,7 @@ enum Command {
         selection: remediation_plan::Selection,
     },
     /// Evaluate local license rules and dated lifecycle evidence for the selected inventory.
-    InventoryPolicy {
-        /// Fail when selected policy evidence denies a component or remains unknown.
-        #[arg(long, value_enum)]
-        gate: Option<inventory_policy::Gate>,
-        #[arg(long)]
-        target: i64,
-        #[arg(long)]
-        policy: PathBuf,
-        #[arg(long)]
-        as_of: chrono::NaiveDate,
-    },
+    InventoryPolicy(InventoryPolicyArgs),
     /// Import a reviewed endoflife.date product cycle for an exact package version.
     LifecycleEvidence(inventory_policy::LifecycleInput),
     /// Copy a consistent inventory and monitoring snapshot into an empty configured database.
@@ -317,24 +422,7 @@ enum Command {
         setup: onboarding::Setup,
     },
     /// Register a local path, repository, artifact or declared technology.
-    Add {
-        /// Existing local path or a source identifier.
-        source: String,
-        /// Approve hourly local inventory refresh and offline Grype scans of this trusted path.
-        #[arg(long, conflicts_with = "version")]
-        monitor_local: bool,
-        /// Register this product and version as declared infrastructure inventory.
-        #[arg(long, conflicts_with = "source_kind")]
-        version: Option<String>,
-        /// Require and register this kind of local source.
-        #[arg(long, value_enum)]
-        source_kind: Option<SourceKind>,
-        /// Short display name. Defaults to the source identifier.
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        owner: Option<String>,
-    },
+    Add(AddArgs),
     /// Register missing repositories and images from a local catalog page in one transaction.
     AddBatch {
         file: PathBuf,
@@ -343,18 +431,7 @@ enum Command {
         owner: Option<String>,
     },
     /// Register visible repositories from every page of a hosted organization catalog.
-    SyncRepositories {
-        organization: String,
-        /// Assign this owner to newly registered targets.
-        #[arg(long)]
-        owner: String,
-        /// Include GitLab projects under nested groups.
-        #[arg(long)]
-        include_subgroups: bool,
-        /// Authorize read-only catalog requests for this organization.
-        #[arg(long, required = true)]
-        allow_source_lookup: bool,
-    },
+    SyncRepositories(SyncRepositoriesArgs),
     /// List a page of organization repositories or container image tags.
     Sources(SourcesArgs),
     /// Reassign a target to the owner used for notification routing.
@@ -410,41 +487,11 @@ enum Command {
         target: i64,
     },
     /// Enrich stored matches and persist a new advisory evaluation.
-    Evaluate {
-        #[arg(long)]
-        target: i64,
-        #[arg(long, value_enum, default_value = "osv")]
-        provider: ScanProvider,
-        /// Authorize lookup of public advisory and CVE IDs at OSV, CISA and FIRST.
-        #[arg(long)]
-        allow_advisory_lookup: bool,
-    },
+    Evaluate(EvaluateArgs),
     /// Show the current persisted evaluation and a page of advisory occurrences.
-    Lifecycle {
-        #[arg(long)]
-        target: i64,
-        #[arg(long, default_value_t = 0)]
-        after: i64,
-        #[arg(long, default_value_t = 100)]
-        limit: u16,
-        /// Include the full saved advisory and source evidence.
-        #[arg(long)]
-        report: bool,
-    },
+    Lifecycle(LifecycleArgs),
     /// Verify a deployed fix against published advisory evidence.
-    Remediate {
-        #[arg(long)]
-        target: i64,
-        #[arg(long, value_enum, default_value = "osv")]
-        provider: ScanProvider,
-        #[arg(long)]
-        occurrence: i64,
-        #[arg(long)]
-        allow_advisory_lookup: bool,
-        /// Require a current Grype report and reject conflicting matches before recording an OSV fix.
-        #[arg(long)]
-        require_grype_check: bool,
-    },
+    Remediate(RemediateArgs),
     /// Show recorded resolution and reopening evidence.
     RemediationHistory {
         #[arg(long)]
@@ -460,22 +507,7 @@ enum Command {
         command: ScheduleCommand,
     },
     /// Run due evaluations once. A service timer can invoke this command periodically.
-    RunDue {
-        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=16))]
-        max_jobs: u8,
-        /// Authorize package and version uploads for already opted-in rematch schedules.
-        #[arg(long)]
-        allow_provider_upload: bool,
-        /// Authorize network lookups of public advisory and CVE identifiers.
-        #[arg(long)]
-        allow_advisory_lookup: bool,
-        /// Authorize verified Syft and Grype on registered sources and trusted provider caches.
-        #[arg(long)]
-        trusted_local_providers: bool,
-        /// Allow a scheduled lookup for exactly this registered remote source.
-        #[arg(long)]
-        refresh_source: Option<String>,
-    },
+    RunDue(RunDueArgs),
     /// Explain the urgent-priority policy using explicitly supplied evidence.
     Prioritize(PrioritizeArgs),
     /// Match a stored inventory using a selected advisory provider.
@@ -559,21 +591,21 @@ fn check_consent(command: &Command) -> Result<()> {
                 "Syft runs with local user permissions; authorize discovery with --trusted-source"
             );
         }
-        Command::Remediate {
+        Command::Remediate(RemediateArgs {
             provider: ScanProvider::Grype,
             require_grype_check: true,
             ..
-        } => bail!("--require-grype-check applies to OSV remediation"),
-        Command::Evaluate {
+        }) => bail!("--require-grype-check applies to OSV remediation"),
+        Command::Evaluate(EvaluateArgs {
             provider: ScanProvider::Osv,
             allow_advisory_lookup: false,
             ..
-        }
-        | Command::Remediate {
+        })
+        | Command::Remediate(RemediateArgs {
             provider: ScanProvider::Osv,
             allow_advisory_lookup: false,
             ..
-        } => {
+        }) => {
             bail!("authorize public advisory lookups with --allow-advisory-lookup");
         }
         Command::Schedule {
@@ -585,12 +617,12 @@ fn check_consent(command: &Command) -> Result<()> {
                     ..
                 },
         }
-        | Command::RunDue {
+        | Command::RunDue(RunDueArgs {
             allow_advisory_lookup: false,
             trusted_local_providers: false,
             refresh_source: None,
             ..
-        } => {
+        }) => {
             bail!(
                 "authorize public advisory lookups with --allow-advisory-lookup or explicitly select local provider work"
             );
@@ -610,6 +642,7 @@ fn check_consent(command: &Command) -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     let mut command = match cli.command {
+        Command::ExportEvidence(options) => return evidence::run(options).await,
         Command::VerifyProvenance(options) => return artifact::provenance(options).await,
         Command::VerifyArtifact(options) => return artifact::run(options).await,
         Command::PackageBehavior(options) => return behavior::run(options),
@@ -662,8 +695,11 @@ async fn run(cli: Cli) -> Result<()> {
     };
 
     check_consent(&command)?;
-    if let Command::SyncRepositories { owner, .. } = &command {
+    if let Command::SyncRepositories(SyncRepositoriesArgs { owner, .. }) = &command {
         ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
+    }
+    if matches!(command, Command::SyncTickets(_)) {
+        ensure!(cli.config.is_some(), "sync-tickets requires --config");
     }
     if matches!(command, Command::RunRenovate(_)) {
         ensure!(cli.config.is_some(), "run-renovate requires --config");
@@ -723,24 +759,24 @@ async fn run(cli: Cli) -> Result<()> {
         }
         return print_json(&serde_json::json!({"snapshot":snapshot, "evidence":report}));
     }
-    if let Command::Add {
+    if let Command::Add(AddArgs {
         source,
         version: None,
         source_kind: None,
         monitor_local,
         ..
-    } = &mut command
+    }) = &mut command
         && !*monitor_local
         && config.worker.trusted_local_providers
     {
         *monitor_local = onboarding::offer_monitor(source)?;
     }
-    if let Command::InventoryPolicy {
+    if let Command::InventoryPolicy(InventoryPolicyArgs {
         gate,
         target,
         policy,
         as_of,
-    } = command
+    }) = command
     {
         let (snapshot, inventory) =
             store::read_inventory(&config, cli.database.as_deref(), target).await?;
@@ -798,10 +834,10 @@ async fn run(cli: Cli) -> Result<()> {
     }
     if matches!(
         command,
-        Command::Add {
+        Command::Add(AddArgs {
             monitor_local: true,
             ..
-        }
+        })
     ) {
         for provider in [LocalProvider::Syft, LocalProvider::Grype] {
             config
@@ -864,12 +900,13 @@ async fn run(cli: Cli) -> Result<()> {
     match command {
         Command::TicketCandidates(options) => print_json(&ticket::candidates(&db, options).await?),
         Command::SyncTicket(options) => print_json(&ticket::sync(&db, options).await?),
-        Command::SyncRepositories {
+        Command::SyncTickets(options) => ticket_sync::run(&db, options).await,
+        Command::SyncRepositories(SyncRepositoriesArgs {
             organization,
             owner,
             include_subgroups,
             ..
-        } => {
+        }) => {
             let pages = enrollment::refresh_organization(
                 &db,
                 &organization,
@@ -882,12 +919,12 @@ async fn run(cli: Cli) -> Result<()> {
                 "visibility":"repositories visible to catalog credentials", "owner_for_new_targets":owner,"pages":pages}),
             )
         }
-        Command::RenovateConfig {
+        Command::RenovateConfig(RenovateConfigArgs {
             target,
             selection,
             approve_scan,
             reviewer,
-        } => print_json(
+        }) => print_json(
             &remediation_plan::renovate_config(
                 &db,
                 target,
@@ -908,7 +945,7 @@ async fn run(cli: Cli) -> Result<()> {
                 print_json(&serde_json::json!({ "driver": driver, "profile": "inventory" }))
             }
         }
-        Command::Add { .. }
+        Command::Add(AddArgs { .. })
         | Command::AddBatch { .. }
         | Command::AssignOwner { .. }
         | Command::Targets
@@ -945,13 +982,13 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
                 Ok(())
             }
         },
-        Command::Remediate {
+        Command::Remediate(RemediateArgs {
             target,
             occurrence,
             provider,
             require_grype_check,
             ..
-        } => print_json(
+        }) => print_json(
             &remediation::verify(
                 store,
                 target,
@@ -967,13 +1004,13 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             after,
         } => print_json(&store.remediation_history(target, occurrence, after).await?),
         Command::Schedule { command } => print_json(&schedule::configure(store, command).await?),
-        Command::RunDue {
+        Command::RunDue(RunDueArgs {
             max_jobs,
             allow_provider_upload,
             allow_advisory_lookup,
             trusted_local_providers,
             refresh_source,
-        } => {
+        }) => {
             let permissions = store::schedule::WorkerPermissions {
                 allow_provider_upload,
                 allow_advisory_lookup,
@@ -1035,20 +1072,20 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
                 "report": report,
             }))
         }
-        Command::Evaluate {
+        Command::Evaluate(EvaluateArgs {
             target,
             provider: ScanProvider::Grype,
             ..
-        } => print_json(&grype_remediation::evaluate(store, target).await?),
-        Command::Evaluate { target, .. } => print_json(
+        }) => print_json(&grype_remediation::evaluate(store, target).await?),
+        Command::Evaluate(EvaluateArgs { target, .. }) => print_json(
             &evaluation::evaluate(store, target, &Osv, None, &config.business_risk, None).await?,
         ),
-        Command::Lifecycle {
+        Command::Lifecycle(LifecycleArgs {
             target,
             after,
             limit,
             report,
-        } => print_json(&evaluation::lifecycle(store, target, after, limit, report).await?),
+        }) => print_json(&evaluation::lifecycle(store, target, after, limit, report).await?),
         Command::Scan(ScanArgs {
             target,
             provider: ScanProvider::Grype,
@@ -1153,14 +1190,14 @@ async fn register_inventory_target(
 
 async fn run_inventory(command: Command, store: AdvisoryStore<'_>) -> Result<()> {
     match command {
-        Command::Add {
+        Command::Add(AddArgs {
             source,
             version,
             source_kind,
             monitor_local,
             name,
             owner,
-        } => print_json(
+        }) => print_json(
             &register_inventory_target(
                 store,
                 &source,

@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,7 +43,7 @@ def qualify(binary):
                            [(i,) for i in range(101)])
 
         def execute(*args, token="", ok=True):
-            result = subprocess.run([sys.executable, tool, *args], cwd=root,
+            result = subprocess.run([binary, "export-evidence", *args], cwd=root,
                                     env={**env, "ASE_EVIDENCE_TOKEN": token}, capture_output=True)
             assert (result.returncode == 0) == ok, result.stderr.decode()
             return result
@@ -67,6 +68,7 @@ def qualify(binary):
                 api.terminate()
         for name in ["project.zip", "organization.zip"]:
             execute("verify", name)
+            subprocess.run([sys.executable, tool, "--ase", binary, "verify", name], cwd=root, check=True)
             with ZipFile(root / name) as bundle:
                 members = set(bundle.namelist())
                 assert {"risk/after-10.json", "lifecycle/after-100.json", "inventory.json"} <= members
@@ -78,6 +80,17 @@ def qualify(binary):
             for name in archive.namelist():
                 altered.writestr(name, b"{}" if name == "inventory.json" else archive.read(name))
         execute("verify", "altered.zip", ok=False)
+        # Independent Python ZIP, including a same-length modification.
+        payload = b'{"ok":true}'
+        manifest = {"format": "ase-evidence-v1", "target": 1, "files": [{
+            "member": "inventory.json", "bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }]}
+        for name, data in [("legacy.zip", payload), ("changed.zip", payload.upper())]:
+            with ZipFile(root / name, "w") as archive:
+                archive.writestr("inventory.json", data)
+                archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
+            execute("verify", name, ok=data == payload)
         calls = []
         class Fault(BaseHTTPRequestHandler):
             def do_GET(self):

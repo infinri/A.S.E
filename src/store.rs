@@ -583,7 +583,7 @@ impl Store {
     }
 }
 
-fn private_open_options() -> OpenOptions {
+pub(crate) fn private_open_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
