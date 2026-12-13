@@ -164,17 +164,26 @@ pub async fn evaluate<'a>(
             .or_default()
             .insert(&finding.purl);
     }
+    let mut policies = BTreeMap::<_, Vec<_>>::new();
+    for binding in active_policies {
+        if binding.target == target && binding.observation == scan.provenance.id {
+            policies
+                .entry(binding.advisory.as_str())
+                .or_default()
+                .push(binding);
+        }
+    }
+    // Retain parse failures as unapplied reviews, without failing unrelated advisories.
     let mut deployment_inventory = None;
     for entry in &mut advisories {
         let Some(assessment) = &mut entry.assessment else {
             continue;
         };
         let mut reviews = BTreeMap::<Option<&str>, Vec<_>>::new();
-        for binding in active_policies.iter().filter(|binding| {
-            binding.target == target
-                && binding.advisory == entry.advisory.id
-                && binding.observation == scan.provenance.id
-        }) {
+        let Some(bindings) = policies.get(entry.advisory.id.as_str()) else {
+            continue;
+        };
+        for &binding in bindings {
             let purl = binding.package_purl.as_deref();
             if purl.is_none_or(|p| {
                 matched_packages
@@ -217,9 +226,12 @@ pub async fn evaluate<'a>(
             let policy = match bindings.as_slice() {
                 [binding] => {
                     if deployment_inventory.is_none() {
-                        deployment_inventory =
-                            Some(store.inventory_for_snapshot(scan.snapshot_id).await?);
+                        deployment_inventory = Some(crate::risk_policy::ReviewedInventory::parse(
+                            &store.inventory_for_snapshot(scan.snapshot_id).await?,
+                        ));
                     }
+                    let identifiers = std::iter::once(entry.advisory.id.as_str())
+                        .chain(entry.advisory.aliases.iter().map(String::as_str));
                     let reachability = match (
                         binding.java_reachability_evidence,
                         binding.function_reachability_evidence,
@@ -229,8 +241,7 @@ pub async fn evaluate<'a>(
                                 store,
                                 scan.provenance.id,
                                 id,
-                                std::iter::once(entry.advisory.id.as_str())
-                                    .chain(entry.advisory.aliases.iter().map(String::as_str)),
+                                identifiers,
                                 purl,
                             )
                             .await?
@@ -240,8 +251,7 @@ pub async fn evaluate<'a>(
                                 store,
                                 scan.provenance.id,
                                 id,
-                                std::iter::once(entry.advisory.id.as_str())
-                                    .chain(entry.advisory.aliases.iter().map(String::as_str)),
+                                identifiers,
                                 purl,
                             )
                             .await?
@@ -253,7 +263,7 @@ pub async fn evaluate<'a>(
                         observed_at_signed,
                         entry.advisory,
                         crate::risk_policy::DeploymentEvidence {
-                            inventory: deployment_inventory.as_deref(),
+                            inventory: deployment_inventory.as_ref(),
                             portfolio: exposure.as_ref(),
                             reachability: reachability.as_ref(),
                         },

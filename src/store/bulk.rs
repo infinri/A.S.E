@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::Acquire;
 
-use crate::InventoryDatabase;
+use crate::AdvisoryStore;
 use crate::discovery_sources::registered_remote;
 use crate::input::read_limited;
 
@@ -23,7 +23,7 @@ pub(crate) struct Receipt {
 }
 
 pub(crate) async fn register(
-    store: InventoryDatabase<'_>,
+    store: AdvisoryStore<'_>,
     file: &Path,
     owner: Option<&str>,
 ) -> Result<Receipt> {
@@ -34,7 +34,7 @@ pub(crate) async fn register(
 }
 
 pub(crate) async fn register_page(
-    store: InventoryDatabase<'_>,
+    store: AdvisoryStore<'_>,
     entries: Vec<String>,
     owner: Option<&str>,
 ) -> Result<Receipt> {
@@ -72,14 +72,14 @@ pub(crate) async fn register_page(
 }
 
 pub(crate) async fn register_sources(
-    store: InventoryDatabase<'_>,
+    store: AdvisoryStore<'_>,
     sources: BTreeSet<String>,
     submitted: usize,
     owner: Option<&str>,
 ) -> Result<Receipt> {
     let input = serde_json::to_string(&sources)?;
     let created = match store {
-        InventoryDatabase::Sqlite(db) => {
+        AdvisoryStore::Sqlite(db) => {
             let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await?;
             let result = sqlx::query(
                 "INSERT INTO targets (name,source,owner)
@@ -93,7 +93,7 @@ pub(crate) async fn register_sources(
             tx.commit().await?;
             result.rows_affected()
         }
-        InventoryDatabase::Postgres(db) => {
+        AdvisoryStore::Postgres(db) => {
             let mut tx = db.pool.begin().await?;
             sqlx::query("LOCK TABLE targets IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *tx)
@@ -110,7 +110,7 @@ pub(crate) async fn register_sources(
             tx.commit().await?;
             result.rows_affected()
         }
-        InventoryDatabase::Mysql(db) => {
+        AdvisoryStore::Mysql(db) => {
             let mut connection = db.pool.acquire().await?;
             // MySQL named locks are session-scoped. Close this connection on every exit.
             connection.close_on_drop();

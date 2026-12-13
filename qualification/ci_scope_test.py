@@ -10,7 +10,7 @@ class CoverageTiers(unittest.TestCase):
         self.assertEqual(classify("pull_request", [b"docs/example.sh"]), "standard")
 
     def test_ordinary_code_includes_apple_silicon(self):
-        self.assertEqual(classify("pull_request", [b"rust/src/api.rs", b"docs/README.md"]), "standard")
+        self.assertEqual(classify("pull_request", [b"src/api.rs", b"docs/README.md"]), "standard")
         runners = matrix_for("standard")["include"]
         self.assertEqual(tuple(row["os"] for row in runners), PR_RUNNERS)
         self.assertEqual(
@@ -19,8 +19,8 @@ class CoverageTiers(unittest.TestCase):
         )
 
     def test_release_qualification_is_explicit(self):
-        for path in [b"Cargo.lock", b"rust/migrations/mysql/0001.sql", b"rust/packaging/unit",
-                     b"rust/qualification/signed_upgrade.py", b".github/workflows/rust-rebuild.yml"]:
+        for path in [b"Cargo.lock", b"migrations/mysql/0001.sql", b"packaging/unit",
+                     b"qualification/signed_upgrade.py", b".github/workflows/rust-rebuild.yml"]:
             with self.subTest(path=path):
                 self.assertEqual(classify("pull_request", [b"README.md", path]), "standard")
         self.assertEqual(classify("pull_request", []), "standard")

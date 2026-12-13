@@ -75,7 +75,7 @@ pub async fn renovate_config(
     approved_scan: Option<i64>,
     reviewers: &[String],
 ) -> Result<Value> {
-    let source = db.inventory().target_source(target).await?;
+    let source = db.advisory().target_source(target).await?;
     let remote = crate::discovery_sources::registered_remote(&source)?
         .context("target must be a hosted repository")?;
     let (platform, repository) = if let Some(path) = remote.strip_prefix("github:") {

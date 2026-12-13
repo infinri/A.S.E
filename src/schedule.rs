@@ -86,7 +86,7 @@ pub async fn configure<'a>(
                 "select an authorized schedule action"
             );
             if refresh_inventory {
-                let registered = source(store, target).await?;
+                let registered = store.target_source(target).await?;
                 if allow_source_lookup {
                     crate::discovery_sources::validate_remote_inventory(&registered)?;
                 } else {
@@ -240,14 +240,6 @@ pub async fn run_due<'a>(
     })
 }
 
-async fn source(store: AdvisoryStore<'_>, target: i64) -> Result<String> {
-    match store {
-        AdvisoryStore::Sqlite(s) => s.target_source(target).await,
-        AdvisoryStore::Postgres(s) => s.target_source(target).await,
-        AdvisoryStore::Mysql(s) => s.target_source(target).await,
-    }
-}
-
 async fn refresh(
     store: AdvisoryStore<'_>,
     lease: &EvaluationLease,
@@ -256,7 +248,7 @@ async fn refresh(
 ) -> Result<crate::store::Snapshot> {
     use crate::{discovery, provider_setup::LocalProvider};
     let expected = store.selection_generation(lease.target_id).await?;
-    let registered = source(store, lease.target_id).await?;
+    let registered = store.target_source(lease.target_id).await?;
     let (raw, origin) = if crate::discovery_sources::is_remote_source(&registered) {
         ensure!(
             permissions.refresh_source == Some(registered.as_str()),
@@ -360,7 +352,8 @@ async fn scan_grype(
             store.selection_generation(target).await? == Some(generation),
             "inventory changed during catalog verification"
         );
-        if let Some((evaluation, _)) = store.latest_evaluation_report(id).await? {
+        let evaluation = store.evaluation_generation(id).await?;
+        if evaluation != 0 {
             return Ok((id, evaluation));
         }
         id
@@ -636,8 +629,8 @@ mod tests {
     }
 
     async fn exercise_approved_policy(db: crate::runtime::Database) -> Result<()> {
-        let inventory = db.inventory();
-        let target = inventory
+        let store = db.advisory();
+        let target = store
             .register_target(
                 "demo",
                 "demo",
@@ -646,7 +639,7 @@ mod tests {
             )
             .await?
             .id;
-        let snapshot = inventory
+        let snapshot = store
             .import_inventory(
                 target,
                 INVENTORY,
@@ -655,7 +648,6 @@ mod tests {
                 InventoryContext::Deployed,
             )
             .await?;
-        let store = db.advisory();
         let observation = snapshot.provenance.id;
         let provider = ScriptedMatcher(Cell::new(1));
         let permissions = WorkerPermissions {
@@ -752,7 +744,7 @@ internet_exposed = true
         let sibling = "pkg:golang/example.org/lib@v2.0.0";
         let raw = serde_json::json!({"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
             "components":[{"type":"library","name":"lib","purl":purl},{"type":"library","name":"lib","purl":sibling}]});
-        let new_snapshot = inventory
+        let new_snapshot = store
             .import_inventory(
                 target,
                 &serde_json::to_vec(&raw)?,
@@ -875,7 +867,7 @@ evidence={{file={},sha256="{digest}"}}
         assert_eq!(result["evidence"]["portfolio"]["minimum"], 1);
         assert_eq!(result["rules"][0]["status"], "unknown");
         assert!(result["rules"][0]["conditions"]["affected_projects"].is_null());
-        let peer = inventory
+        let peer = store
             .register_target(
                 "related",
                 "fixture:related",
@@ -884,7 +876,7 @@ evidence={{file={},sha256="{digest}"}}
             )
             .await?
             .id;
-        inventory
+        store
             .import_inventory(
                 peer,
                 INVENTORY,

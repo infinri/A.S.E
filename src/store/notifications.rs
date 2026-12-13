@@ -532,18 +532,19 @@ mod tests {
             ids.push(id);
         }
         let advisory = AdvisoryStore::from(&store);
-        assert_eq!(
-            advisory
-                .routed_occurrences(target, "ticketing", 0, 1)
-                .await?,
-            vec![(ids[0], 2)]
-        );
-        assert_eq!(
-            advisory
-                .routed_occurrences(target, "ticketing", ids[0], 100)
-                .await?,
-            vec![(ids[2], 1)]
-        );
+        for (after, limit, expected, rank) in [(0, 1, ids[0], 2), (ids[0], 100, ids[2], 1)] {
+            let rows = advisory
+                .routed_occurrences(target, "ticketing", after, limit)
+                .await?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].occurrence.id, expected);
+            assert_eq!(rows[0].urgent_priority, rank);
+            let (_, lifecycle) = advisory.lifecycle(target, expected - 1, 1, false).await?;
+            assert_eq!(
+                serde_json::to_value(&rows[0].occurrence)?,
+                serde_json::to_value(&lifecycle[0])?
+            );
+        }
         assert!(
             advisory
                 .routed_occurrences(target + 1, "ticketing", 0, 100)

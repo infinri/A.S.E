@@ -8,6 +8,13 @@ use super::{
     schedule::EvaluationLease,
 };
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct RoutedOccurrence {
+    #[sqlx(flatten)]
+    pub occurrence: Occurrence,
+    pub urgent_priority: i64,
+}
+
 #[derive(Clone, Copy)]
 pub enum AdvisoryStore<'a> {
     Sqlite(&'a Store),
@@ -40,9 +47,11 @@ impl AdvisoryStore<'_> {
         evaluation: i64,
     ) -> Result<Option<(String, Vec<u8>, i64, Vec<u8>)>> {
         macro_rules! query {
-            ($store:expr, $where:literal) => {
+            ($store:expr, $provider:literal, $where:literal) => {
                 sqlx::query_as(concat!(
-                    "SELECT s.provider, s.report, s.snapshot_id, e.report
+                    "SELECT ",
+                    $provider,
+                    ", s.report, s.snapshot_id, e.report
                      FROM advisory_evaluations e
                      JOIN provider_scans s ON s.id = e.scan_id
                      JOIN inventory_snapshots i ON i.id = s.snapshot_id ",
@@ -55,9 +64,17 @@ impl AdvisoryStore<'_> {
             };
         }
         Ok(match self {
-            Self::Sqlite(store) => query!(store, "WHERE i.target_id = ? AND e.id = ?"),
-            Self::Postgres(store) => query!(store, "WHERE i.target_id = $1 AND e.id = $2"),
-            Self::Mysql(store) => query!(store, "WHERE i.target_id = ? AND e.id = ?"),
+            Self::Sqlite(store) => {
+                query!(store, "s.provider", "WHERE i.target_id = ? AND e.id = ?")
+            }
+            Self::Postgres(store) => {
+                query!(store, "s.provider", "WHERE i.target_id = $1 AND e.id = $2")
+            }
+            Self::Mysql(store) => query!(
+                store,
+                "CONVERT(s.provider USING utf8mb4)",
+                "WHERE i.target_id = ? AND e.id = ?"
+            ),
         })
     }
 
@@ -240,12 +257,13 @@ impl AdvisoryStore<'_> {
         destination: &str,
         after: i64,
         limit: u16,
-    ) -> Result<Vec<(i64, i64)>> {
+    ) -> Result<Vec<RoutedOccurrence>> {
         macro_rules! routed {
-            ($db:expr, $filter:literal) => {
+            ($db:expr, $projection:literal, $filter:literal) => {
                 sqlx::query_as(concat!(
-                    "SELECT o.id, w.urgent_priority FROM notification_watermarks w
-                     JOIN advisory_occurrences o ON o.id = w.occurrence_id ",
+                    "SELECT w.urgent_priority, ",
+                    include_str!($projection),
+                    " JOIN notification_watermarks w ON w.occurrence_id = occurrence.id ",
                     $filter
                 ))
                 .bind(target)
@@ -259,15 +277,18 @@ impl AdvisoryStore<'_> {
         Ok(match self {
             Self::Sqlite(db) => routed!(
                 db,
-                "WHERE o.target_id = ? AND w.destination = ? AND o.id > ? ORDER BY o.id LIMIT ?"
+                "sqlite_occurrences.sql",
+                "WHERE occurrence.target_id = ? AND w.destination = ? AND occurrence.id > ? ORDER BY occurrence.id LIMIT ?"
             ),
             Self::Postgres(db) => routed!(
                 db,
-                "WHERE o.target_id = $1 AND w.destination = $2 AND o.id > $3 ORDER BY o.id LIMIT $4"
+                "postgres_occurrences.sql",
+                "WHERE occurrence.target_id = $1 AND w.destination = $2 AND occurrence.id > $3 ORDER BY occurrence.id LIMIT $4"
             ),
             Self::Mysql(db) => routed!(
                 db,
-                "WHERE o.target_id = ? AND w.destination = ? AND o.id > ? ORDER BY o.id LIMIT ?"
+                "mysql_occurrences.sql",
+                "WHERE occurrence.target_id = ? AND w.destination = ? AND occurrence.id > ? ORDER BY occurrence.id LIMIT ?"
             ),
         })
     }

@@ -256,7 +256,7 @@ async fn simulate_risk(Json(input): Json<RiskSimulation>) -> ApiResult {
 
 async fn targets(State(app): State<Shared>) -> ApiResult {
     Ok(Json(json!(
-        app.db.inventory().list_targets().await.map_err(stored)?
+        app.db.advisory().list_targets().await.map_err(stored)?
     )))
 }
 
@@ -271,7 +271,7 @@ struct Registration {
 
 async fn register(State(app): State<Shared>, Json(input): Json<Registration>) -> ApiResult {
     let target = crate::register_inventory_target(
-        app.db.inventory(),
+        app.db.advisory(),
         &input.source,
         input.name.as_deref(),
         input.owner.as_deref(),
@@ -300,7 +300,7 @@ async fn assign_owner(
     }
     if !app
         .db
-        .inventory()
+        .advisory()
         .assign_owner(target, &input.owner)
         .await
         .map_err(stored)?
@@ -370,7 +370,7 @@ async fn graph(
 
 async fn import(State(app): State<Shared>, Path(target): Path<i64>, raw: Bytes) -> ApiResult {
     let inventory = parse_inventory(&raw).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    let db = app.db.inventory();
+    let db = app.db.advisory();
     db.target_source(target)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
@@ -443,18 +443,31 @@ async fn risk_history(
         .map_err(stored)
 }
 
+#[derive(Deserialize)]
+struct LifecyclePage {
+    #[serde(default)]
+    after: i64,
+    report: Option<bool>,
+}
+
 async fn lifecycle(
     State(app): State<Shared>,
     Path(target): Path<i64>,
-    Query(page): Query<Page>,
+    Query(page): Query<LifecyclePage>,
 ) -> ApiResult {
     if page.after < 0 {
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok(Json(
-        evaluation::lifecycle(app.db.advisory(), target, page.after, 100, true)
-            .await
-            .map_err(stored)?,
+        evaluation::lifecycle(
+            app.db.advisory(),
+            target,
+            page.after,
+            100,
+            page.report.unwrap_or(true),
+        )
+        .await
+        .map_err(stored)?,
     ))
 }
 

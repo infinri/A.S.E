@@ -33,6 +33,8 @@ pub struct Candidates {
     destination: String,
     #[arg(long, default_value_t = 0)]
     after: i64,
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=100))]
+    limit: u16,
 }
 
 pub async fn candidates(db: &Database, options: Candidates) -> Result<Value> {
@@ -44,19 +46,20 @@ pub async fn candidates(db: &Database, options: Candidates) -> Result<Value> {
         crate::store::notifications::is_destination_name(&options.destination),
         "invalid destination"
     );
-    let source = db.inventory().target_source(options.target).await?;
     let store = db.advisory();
+    let source = store.target_source(options.target).await?;
     let selected = store
-        .routed_occurrences(options.target, &options.destination, options.after, 100)
+        .routed_occurrences(
+            options.target,
+            &options.destination,
+            options.after,
+            options.limit,
+        )
         .await?;
-    let next_after = selected.last().map(|(id, _)| *id);
-    let mut rows = Vec::new();
-    for (id, rank) in selected {
-        let (_, occurrences) = store.lifecycle(options.target, id - 1, 1, false).await?;
-        if let Some(row) = occurrences.first().filter(|row| row.id == id) {
-            rows.push(json!({"occurrence":row,"priority":if rank == 2 {"P0"} else {"P1"}}));
-        }
-    }
+    let next_after = selected.last().map(|row| row.occurrence.id);
+    let rows: Vec<_> = selected.into_iter().map(|row| {
+        json!({"occurrence":row.occurrence,"priority":if row.urgent_priority == 2 {"P0"} else {"P1"}})
+    }).collect();
     Ok(json!({"target":options.target,"source":source,"candidates":rows,"next_after":next_after}))
 }
 
@@ -69,7 +72,7 @@ struct Ticket {
 }
 
 async fn ticket(db: &Database, options: &Options) -> Result<Ticket> {
-    let source = db.inventory().target_source(options.target).await?;
+    let source = db.advisory().target_source(options.target).await?;
     let remote = discovery_sources::registered_remote(&source)?
         .context("target must be a GitHub repository")?;
     let repo = remote
