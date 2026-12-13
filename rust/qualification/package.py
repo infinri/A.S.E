@@ -2,14 +2,47 @@
 import argparse
 import gzip
 import hashlib
+import io
+import posixpath
+import re
 from pathlib import Path
 import platform
 import shutil
+import subprocess
 import tarfile
+from urllib.parse import quote, unquote, urlsplit
 import zipfile
 
 
-def prepare(binary, output, root=None, notices=()):
+MARKDOWN_DESTINATION = re.compile(r"(\]\()([^\s)]+)(\))")
+SOURCE = "https://github.com/infinri/A.S.E"
+
+
+def packaged_guide(path, member, members, root, revision):
+    def rewrite(match):
+        target = urlsplit(match[2])
+        if not target.path or target.scheme or target.netloc:
+            return match[0]
+        relative = posixpath.normpath(posixpath.join(posixpath.dirname(member), unquote(target.path)))
+        if relative in members:
+            return match[0]
+        source = root / relative
+        if relative.startswith(("../", "/")) or not source.exists():
+            raise ValueError(f"{member}: unresolved Markdown destination {match[2]}")
+        kind = "tree" if source.is_dir() else "blob"
+        fragment = "#" + target.fragment if target.fragment else ""
+        return f"{match[1]}{SOURCE}/{kind}/{revision}/{quote(relative)}{fragment}{match[3]}"
+
+    return MARKDOWN_DESTINATION.sub(rewrite, path.read_text(encoding="utf-8")).encode("utf-8")
+
+
+def member_contents(path, member, guides):
+    if member in guides:
+        return io.BytesIO(guides[member]), len(guides[member])
+    return path.open("rb"), path.stat().st_size
+
+
+def prepare(binary, output, root=None, notices=(), *, revision=None):
     root = root or Path(__file__).resolve().parents[2]
     files = [(binary, binary.name), (root / "LICENSE", "LICENSE"),
              (root / "README.md", "README.md"), (root / "Cargo.lock", "Cargo.lock")]
@@ -39,6 +72,16 @@ def prepare(binary, output, root=None, notices=()):
         extras.extend(sorted((root / "rust/integrations/systemd").glob("*.service")))
     files.extend((p, p.relative_to(root).as_posix()) for p in extras if p.is_file())
     files.extend(notices)
+    revision = revision or subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Expected a full source commit")
+    members = {member for _, member in files}
+    markdown = {
+        member: packaged_guide(path, member, members, root, revision)
+        for path, member in files if member.endswith(".md") and not member.startswith("third-party/")
+    }
     machine = platform.machine().lower()
     name = f"ase-{system}-{machine}"
     output.mkdir(parents=True, exist_ok=True)
@@ -50,7 +93,8 @@ def prepare(binary, output, root=None, notices=()):
                 entry.create_system = 3
                 entry.external_attr = (0o100755 if path in (binary, exporter, runner) else 0o100644) << 16
                 entry.compress_type = zipfile.ZIP_DEFLATED
-                with path.open("rb") as source, package.open(entry, "w") as target:
+                source, _ = member_contents(path, member, markdown)
+                with source, package.open(entry, "w") as target:
                     shutil.copyfileobj(source, target)
     else:
         archive = output / (name + ".tar.gz")
@@ -59,8 +103,8 @@ def prepare(binary, output, root=None, notices=()):
                 for path, member in files:
                     entry = tarfile.TarInfo(member)
                     entry.mode = 0o755 if path in (binary, exporter, runner) else 0o644
-                    entry.size = path.stat().st_size
-                    with path.open("rb") as source:
+                    source, entry.size = member_contents(path, member, markdown)
+                    with source:
                         package.addfile(entry, source)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n")

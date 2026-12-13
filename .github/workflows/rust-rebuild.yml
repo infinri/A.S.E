@@ -2,22 +2,61 @@ name: Rust rebuild checks
 
 on:
   push:
-    branches: ['master', 'ase/**']
+    branches: [master]
   pull_request:
-    paths:
-      - 'Cargo.*'
-      - 'build.rs'
-      - 'bin/ase-cve-binary-tool.py'
-      - 'bin/ase-export-evidence'
-      - 'bin/ase-run-renovate'
-      - 'rust/**'
-      - '.github/workflows/rust-rebuild.yml'
+    branches: [master]
 
 permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify pull request changes
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          native = True
+          if os.environ["EVENT"] == "pull_request":
+              changed = subprocess.check_output([
+                  "git", "diff", "--no-renames", "--name-only", "-z",
+                  os.environ["BASE"] + "..." + os.environ["HEAD"],
+              ]).split(b"\0")
+              paths = [path for path in changed if path]
+              root_guides = {b"README.md", b"CHANGELOG.md", b"HANDBOOK.md",
+                             b"CONTRIBUTING.md", b"CODE_OF_CONDUCT.md", b"SECURITY.md"}
+              native = not paths or not all(
+                  path in root_guides or path.startswith(b"docs/")
+                  and path.endswith((b".md", b".webp", b".jpg", b".png", b".svg"))
+                  for path in paths
+              )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("native=" + str(native).lower(), file=output)
+          PY
+      - name: Validate packaged operator guides
+        run: python3 rust/qualification/package_guides.py
+
+  legacy:
+    uses: ./.github/workflows/ci.yml
+
   check:
+    needs: scope
+    if: needs.scope.outputs.native == 'true'
+    timeout-minutes: 60
+    env:
+      ASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,8 +66,14 @@ jobs:
           - os: macos-latest
             runner: macos-15
     runs-on: ${{ matrix.runner || matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.ASE_CANDIDATE_SHA }}
+          persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
       - run: cargo +1.100.1 fmt --all -- --check
       - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
@@ -46,25 +91,50 @@ jobs:
       - name: Prepare private native release candidate
         shell: bash
         run: python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-candidate"
-      - name: Qualify native installation and monitoring
-        shell: bash
+      - name: Resolve exact candidate executable
+        id: candidate
         run: |
-          executable="target/ase-release-builds/$GITHUB_SHA/release/ase"
-          if [ "${RUNNER_OS}" = Windows ]; then executable="${executable}.exe"; fi
-          python3 rust/qualification/graph.py "$executable"
-          python3 rust/qualification/inventory_policy.py "$executable"
-          python3 rust/qualification/exposure.py "$executable"
-          python3 rust/qualification/renovate.py "$executable"
-          python3 rust/qualification/api_audit.py "$executable"
-          python3 rust/qualification/evidence_export.py "$executable"
-          python3 rust/qualification/organizations.py "$executable"
-          python3 rust/qualification/package_behavior.py "$executable"
-          python3 rust/tests/fixtures/database_transfer.py "$executable"
-          python3 rust/qualification/native_install.py "$executable" --candidate-dir "$RUNNER_TEMP/ase-candidate" --verify-service
+          executable="target/ase-release-builds/$ASE_CANDIDATE_SHA/release/ase"
+          if [ "$RUNNER_OS" = Windows ]; then executable="${executable}.exe"; fi
+          echo "ASE_QUALIFICATION_BINARY=$executable" >> "$GITHUB_ENV"
+      - name: Dependency graph
+        id: graph
+        run: python3 rust/qualification/graph.py "$ASE_QUALIFICATION_BINARY"
+      - name: Inventory policy
+        id: inventory_policy
+        run: python3 rust/qualification/inventory_policy.py "$ASE_QUALIFICATION_BINARY"
+      - name: Exposure and SLA
+        id: exposure
+        run: python3 rust/qualification/exposure.py "$ASE_QUALIFICATION_BINARY"
+      - name: Renovate integration
+        id: renovate
+        run: python3 rust/qualification/renovate.py "$ASE_QUALIFICATION_BINARY"
+      - name: API authorization and audit
+        id: api_audit
+        run: python3 rust/qualification/api_audit.py "$ASE_QUALIFICATION_BINARY"
+      - name: Evidence export
+        id: evidence_export
+        run: python3 rust/qualification/evidence_export.py "$ASE_QUALIFICATION_BINARY"
+      - name: Organization isolation
+        id: organizations
+        run: python3 rust/qualification/organizations.py "$ASE_QUALIFICATION_BINARY"
+      - name: Package behavior
+        id: package_behavior
+        run: python3 rust/qualification/package_behavior.py "$ASE_QUALIFICATION_BINARY"
+      - name: Database transfer
+        id: database_transfer
+        run: python3 rust/tests/fixtures/database_transfer.py "$ASE_QUALIFICATION_BINARY"
+      - name: Native installation, scheduled monitoring and service restart
+        id: native_install
+        run: |
+          args=()
+          if [ "$RUNNER_OS" = Linux ]; then args+=(--qualify-noble); fi
+          python3 rust/qualification/native_install.py "$ASE_QUALIFICATION_BINARY" \
+            --candidate-dir "$RUNNER_TEMP/ase-candidate" --verify-service "${args[@]}"
       - name: Verify catalog registration against local TLS fixtures
         if: runner.os == 'Linux'
         run: |
-          python3 rust/tests/fixtures/catalog_batch.py "target/ase-release-builds/$GITHUB_SHA/release/ase"
+          python3 rust/tests/fixtures/catalog_batch.py "$ASE_QUALIFICATION_BINARY"
 
       - name: Check out the previous revision for the native upgrade rehearsal
         id: previous
@@ -89,6 +159,7 @@ jobs:
           cargo +1.100.1 test --locked
 
       - name: Rehearse signed upgrade and restore on the native host
+        id: upgrade
         if: steps.previous.outcome == 'success'
         shell: bash
         working-directory: prior
@@ -96,7 +167,7 @@ jobs:
           ASE_PRIOR_REVISION: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           test "$(git rev-parse HEAD)" = "$ASE_PRIOR_REVISION"
-          test "$ASE_PRIOR_REVISION" != "$GITHUB_SHA"
+          test "$ASE_PRIOR_REVISION" != "$ASE_CANDIDATE_SHA"
           if [ "$RUNNER_OS" = "macOS" ]; then
             export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           elif [ "$RUNNER_OS" = "Windows" ]; then
@@ -106,4 +177,52 @@ jobs:
           openssl version | grep '^OpenSSL 3\.'
           python3 rust/qualification/release.py build "$RUNNER_TEMP/ase-prior"
           python3 ../rust/qualification/signed_upgrade.py \
-            "$RUNNER_TEMP/ase-prior" "$ASE_PRIOR_REVISION" "$RUNNER_TEMP/ase-candidate" "$GITHUB_SHA"
+            "$RUNNER_TEMP/ase-prior" "$ASE_PRIOR_REVISION" "$RUNNER_TEMP/ase-candidate" "$ASE_CANDIDATE_SHA"
+
+      - name: Record qualification evidence
+        if: always()
+        env:
+          ORGANIZATION: ${{ steps.organizations.outcome }}
+          INSTALL: ${{ steps.native_install.outcome }}
+          UPGRADE: ${{ steps.upgrade.outcome }}
+          QUALIFICATION: ${{ job.status }}
+          PROFILE: ${{ matrix.os }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ase-qualification"
+          receipt="$RUNNER_TEMP/ase-qualification/qualification.txt"
+          printf '%s\n' "commit=$ASE_CANDIDATE_SHA" "profile=$PROFILE" \
+            "run=$GITHUB_RUN_ID" "attempt=$GITHUB_RUN_ATTEMPT" "job=$QUALIFICATION" \
+            "organization=$ORGANIZATION" "install=$INSTALL" "test_signed_upgrade_restore=$UPGRADE" > "$receipt"
+          cat "$receipt" >> "$GITHUB_STEP_SUMMARY"
+          candidate="$RUNNER_TEMP/ase-candidate"
+          if [ -f "$candidate/release.json" ]; then
+            cp "$candidate"/release.json "$candidate"/build.cdx.json "$candidate"/*.sha256 "$RUNNER_TEMP/ase-qualification/"
+          fi
+      - name: Retain redacted qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qualification-${{ env.ASE_CANDIDATE_SHA }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ase-qualification
+          if-no-files-found: error
+          retention-days: 30
+
+  required:
+    name: A.S.E. required checks
+    if: always()
+    needs: [scope, legacy, check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful jobs for the classified change
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          LEGACY: ${{ needs.legacy.result }}
+          NATIVE: ${{ needs.check.result }}
+          EXPECT_NATIVE: ${{ needs.scope.outputs.native }}
+        run: |
+          printf '%s\n' "Scope: $SCOPE" "Legacy PHP: $LEGACY" "Native: $NATIVE (required: $EXPECT_NATIVE)"
+          test "$SCOPE" = success && test "$LEGACY" = success || exit 1
+          case "$EXPECT_NATIVE:$NATIVE" in
+            true:success|false:skipped) ;;
+            *) exit 1 ;;
+          esac

@@ -20,7 +20,11 @@ advisories can still affect the patched deployment.
 The application and distribution remediation contracts separately verify
 affected deployment, qualifying fixed deployment, advisory identity,
 and regression. Distribution fixtures cover dpkg packages on Debian 12
-and Ubuntu 22.04 with pinned Grype and current catalog evidence.
+and Ubuntu 22.04 and 24.04 with pinned Grype and current catalog evidence.
+A supported Ubuntu host can scan targets from other releases. The
+`dpkg_remediation_coverage` evaluation field describes the scanned
+distribution, and a supported release still requires the advisory and
+deployed package proof before closure.
 [Remediation fixtures](remediation.md) and [inventory qualification](validation.md).
 
 ## Mixed repositories and infrastructure

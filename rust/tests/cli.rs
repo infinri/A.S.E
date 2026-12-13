@@ -876,6 +876,7 @@ fn grype_matches_affected_debian_package_and_persists_provider_evidence() {
     let distro = std::env::var("ASE_TEST_GRYPE_DISTRO").unwrap_or_else(|_| "debian-12".into());
     let (distribution, release, advisory, default_fix) = match distro.as_str() {
         "debian-12" => ("debian", "12", "CVE-2024-2511", "3.0.14-1~deb12u1"),
+        "ubuntu-24.04" => ("ubuntu", "24.04", "CVE-2024-6119", "3.0.13-0ubuntu3.4"),
         "ubuntu-22.04" => ("ubuntu", "22.04", "CVE-2022-3602", "3.0.2-0ubuntu1.7"),
         _ => panic!("unsupported dpkg fixture"),
     };

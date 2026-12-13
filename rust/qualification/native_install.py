@@ -52,7 +52,34 @@ def wait_for_agent(service):
     raise RuntimeError(f"{service} did not start")
 
 
-def qualify(binary, root, offline, verify_service):
+def qualify_noble(root, profile, syft):
+    import tomllib
+
+    with profile.open("rb") as file:
+        providers = tomllib.load(file)["providers"]
+    fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/local_oci.py"
+    grype = profile.parent / providers["grype"]["executable"]
+    cache = profile.parent / providers["grype"]["db_cache"]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("ASE_TEST_")}
+    env.update(ASE_TEST_SYFT_EXE=str(syft), ASE_TEST_GRYPE_EXE=str(grype),
+               ASE_TEST_SYFT_SHA256=providers["syft"]["sha256"],
+               ASE_TEST_GRYPE_SHA256=providers["grype"]["sha256"],
+               ASE_TEST_GRYPE_CACHE=str(cache), ASE_TEST_GRYPE_DISTRO="ubuntu-24.04")
+    for label, version in (("affected", "3.0.13-0ubuntu3.3"), ("exact", "3.0.13-0ubuntu3.4"),
+                           ("later", "3.0.13-0ubuntu3.12")):
+        subprocess.run([sys.executable, fixture, root / label, "--distro", "ubuntu-24.04",
+                        "--openssl-version", version], check=True)
+    env["ASE_TEST_OCI_ARCHIVE"] = str(root / "affected/fixture.oci.tar")
+    for label, version in (("exact", "3.0.13-0ubuntu3.4"), ("later", "3.0.13-0ubuntu3.12")):
+        print(f"Qualify Noble SQLite deployed remediation and rollback: {label}", flush=True)
+        env.update(ASE_TEST_GRYPE_FIXED_OCI_ARCHIVE=str(root / label / "fixture.oci.tar"),
+                   ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION=version)
+        subprocess.run(["cargo", "+1.100.1", "test", "--locked", "--test", "cli",
+                        "grype_matches_affected", "--", "--ignored", "--test-threads=1"],
+                       check=True, env=env, timeout=900)
+
+
+def qualify(binary, root, offline, verify_service, noble=False):
     profile = root / "monitor.toml"
     env = dict(os.environ, ASE_CONFIG=str(profile))
 
@@ -85,6 +112,8 @@ def qualify(binary, root, offline, verify_service):
     if platform.system() == "Linux":
         subprocess.run([sys.executable, Path(__file__).with_name("private_registry.py"),
                         binary, "--syft", syft], check=True)
+    if noble:
+        qualify_noble(root, profile, syft)
     if platform.system() == "Windows":
         cache = root / "ase-grype-cache"
         if cache.is_dir():
@@ -153,6 +182,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--offline-fixture", type=Path)
     parser.add_argument("--verify-service", action="store_true")
+    parser.add_argument("--qualify-noble", action="store_true")
     parser.add_argument("--candidate-dir", type=Path)
     args = parser.parse_args()
     fixture = args.offline_fixture.resolve() if args.offline_fixture else None
@@ -186,4 +216,10 @@ if __name__ == "__main__":
         collectors = root / "install" / "rust" / "qualification"
         assert (collectors / "runtime_native_collect.py").is_file()
         assert (collectors / "runtime_php_release_index.json").is_file()
-        qualify(root / "install" / args.binary.name, root, offline, args.verify_service)
+            notice_dirs = {path.name for path in (install / "third-party").iterdir() if path.is_dir()}
+            libraries = [c for c in json.loads(sbom.read_bytes())["components"] if c["type"] == "library"]
+            missing = {c["purl"] for c in libraries if f'{c["name"]}-{c["version"]}' not in notice_dirs}
+            assert missing == set(candidate["components_without_notice_files"]), missing
+            assert notice_dirs <= {f'{c["name"]}-{c["version"]}' for c in libraries}
+            print(f"Verified manifest, checksum, SBOM and dependency notice inventory ({len(missing)} missing).", flush=True)
+        qualify(root / "install" / args.binary.name, root, offline, args.verify_service, args.qualify_noble)

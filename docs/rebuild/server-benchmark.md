@@ -126,3 +126,53 @@ packages = {"": app, **{"node_modules/" + k: {"name": k, "version": v} for k, v 
 Path("package.json").write_text(json.dumps(app))
 Path("package-lock.json").write_text(json.dumps({"name": app["name"], "lockfileVersion": 3, "packages": packages}))
 ```
+
+## Concurrent pilot capacity replay
+
+Run on the proposed isolated host with cgroup v2, a copy of the exact
+candidate, the pinned provider executables, and enough disk for a fresh
+Grype catalog copy per cold trial. Retain the candidate and binary SHA-256,
+CPU model, cgroup CPU and memory limits, swap, free disk, filesystem,
+provider versions, Grype database build and digest, and input manifests.
+Use the same relative inputs and catalog in the existing
+[direct provider comparison](competitors.md#commit-gate-against-direct-syft-and-grype).
+Use [Trivy](binary-inventory.md#reproduce-the-syft-and-trivy-comparison)
+on equivalent supported inputs with its own database pinned. Reuse the
+[Dependency-Track comparison](legacy-benchmark.md#historical-php-with-dependency-track)
+for the portfolio workflow and record which steps each product supports.
+
+For each of 1, 2 and 4 simultaneous workers, create a fresh SQLite
+profile inside a dedicated cgroup and register that many distinct copies of the
+same authorized input. Use `ase add PATH --monitor-local --owner NAME`.
+Save `ase schedule show --target ID` for each target before launching one
+`ase start --once` process per worker against the same profile. Save each
+worker report and exit status separately. Record start and end times with
+a monotonic clock. Compare the original schedule's `next_due_at` with the
+post-run `last_started_at` to measure queue lag at scheduler resolution.
+Count unique target IDs, completed attempts, errors and retries. Inspect
+`ase findings --target ID --provider grype` and compare advisory, namespace,
+and package identity to the direct run using `rust/bench/compare.py` on
+the documented Debian fixture. Record individual provider scan timings
+separately from worker wall time.
+
+Use one fresh cgroup per trial and place all measured workers and their
+children inside it. Sample the recursive process tree's aggregate RSS
+(the sum may double-count shared pages), `memory.current` and
+`memory.pressure` at a fixed interval. Retain `memory.peak`,
+`memory.events`, `cpu.stat` and disk headroom before and after. A cold
+catalog run requires a private copy with residency checked before the
+trial as above. Repeat with the same cache warmed and a fresh workspace
+to separate cache effects from database job reuse. Repeat each condition
+with the same inputs and record any timeout, OOM or resource throttling.
+
+Run the lifecycle in its own profile. Stage an affected observation, the
+fixed deployment, rollback and a provider-failure case. Record ownership,
+receiver-side alerts, time spent by the operator, elapsed machine timing,
+advisory disagreements, missing results, duplicate delivery keys and
+incorrect closures. Direct scanner agreement measures orchestration fidelity.
+Adjudicate disagreements against published advisory evidence and report
+unsupported portfolio operations separately.
+
+The existing single-job trials cannot establish concurrency capacity. Until
+the proposed host is measured, use one sequential worker for the isolated
+pilot and keep the supported concurrency limit and instance costs pending.

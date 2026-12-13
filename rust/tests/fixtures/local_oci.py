@@ -27,7 +27,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--openssl-version", default="3.0.11-1~deb12u2")
-    parser.add_argument("--distro", choices=("debian-12", "ubuntu-22.04"), default="debian-12")
+    parser.add_argument("--distro", choices=("debian-12", "ubuntu-22.04", "ubuntu-24.04"), default="debian-12")
     args = parser.parse_args()
     if not args.openssl_version or not all(
         char.isascii() and (char.isalnum() or char in ".+~:-")
@@ -38,6 +38,7 @@ def main():
 
     releases = {
         "debian-12": b'ID=debian\nVERSION_ID="12"\nNAME="Debian GNU/Linux"\n',
+        "ubuntu-24.04": b'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\nNAME="Ubuntu"\n',
         "ubuntu-22.04": b'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="22.04"\nNAME="Ubuntu"\n',
     }
     metadata = {
