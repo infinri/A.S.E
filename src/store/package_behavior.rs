@@ -310,13 +310,7 @@ type DigestPair = ([u8; 32], [u8; 32]);
 pub(crate) struct MatchCache(Mutex<HashMap<DigestPair, bool>>);
 
 impl MatchCache {
-    fn contains(
-        &self,
-        release: [u8; 32],
-        key: &(String, String, String),
-        raw: &[u8],
-    ) -> Result<bool> {
-        let id = (release, Sha256::digest(raw).into());
+    fn contains(&self, id: DigestPair, key: &(String, String, String), raw: &[u8]) -> Result<bool> {
         if let Some(found) = self.0.lock().unwrap().get(&id).copied() {
             return Ok(found);
         }
@@ -365,7 +359,7 @@ async fn correlate(
                 "i.id = h.snapshot_id AND i.target_id = h.target_id"
             };
             let mut query = QueryBuilder::new(
-                "SELECT t.id AS target_id,t.owner,i.id AS snapshot_id,o.id AS observation_id,i.raw,",
+                "SELECT t.id AS target_id,t.owner,i.id AS snapshot_id,o.id AS observation_id,i.digest,i.raw,",
             );
             query.push(context).push(" FROM inventory_heads h JOIN targets t ON t.id = h.target_id
                 JOIN inventory_snapshots i ON ").push(join)
@@ -373,10 +367,13 @@ async fn correlate(
             let mut rows = query.build().fetch($pool);
             while let Some(row) = rows.try_next().await? {
                 use sqlx::{FromRow, Row};
-                let raw: Vec<u8> = row.try_get("raw")?;
+                // All importers persist SHA-256 alongside the immutable snapshot bytes.
+                let digest: &[u8] = row.try_get("digest")?;
+                let digest = digest.try_into().context("invalid inventory digest")?;
+                let raw: &[u8] = row.try_get("raw")?;
                 let selection = Selection::from_row(&row)?;
                 out.selected_inventories += 1;
-                if cache.contains(release, &key, &raw)? {
+                if cache.contains((release, digest), &key, raw)? {
                     out.matched += 1;
                     out.deployed += u64::from(selection.context == "deployed");
                     if selection.target_id > after_target {
