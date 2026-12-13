@@ -363,8 +363,8 @@ async fn scan_grype(
         }
         id
     } else {
-        let snapshot = scan::require_snapshot(store, target).await?;
-        let mut report = scan::grype_report(store, &snapshot, exe, digest, cache).await?;
+        let (snapshot, raw) = scan::require_inventory(store, target).await?;
+        let mut report = scan::grype_report(raw, &snapshot, exe, digest, cache).await?;
         report["selection_generation"] = generation.into();
         store
             .publish_grype(

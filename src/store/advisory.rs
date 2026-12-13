@@ -123,6 +123,13 @@ impl AdvisoryStore<'_> {
         with_store!(self, store, store.current_snapshot(target).await)
     }
 
+    pub(crate) async fn current_inventory(
+        self,
+        target: i64,
+    ) -> Result<Option<(Snapshot, Vec<u8>)>> {
+        with_store!(self, store, store.current_inventory(target).await)
+    }
+
     pub async fn inventory_for_snapshot(self, snapshot: i64) -> Result<Vec<u8>> {
         with_store!(self, store, store.inventory_for_snapshot(snapshot).await)
     }

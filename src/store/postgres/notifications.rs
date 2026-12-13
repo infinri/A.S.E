@@ -5,7 +5,7 @@ use super::PostgresInventory;
 use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
-        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, MAX_DESTINATIONS,
+        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
         validate_destinations, validate_timestamp,
     },
 };
@@ -47,26 +47,13 @@ impl PostgresInventory {
         .bind(now)
         .execute(&mut *transaction)
         .await?;
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM notification_deliveries WHERE evaluation_id = $1",
+        let deliveries: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = $1",
         )
         .bind(evaluation)
-        .fetch_one(&mut *transaction)
-        .await?;
-        ensure!(
-            count <= MAX_DESTINATIONS as i64,
-            "an evaluation can have at most {MAX_DESTINATIONS} notification destinations"
-        );
-        let ids = sqlx::query_scalar::<_, i64>(
-            "SELECT delivery.id
-             FROM unnest($2::text[]) WITH ORDINALITY AS destination(name, ordinal)
-             JOIN notification_deliveries AS delivery ON delivery.destination = destination.name
-             WHERE delivery.evaluation_id = $1 ORDER BY destination.ordinal",
-        )
-        .bind(evaluation)
-        .bind(&destinations)
         .fetch_all(&mut *transaction)
         .await?;
+        let ids = delivery_ids(evaluation, &destinations, &deliveries)?;
         transaction.commit().await?;
         Ok(ids)
     }

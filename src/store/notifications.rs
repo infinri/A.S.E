@@ -59,6 +59,35 @@ pub struct DeliveryStatus {
     pub last_outcome: Option<String>,
 }
 
+// The evaluation lock (or SQLite write transaction) keeps this set stable
+// until commit. Check the cumulative cap before returning IDs in caller order.
+pub(super) fn delivery_ids(
+    evaluation: i64,
+    destinations: &[&str],
+    deliveries: &[(impl AsRef<[u8]>, i64)],
+) -> Result<Vec<i64>> {
+    ensure!(
+        !deliveries.is_empty(),
+        "evaluation {evaluation} does not exist"
+    );
+    ensure!(
+        deliveries.len() <= MAX_DESTINATIONS,
+        "an evaluation can have at most {MAX_DESTINATIONS} notification destinations"
+    );
+    let ids: std::collections::BTreeMap<_, _> = deliveries
+        .iter()
+        .map(|(name, id)| (name.as_ref(), *id))
+        .collect();
+    destinations
+        .iter()
+        .map(|name| {
+            ids.get(name.as_bytes())
+                .copied()
+                .context("notification destination was not persisted")
+        })
+        .collect()
+}
+
 impl Store {
     pub async fn enqueue_notification(
         &self,
@@ -73,40 +102,27 @@ impl Store {
             "at least one notification destination is required"
         );
         let mut transaction = self.pool.begin().await?;
-        let mut ids = Vec::with_capacity(destinations.len());
-        for destination in destinations {
-            sqlx::query(
-                "INSERT INTO notification_deliveries
-                   (evaluation_id, destination, queued_at, next_attempt_at)
-                 SELECT id, ?, ?, ? FROM advisory_evaluations WHERE id = ?
-                 ON CONFLICT (evaluation_id, destination) DO NOTHING",
-            )
-            .bind(destination)
-            .bind(now)
-            .bind(now)
-            .bind(evaluation_id)
-            .execute(&mut *transaction)
-            .await?;
-            let id = sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM notification_deliveries WHERE evaluation_id = ? AND destination = ?",
-            )
-            .bind(evaluation_id)
-            .bind(destination)
-            .fetch_optional(&mut *transaction)
-            .await?
-            .with_context(|| format!("evaluation {evaluation_id} does not exist"))?;
-            ids.push(id);
-        }
-        let count = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM notification_deliveries WHERE evaluation_id = ?",
+        let requested = serde_json::to_string(&destinations)?;
+        sqlx::query(
+            "INSERT INTO notification_deliveries
+                (evaluation_id, destination, queued_at, next_attempt_at)
+             SELECT e.id, d.value, ?, ? FROM advisory_evaluations e
+             CROSS JOIN json_each(?) d WHERE e.id = ? ORDER BY d.key
+             ON CONFLICT (evaluation_id, destination) DO NOTHING",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(requested)
+        .bind(evaluation_id)
+        .execute(&mut *transaction)
+        .await?;
+        let deliveries: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = ?",
         )
         .bind(evaluation_id)
-        .fetch_one(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await?;
-        ensure!(
-            count <= MAX_DESTINATIONS as i64,
-            "an evaluation can have at most {MAX_DESTINATIONS} notification destinations"
-        );
+        let ids = delivery_ids(evaluation_id, &destinations, &deliveries)?;
         transaction.commit().await?;
         Ok(ids)
     }
@@ -701,6 +717,30 @@ mod tests {
         assert_eq!(deliveries[0].finished_at, Some(101));
         assert_eq!(deliveries[1].state, "pending");
         assert_eq!(deliveries[1].next_attempt_at, Some(100));
+        assert_eq!(
+            store
+                .enqueue_notification(evaluation, &names(&["team-a", "team-b"]), 201)
+                .await?,
+            [ids[1], ids[0]]
+        );
+        let routes: Vec<_> = (0..super::MAX_DESTINATIONS)
+            .map(|i| format!("route-{i}"))
+            .collect();
+        assert!(
+            store
+                .enqueue_notification(evaluation, &routes, 202)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.notification_deliveries(evaluation).await?.len(), 2);
+        let remaining = &routes[..super::MAX_DESTINATIONS - 2];
+        assert_eq!(
+            store
+                .enqueue_notification(evaluation, remaining, 203)
+                .await?
+                .len(),
+            remaining.len()
+        );
         Ok(())
     }
 

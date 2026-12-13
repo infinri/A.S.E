@@ -64,7 +64,6 @@ use crate::discovery::SourceKind;
 use crate::inventory::{Inventory, parse_inventory};
 use crate::provider_setup::LocalProvider;
 use crate::providers::{AdvisoryProvider, Osv};
-use crate::scan::require_snapshot;
 use crate::schedule::ScheduleCommand;
 use crate::store::advisory::AdvisoryStore;
 use crate::store::{
@@ -1101,8 +1100,8 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
                 grype_sha256.as_deref(),
             )?;
             let cache = config.providers.grype_cache(grype_db_cache.as_deref())?;
-            let snapshot = require_snapshot(store, target).await?;
-            let report = scan::grype_report(store, &snapshot, grype, grype_sha256, cache).await?;
+            let (snapshot, raw) = scan::require_inventory(store, target).await?;
+            let report = scan::grype_report(raw, &snapshot, grype, grype_sha256, cache).await?;
             persist_scan(store, &snapshot, grype::NAME, report).await
         }
         Command::Scan(ScanArgs {
@@ -1230,24 +1229,18 @@ async fn run_inventory(command: Command, store: AdvisoryStore<'_>) -> Result<()>
             save_inventory(store, target, &raw, InventoryOrigin::Import, context).await
         }
         Command::Inventory { target, raw } => {
-            let snapshot = store.current_snapshot(target).await?.with_context(|| {
-                format!(
-                    "target {target} has no inventory; import a CycloneDX or SPDX 2.3 JSON file"
-                )
-            })?;
-            let input = store.inventory_for_snapshot(snapshot.id).await?;
+            let (snapshot, input) = scan::require_inventory(store, target).await?;
             print_inventory(snapshot, &input, raw)
         }
         Command::Coverage { target } => {
             let source = store.target_source(target).await?;
             let source_kind = discovery::registered_source(&source).map(|(kind, _)| kind.name());
-            let snapshot = store.current_snapshot(target).await?;
-            let osv = match &snapshot {
-                Some(snapshot) => {
-                    let raw = store.inventory_for_snapshot(snapshot.id).await?;
-                    scan::osv_eligibility(parse_inventory(&raw)?)
-                }
-                None => serde_json::json!({"status": "no_inventory"}),
+            let (snapshot, osv) = match store.current_inventory(target).await? {
+                Some((snapshot, raw)) => (
+                    Some(snapshot),
+                    scan::osv_eligibility(parse_inventory(&raw)?),
+                ),
+                None => (None, serde_json::json!({"status": "no_inventory"})),
             };
             print_json(&serde_json::json!({
                 "target": target,
