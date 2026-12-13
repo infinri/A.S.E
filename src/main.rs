@@ -704,10 +704,11 @@ async fn run(cli: Cli) -> Result<()> {
     if matches!(command, Command::RunRenovate(_)) {
         ensure!(cli.config.is_some(), "run-renovate requires --config");
     }
+    let env_profile = std::env::var_os("ASE_CONFIG").map(PathBuf::from);
     let implicit_profile = if cli.config.is_none()
         && cli.database.is_none()
-        && std::env::var_os("ASE_CONFIG").is_none()
-        && !std::path::Path::new("ase.db").try_exists()?
+        && env_profile.is_none()
+        && !input::entry_exists(std::path::Path::new("ase.db"))?
     {
         onboarding::default_profile()
     } else {
@@ -725,16 +726,12 @@ async fn run(cli: Cli) -> Result<()> {
         );
         return print_json(&onboarding::initialize(setup).await?);
     }
-    let profile = cli.config.or_else(|| {
-        cli.database
-            .is_none()
-            .then(|| std::env::var_os("ASE_CONFIG").map(PathBuf::from))
-            .flatten()
-    });
-    let profile = profile
-        .or_else(|| implicit_profile.filter(|path| path.is_file()))
-        .map(std::path::absolute)
-        .transpose()?;
+    let profile = match implicit_profile {
+        Some(path) if input::entry_exists(&path)? => Some(path),
+        _ if cli.database.is_some() => None,
+        _ => cli.config.or(env_profile),
+    };
+    let profile = profile.map(std::path::absolute).transpose()?;
     if let Command::Profile { command } = command {
         let path = profile
             .as_deref()

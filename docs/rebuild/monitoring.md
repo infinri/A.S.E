@@ -43,6 +43,9 @@ cache must already contain the supported Grype database layout. Grype
 validates catalog integrity and freshness when scanning. Setup with
 neither download consent nor archives initializes the database alone.
 Use an existing profile with `--config FILE` or `ASE_CONFIG`.
+If the selected default profile is inaccessible, a directory, or a broken
+link, A.S.E. stops before creating a working-directory database. Repair
+`~/.ase/monitor.toml` or select the intended profile explicitly.
 
 For server storage, choose `--driver postgresql`, `mysql`, or `mariadb`.
 Set `ASE_DATABASE_URL` in the process environment. Supply `--tls-ca PATH`
@@ -57,6 +60,12 @@ Other destination types and custom priority routes use the existing
 [notification configuration](notifications.md). OSV lookups and inventory
 uploads require separate permissions on the schedule and worker.
 `ase doctor` reports unresolved coverage and delivery issues.
+A provider's `report_issue: invalid` means the stored scan could not be
+interpreted. Run a new authorized scan. The `evaluation_issue` field
+distinguishes a missing evaluation (`missing`), a result that could not
+be decoded (`unreadable`), and a provider or scan ID that does not match
+(`scan_mismatch`). Confirm the selected inventory and evaluate the current
+scan again. Investigate recurring mismatches before relying on the result.
 
 ## Use the dashboard and API
 

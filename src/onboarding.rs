@@ -81,7 +81,7 @@ fn confirm(question: &str) -> Result<bool> {
 pub fn offer_setup(options: &mut Setup, profile: &Path) -> Result<()> {
     if io::stdin().is_terminal()
         && options.setup.is_none()
-        && !profile.try_exists()?
+        && !crate::input::entry_exists(profile)?
         && confirm(&format!(
             "Set up a monitoring profile at {}? [y/N]",
             profile.display()
@@ -114,7 +114,10 @@ pub fn offer_monitor(source: &str) -> Result<bool> {
 
 pub async fn initialize(options: &Setup) -> Result<Value> {
     let path = std::path::absolute(options.setup.as_ref().context("missing setup path")?)?;
-    ensure!(!path.try_exists()?, "the setup profile already exists");
+    ensure!(
+        !crate::input::entry_exists(&path)?,
+        "the setup profile already exists"
+    );
     let base = path
         .parent()
         .context("profile requires a parent directory")?;
@@ -342,7 +345,11 @@ pub async fn work(
             match result {
                 Ok(receipts) => crate::print_json(&receipts)?,
                 Err(error) => {
-                    eprintln!("Source enrollment failed: {error}");
+                    if root.is_some() {
+                        eprintln!("Source enrollment failed: {error:#}");
+                    } else {
+                        eprintln!("Source enrollment failed: {error}");
+                    }
                     clean = false;
                 }
             }

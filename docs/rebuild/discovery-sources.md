@@ -158,7 +158,9 @@ ase start --watch-root /srv/projects --poll-seconds 300
 ase start --watch-organization github:example-org --poll-seconds 600
 ```
 
-Local enrollment inspects immediate, non-hidden child directories for project markers such as Cargo.toml, package.json, composer.json, Dockerfile or .git. It skips symlink directories. Hosted enrollment reads catalog pages using the source credentials described above. Each batch preserves existing names, owners, schedules and inventory. A new target starts with registration only. Configure its assessment schedule and source permissions separately.
+Local enrollment inspects immediate, non-hidden child directories for project markers such as Cargo.toml, package.json, composer.json, Dockerfile or .git. It skips symlink directories. If the worker cannot inspect a project marker, it reports the path and leaves the entire local batch unregistered. Restore directory access and rerun `--once`, or let the continuous worker retry on its next catalog poll.
+
+Hosted enrollment reads catalog pages using the source credentials described above. Each batch preserves existing names, owners, schedules and inventory. A new target starts with registration only. Configure its assessment schedule and source permissions separately.
 
 ## Validation
 
