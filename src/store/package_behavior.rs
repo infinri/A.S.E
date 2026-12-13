@@ -8,9 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::QueryBuilder;
 
-use super::notifications::{
-    DeliveryLease, DeliveryOutcome, LEASE_SECONDS, MAX_ATTEMPTS, delivery_transition,
-};
+use super::notifications::{DeliveryLease, LEASE_SECONDS, MAX_ATTEMPTS, validate_timestamp};
 use crate::{Config, inventory::usable_purl, store::advisory::AdvisoryStore};
 
 #[derive(Clone, Copy, Deserialize, ValueEnum)]
@@ -691,10 +689,25 @@ pub async fn queue(
     )
 }
 
+pub(crate) fn authorized_routes<'a>(
+    destinations: &[String],
+    routes: &'a crate::config::NotificationRoutes,
+) -> Vec<(&'a str, &'a str)> {
+    routes
+        .iter()
+        .flat_map(|(owner, route)| {
+            route
+                .p1
+                .iter()
+                .filter(|destination| destinations.contains(destination))
+                .map(move |destination| (owner.as_str(), destination.as_str()))
+        })
+        .collect()
+}
+
 pub(crate) async fn claim(
     store: AdvisoryStore<'_>,
-    destinations: &[String],
-    routes: &crate::config::NotificationRoutes,
+    authorized_routes: &[(&str, &str)],
     at: i64,
 ) -> Result<Option<DeliveryLease>> {
     #[derive(sqlx::FromRow)]
@@ -706,16 +719,7 @@ pub(crate) async fn claim(
         idempotency_key: String,
         attempts: i32,
     }
-    let authorized_routes = routes
-        .iter()
-        .flat_map(|(owner, route)| {
-            route
-                .p1
-                .iter()
-                .filter(|destination| destinations.contains(destination))
-                .map(move |destination| (owner, destination))
-        })
-        .collect::<Vec<_>>();
+    validate_timestamp(at)?;
     if authorized_routes.is_empty() {
         return Ok(None);
     }
@@ -738,7 +742,7 @@ pub(crate) async fn claim(
                 .push(" OR d.lease_expires_at <= ").push_bind(at)
                 .push(") AND (");
             let mut slots = select.separated(" OR ");
-            for (owner, destination) in authorized_routes {
+            for &(owner, destination) in authorized_routes {
                 slots.push(if stringify!($driver) == "MySql" {
                     "(CAST(t.owner AS BINARY) = CAST("
                 } else {
@@ -786,36 +790,4 @@ pub(crate) async fn claim(
         }};
     }
     Ok(on_database!(store, claim))
-}
-
-pub(crate) async fn complete(
-    store: AdvisoryStore<'_>,
-    lease: &DeliveryLease,
-    at: i64,
-    outcome: DeliveryOutcome,
-) -> Result<bool> {
-    let (state, next, label) = delivery_transition(lease.attempt, at, outcome);
-    macro_rules! update {
-        ($pool:expr, $driver:ident) => {{
-            let mut update = QueryBuilder::new("UPDATE package_behavior_deliveries SET state = ");
-            update
-                .push_bind(state)
-                .push(",next_attempt_at = ")
-                .push_bind(next)
-                .push(",last_outcome = ")
-                .push_bind(label)
-                .push(",finished_at = ")
-                .push_bind(next.is_none().then_some(at))
-                .push(",lease_expires_at = NULL WHERE id = ")
-                .push_bind(lease.id)
-                .push(" AND state = 'leased' AND attempts = ")
-                .push_bind(lease.attempt)
-                .push(" AND lease_expires_at = ")
-                .push_bind(lease.expires_at)
-                .push(" AND lease_expires_at > ")
-                .push_bind(at);
-            update.build().execute($pool).await?.rows_affected() == 1
-        }};
-    }
-    Ok(on_database!(store, update))
 }

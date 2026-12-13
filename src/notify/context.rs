@@ -22,7 +22,29 @@ pub(super) struct FindingContext {
     dependency_path: Option<Vec<String>>,
 }
 
-pub(super) async fn findings_context(
+// One bounded sample per delivery run. Never cache errors or rendered provider payloads.
+#[derive(Default)]
+pub(super) struct FindingSample {
+    key: Option<(i64, i64)>,
+    findings: Vec<FindingContext>,
+}
+
+impl FindingSample {
+    pub(super) async fn get(
+        &mut self,
+        store: AdvisoryStore<'_>,
+        lease: &DeliveryLease,
+    ) -> Result<&[FindingContext]> {
+        let key = (lease.target_id, lease.evaluation_id);
+        if self.key != Some(key) {
+            self.findings = findings_context(store, lease).await?;
+            self.key = Some(key);
+        }
+        Ok(&self.findings)
+    }
+}
+
+async fn findings_context(
     store: AdvisoryStore<'_>,
     lease: &DeliveryLease,
 ) -> Result<Vec<FindingContext>> {
@@ -257,6 +279,7 @@ mod tests {
                 None,
             )
             .await?;
+        let mut sample = FindingSample::default();
         let mut lease = DeliveryLease {
             id: 1,
             destination: "route".into(),
@@ -267,13 +290,16 @@ mod tests {
             idempotency_key: "test".into(),
             urgent_priority: Some(2),
         };
-        let findings = findings_context((&store).into(), &lease).await?;
+        let findings = sample.get((&store).into(), &lease).await?;
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].published_fix.as_deref(), Some("1.0.1"));
         assert_eq!(findings[0].dependency_relationship, "direct");
         assert!(findings[1].published_fix.is_none());
+        lease.destination = "another".into();
+        let address = findings.as_ptr();
+        assert_eq!(sample.get((&store).into(), &lease).await?.as_ptr(), address);
         lease.target_id = other;
-        assert!(findings_context((&store).into(), &lease).await?.is_empty());
+        assert!(sample.get((&store).into(), &lease).await?.is_empty());
         let report = json!({"status":"provider_report","provider_report":{"findings":[{
             "vulnerability":{"id":"CVE-2026-12345","fix":{"state":"fixed","versions":["1.0.2"]}},
             "artifact":{"purl":purl}, "match_types":["exact-direct-match"]
@@ -301,7 +327,7 @@ mod tests {
                 None,
             )
             .await?;
-        let findings = findings_context((&store).into(), &lease).await?;
+        let findings = sample.get((&store).into(), &lease).await?;
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].published_fix.as_deref(), Some("1.0.2"));
         Ok(())

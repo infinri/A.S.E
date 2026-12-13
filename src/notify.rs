@@ -3,7 +3,7 @@ mod email;
 
 use std::collections::BTreeMap;
 
-use self::context::{findings_context, report_context_unavailable};
+use self::context::{FindingSample, report_context_unavailable};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 
 use crate::store::{
     advisory::AdvisoryStore,
-    notifications::{DeliveryLease, DeliveryOutcome, is_destination_name},
+    notifications::{
+        DeliveryLease, DeliveryOutcome, MAX_DESTINATIONS, MAX_RETRY_AFTER_SECONDS,
+        NotificationKind, is_destination_name,
+    },
 };
 
 enum HttpProvider {
@@ -132,12 +135,6 @@ fn notification_priority(lease: &DeliveryLease) -> Option<&'static str> {
         Some(1) => Some("P1"),
         _ => None,
     }
-}
-
-#[derive(Clone, Copy)]
-enum NotificationKind {
-    Advisory,
-    PackageBehavior,
 }
 
 fn evaluation_subject(lease: &DeliveryLease, kind: NotificationKind) -> String {
@@ -277,7 +274,10 @@ pub async fn deliver<'a>(
     names: Vec<String>,
     limit: u8,
 ) -> Result<DeliverySummary> {
-    ensure!(names.len() <= 64, "at most 64 destinations may be selected");
+    ensure!(
+        names.len() <= MAX_DESTINATIONS,
+        "at most {MAX_DESTINATIONS} destinations may be selected"
+    );
     let mut http_client = None;
     let mut blocked_destinations = Vec::new();
     let mut endpoints = BTreeMap::new();
@@ -300,6 +300,9 @@ pub async fn deliver<'a>(
 
     let allowed = endpoints.keys().cloned().collect::<Vec<_>>();
     let store = store.into();
+    let routes =
+        crate::store::package_behavior::authorized_routes(&allowed, &config.notification_routes);
+    let mut sample = FindingSample::default();
     let mut attempts = Vec::new();
     for slot in 0..limit {
         use crate::store::package_behavior;
@@ -320,8 +323,7 @@ pub async fn deliver<'a>(
             let lease = match kind {
                 NotificationKind::Advisory => store.claim_notification(at, &allowed).await?,
                 NotificationKind::PackageBehavior => {
-                    package_behavior::claim(store, &allowed, &config.notification_routes, at)
-                        .await?
+                    package_behavior::claim(store, &routes, at).await?
                 }
             };
             if let Some(lease) = lease {
@@ -337,8 +339,8 @@ pub async fn deliver<'a>(
             PreparedDestination::Http(client, provider, endpoint, include_findings) => {
                 let mut payload = provider.payload(&lease, kind);
                 if *include_findings && matches!(kind, NotificationKind::Advisory) {
-                    match findings_context(store, &lease).await {
-                        Ok(findings) => provider.enrich(&mut payload, &findings),
+                    match sample.get(store, &lease).await {
+                        Ok(findings) => provider.enrich(&mut payload, findings),
                         Err(_) => report_context_unavailable(provider, &mut payload),
                     }
                 }
@@ -347,12 +349,9 @@ pub async fn deliver<'a>(
             PreparedDestination::Email(destination) => destination.send(&lease, kind).await,
         };
         let at = crate::runtime::unix_seconds()?;
-        let applied = match kind {
-            NotificationKind::Advisory => store.complete_notification(&lease, at, outcome).await?,
-            NotificationKind::PackageBehavior => {
-                package_behavior::complete(store, &lease, at, outcome).await?
-            }
-        };
+        let applied = store
+            .complete_notification(kind, &lease, at, outcome)
+            .await?;
         let status = match (applied, outcome) {
             (true, DeliveryOutcome::Delivered) => "delivered",
             (true, DeliveryOutcome::Retry { .. }) => "retryable_failure",
@@ -406,14 +405,14 @@ async fn send_http(
 fn retry_after(header: Option<&reqwest::header::HeaderValue>) -> Option<u32> {
     let value = header?.to_str().ok()?;
     if let Ok(seconds) = value.parse::<u64>() {
-        return Some(seconds.min(3600) as u32);
+        return Some(seconds.min(u64::from(MAX_RETRY_AFTER_SECONDS)) as u32);
     }
     let due = chrono::DateTime::parse_from_rfc2822(value)
         .ok()?
         .timestamp();
     Some(
         due.saturating_sub(crate::runtime::unix_seconds().ok()?)
-            .clamp(0, 3600) as u32,
+            .clamp(0, i64::from(MAX_RETRY_AFTER_SECONDS)) as u32,
     )
 }
 
