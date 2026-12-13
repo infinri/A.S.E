@@ -132,30 +132,22 @@ impl MysqlInventory {
         lock_target(&mut transaction, target).await?;
         if let Some(lease) = lease {
             super::schedule::require_active_lease(&mut transaction, target, lease).await?;
-            if let Some(expected) = lease.grype_selection_generation {
-                let selected: i64 = sqlx::query_scalar(
-                    "SELECT selection_generation FROM inventory_heads WHERE target_id = ?",
-                )
-                .bind(target)
-                .fetch_one(&mut *transaction)
-                .await?;
-                ensure!(
-                    selected == expected,
-                    "inventory selection changed during Grype evaluation"
-                );
-            }
         }
+        let generation = lease.and_then(|l| l.grype_selection_generation);
         let result = sqlx::query(
             "INSERT INTO advisory_evaluations (scan_id, report)
              SELECT scan.id, ? FROM provider_scans AS scan
              JOIN inventory_heads AS head ON head.target_id = ?
              WHERE scan.id = ? AND scan.snapshot_id = head.snapshot_id AND scan.observation_id = head.observation_id
+               AND (? IS NULL OR head.selection_generation = ?)
                AND NOT EXISTS (
                  SELECT 1 FROM provider_scans AS newer WHERE newer.observation_id = scan.observation_id
                    AND newer.provider = scan.provider AND newer.id > scan.id
                )
                AND ? = (SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = scan.id)",
-        ).bind(report).bind(target).bind(scan.id).bind(previous).execute(&mut *transaction).await?;
+        ).bind(report).bind(target).bind(scan.id)
+        .bind(generation).bind(generation).bind(previous)
+        .execute(&mut *transaction).await?;
         ensure!(
             result.rows_affected() == 1,
             "inventory, scan or evaluation changed during lookup; run evaluate again"

@@ -127,24 +127,14 @@ impl PostgresInventory {
         lock_target(&mut transaction, target).await?;
         if let Some(lease) = lease {
             super::schedule::require_active_lease(&mut transaction, target, lease).await?;
-            if let Some(expected) = lease.grype_selection_generation {
-                let selected: i64 = sqlx::query_scalar(
-                    "SELECT selection_generation FROM inventory_heads WHERE target_id = $1",
-                )
-                .bind(target)
-                .fetch_one(&mut *transaction)
-                .await?;
-                ensure!(
-                    selected == expected,
-                    "inventory selection changed during Grype evaluation"
-                );
-            }
         }
+        let generation = lease.and_then(|l| l.grype_selection_generation);
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO advisory_evaluations (scan_id, report)
              SELECT scan.id, $4 FROM provider_scans AS scan
              JOIN inventory_heads AS head ON head.target_id = $1
              WHERE scan.id = $2 AND scan.snapshot_id = head.snapshot_id AND scan.observation_id = head.observation_id
+               AND ($5::bigint IS NULL OR head.selection_generation = $5)
                AND NOT EXISTS (
                    SELECT 1 FROM provider_scans AS newer WHERE newer.observation_id = scan.observation_id
                      AND newer.provider = scan.provider AND newer.id > scan.id
@@ -152,7 +142,7 @@ impl PostgresInventory {
                AND $3 = (SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = scan.id)
              RETURNING id",
         )
-        .bind(target).bind(scan.id).bind(previous).bind(report)
+        .bind(target).bind(scan.id).bind(previous).bind(report).bind(generation)
         .fetch_optional(&mut *transaction).await?
         .context("inventory, scan or evaluation changed during lookup; run evaluate again")?;
         let mut names = Vec::with_capacity(evidence.matches.len());

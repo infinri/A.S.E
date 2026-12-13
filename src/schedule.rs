@@ -322,18 +322,23 @@ async fn scan_grype(
         .selection_generation(target)
         .await?
         .context("Grype requires a selected inventory")?;
-    let snapshot = scan::require_snapshot(store, target).await?;
     let previous = store
         .latest_scan(target, Some(grype::NAME))
         .await?
-        .filter(|scan| {
-            scan.snapshot_id == snapshot.id && scan.provenance.id == snapshot.provenance.id
-        });
+        .filter(|scan| scan.current_inventory && scan.current_provenance);
     let mut reusable = None;
     if let Some(previous) = &previous {
-        let report: serde_json::Value = serde_json::from_slice(&previous.report)?;
-        if report["selection_generation"].as_i64() == Some(generation)
-            && report["provider_sha256"].as_str() == Some(digest)
+        // Ignore the findings until the cache key matches. Legacy reports may lack either field.
+        #[derive(serde::Deserialize)]
+        struct CacheKey {
+            #[serde(default)]
+            selection_generation: serde_json::Value,
+            #[serde(default)]
+            provider_sha256: serde_json::Value,
+        }
+        let key: CacheKey = serde_json::from_slice(&previous.report)?;
+        if key.selection_generation.as_i64() == Some(generation)
+            && key.provider_sha256.as_str() == Some(digest)
         {
             let saved = grype_remediation::read_report(&previous.report)?;
             if grype_remediation::require_current_catalog(
@@ -358,6 +363,7 @@ async fn scan_grype(
         }
         id
     } else {
+        let snapshot = scan::require_snapshot(store, target).await?;
         let mut report = scan::grype_report(store, &snapshot, exe, digest, cache).await?;
         report["selection_generation"] = generation.into();
         store
@@ -557,6 +563,31 @@ mod tests {
                 .is_err()
         );
         let current = store.selection_generation(target).await?;
+        // Reselecting the same observation must not make a stale evaluation valid.
+        let scan = store
+            .latest_scan(target, Some(crate::grype::NAME))
+            .await?
+            .unwrap();
+        assert_eq!(scan.id, first);
+        let evidence = || crate::store::lifecycle::EvaluationEvidence {
+            grype_rollbacks: &[],
+            matches: &[],
+            queried_purls: None,
+            routing: None,
+        };
+        let mut evaluating = lease.clone();
+        evaluating.grype_selection_generation = Some(generation);
+        assert!(
+            store
+                .record_evaluation(target, &scan, 0, b"{}", evidence(), Some(&evaluating))
+                .await
+                .is_err()
+        );
+        assert_eq!(store.evaluation_generation(first).await?, 0);
+        evaluating.grype_selection_generation = current;
+        store
+            .record_evaluation(target, &scan, 0, b"{}", evidence(), Some(&evaluating))
+            .await?;
         assert!(store.pause_evaluation_schedule(target).await?);
         assert!(
             store
