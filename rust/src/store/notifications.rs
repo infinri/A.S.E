@@ -430,6 +430,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ticket_selection_uses_target_destination_and_cursor() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("ase.db")).await?;
+        let (target, evaluation) = evaluation(&store).await?;
+        let insert = "INSERT INTO advisory_occurrences
+            (target_id, provider, purl, advisory_id, state,
+             first_evaluation_id, last_match_evaluation_id, state_evaluation_id)
+            VALUES (?, 'OSV', 'pkg:npm/example@1', ?, 'observed', ?, ?, ?) RETURNING id";
+        let mut ids = Vec::new();
+        for (advisory, destination, priority) in [
+            ("TEST-1", "ticketing", 2),
+            ("TEST-2", "other", 1),
+            ("TEST-3", "ticketing", 1),
+        ] {
+            let id: i64 = sqlx::query_scalar(insert)
+                .bind(target)
+                .bind(advisory)
+                .bind(evaluation)
+                .bind(evaluation)
+                .bind(evaluation)
+                .fetch_one(&store.pool)
+                .await?;
+            sqlx::query("INSERT INTO notification_watermarks VALUES (?, ?, ?)")
+                .bind(id)
+                .bind(destination)
+                .bind(priority)
+                .execute(&store.pool)
+                .await?;
+            ids.push(id);
+        }
+        let advisory = AdvisoryStore::from(&store);
+        assert_eq!(
+            advisory
+                .routed_occurrences(target, "ticketing", 0, 1)
+                .await?,
+            vec![(ids[0], 2)]
+        );
+        assert_eq!(
+            advisory
+                .routed_occurrences(target, "ticketing", ids[0], 100)
+                .await?,
+            vec![(ids[2], 1)]
+        );
+        assert!(
+            advisory
+                .routed_occurrences(target + 1, "ticketing", 0, 100)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn routing_migration_preserves_an_existing_retry() -> Result<()> {
         use std::borrow::Cow;
 

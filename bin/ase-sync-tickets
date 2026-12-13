@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Reconcile one authorized ASE ticket route against GitHub, Jira or Linear."""
+import argparse
+import base64
+from contextlib import ExitStack, closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tomllib
+from urllib.error import HTTPError, URLError
+from urllib.request import (
+    HTTPRedirectHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
+from uuid import UUID
+
+
+class TicketError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise TicketError(message)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+class Http:
+    def __init__(self, authorization):
+        self.headers = {
+            "Authorization": authorization,
+            "Accept": "application/json",
+            "User-Agent": "ase-ticket-sync",
+        }
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def request(self, method, url, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        request = Request(url, data=data, headers=self.headers, method=method)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with self.opener.open(request, timeout=20) as response:
+                raw = response.read(1024 * 1024 + 1)
+                require(len(raw) <= 1024 * 1024, "Tracker response exceeded its size limit")
+                return json.loads(raw) if raw else {}
+        except HTTPError as error:
+            raise TicketError(f"Tracker returned HTTP {error.code}") from None
+        except (OSError, URLError, ValueError):
+            raise TicketError("Tracker request did not return a usable response") from None
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def secret(name):
+    require(matches(r"[A-Z][A-Z0-9_]{0,127}", name), "Invalid credential environment variable")
+    value = os.environ.get(name, "")
+    require(matches(r"[!-~]{1,8192}", value), "Missing or invalid tracker credential")
+    return value
+
+
+def safe(value):
+    return re.sub(r"[^a-zA-Z0-9@:/+._%~-]", " ", str(value))[:240]
+
+
+def marker_line(marker):
+    return f"ASE binding: {marker}"
+
+
+class GitHub:
+    def __init__(self, route, token):
+        self.repo = route["repository"]
+        require(matches(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", self.repo), "Invalid repository")
+        self.repo_url = f"https://api.github.com/repos/{self.repo}"
+        self.issues = f"{self.repo_url}/issues"
+        self.http = Http(f"Bearer {token}")
+
+    def create(self, title, body, marker):
+        issue = self.http.request("POST", self.issues, {
+            "title": title, "body": f"{body}\n\n{marker_line(marker)}",
+        })
+        return str(issue["number"])
+
+    def get(self, issue, marker):
+        require(matches(r"[1-9][0-9]{0,18}", issue), "Invalid GitHub issue number")
+        entry = self.http.request("GET", f"{self.issues}/{issue}")
+        require(
+            str(entry.get("number")) == issue and
+            entry.get("repository_url", "").lower() == self.repo_url.lower() and
+            "pull_request" not in entry and
+            marker_line(marker) in (entry.get("body") or "").splitlines(),
+            "GitHub issue does not match the configured repository and binding",
+        )
+        return entry["state"]
+
+    def transition(self, issue, marker, closed):
+        state = "closed" if closed else "open"
+        if self.get(issue, marker) != state:
+            self.http.request("PATCH", f"{self.issues}/{issue}", {
+                "state": state, "state_reason": "completed" if closed else "reopened",
+            })
+            require(self.get(issue, marker) == state, "GitHub did not confirm the requested state")
+
+
+class Jira:
+    def __init__(self, route, token):
+        host = route["host"]
+        self.project = route["project"]
+        require(matches(r"[a-z0-9][a-z0-9-]*\.atlassian\.net", host), "Invalid Jira Cloud tenant")
+        require(matches(r"[A-Z][A-Z0-9]{0,31}", self.project), "Invalid Jira project key")
+        names = ("issue_type", "closed_transition", "reopened_transition", "closed_state", "reopened_state")
+        require(all(matches(r"[1-9][0-9]{0,18}", route.get(name)) for name in names), "Jira mappings must be numeric IDs")
+        require(route["closed_state"] != route["reopened_state"], "Jira workflow states must differ")
+        self.route = route
+        self.issues = f"https://{host}/rest/api/3/issue"
+        user = secret(route["user_env"])
+        require(":" not in user, "Invalid Jira account email")
+        auth = base64.b64encode(f"{user}:{token}".encode()).decode()
+        self.http = Http(f"Basic {auth}")
+
+    def create(self, title, body, marker):
+        description = {"version": 1, "type": "doc", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": line}]}
+            for line in body.splitlines() if line
+        ]}
+        issue = self.http.request("POST", self.issues, {"fields": {
+            "project": {"key": self.project}, "issuetype": {"id": self.route["issue_type"]},
+            "summary": title, "description": description, "labels": [marker],
+        }})
+        return issue["key"]
+
+    def get(self, issue, marker):
+        require(matches(re.escape(self.project) + r"-[1-9][0-9]{0,18}", issue), "Invalid Jira issue key")
+        entry = self.http.request("GET", f"{self.issues}/{issue}?fields=project,labels,status")
+        fields = entry["fields"]
+        require(
+            entry["key"] == issue and fields["project"]["key"] == self.project and
+            marker in fields["labels"],
+            "Jira issue does not match the configured project and binding",
+        )
+        return fields["status"]["id"]
+
+    def transition(self, issue, marker, closed):
+        mode = "closed" if closed else "reopened"
+        state = self.route[f"{mode}_state"]
+        if self.get(issue, marker) == state:
+            return
+        url = f"{self.issues}/{issue}/transitions"
+        transition_id = self.route[f"{mode}_transition"]
+        allowed = self.http.request("GET", url)["transitions"]
+        require(
+            any(item["id"] == transition_id and item["to"]["id"] == state for item in allowed),
+            "Jira workflow does not allow the configured transition from this state",
+        )
+        self.http.request("POST", url, {"transition": {"id": transition_id}})
+        require(self.get(issue, marker) == state, "Jira did not confirm the requested state")
+
+
+class Linear:
+    def __init__(self, route, token):
+        self.team = str(UUID(route["team"]))
+        self.closed = str(UUID(route["closed_state"]))
+        self.reopened = str(UUID(route["reopened_state"]))
+        require(self.closed != self.reopened, "Linear workflow states must differ")
+        self.http = Http(token)
+
+    def graphql(self, query, variables):
+        result = self.http.request("POST", "https://api.linear.app/graphql", {
+            "query": query, "variables": variables,
+        })
+        require(not result.get("errors") and isinstance(result.get("data"), dict), "Linear rejected the GraphQL request")
+        return result["data"]
+
+    def create(self, title, body, marker):
+        result = self.graphql(
+            "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id } } }",
+            {"input": {"teamId": self.team, "title": title,
+                       "description": f"{body}\n\n{marker_line(marker)}"}},
+        )["issueCreate"]
+        require(result["success"], "Linear did not confirm issue creation")
+        return str(UUID(result["issue"]["id"]))
+
+    def get(self, issue, marker):
+        require(str(UUID(issue)) == issue, "Invalid Linear issue ID")
+        value = self.graphql(
+            "query($id: String!) { issue(id: $id) { id description team { id } state { id } } }",
+            {"id": issue},
+        )["issue"]
+        require(
+            value["id"] == issue and value["team"]["id"] == self.team and
+            marker_line(marker) in (value["description"] or "").splitlines(),
+            "Linear issue does not match the configured team and binding",
+        )
+        return value["state"]["id"]
+
+    def transition(self, issue, marker, closed):
+        state = self.closed if closed else self.reopened
+        if self.get(issue, marker) == state:
+            return
+        result = self.graphql(
+            "mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }",
+            {"id": issue, "input": {"stateId": state}},
+        )["issueUpdate"]
+        require(result["success"] and self.get(issue, marker) == state, "Linear did not confirm the requested state")
+
+
+def candidate_batch(args, route, after):
+    command = [args.ase, "--config", args.profile, "ticket-candidates",
+               "--target", str(route["target"]), "--destination", route["destination"],
+               "--after", str(after)]
+    result = subprocess.run(command, capture_output=True, timeout=60, check=True)
+    return json.loads(result.stdout)
+
+
+def binding(installation, route, source, row):
+    platform = route["provider"]
+    remote = {
+        "github": ("repository",),
+        "jira": ("host", "project"),
+        "linear": ("team",),
+    }[platform]
+    scope = [str(route[key]).lower() for key in remote]
+    identity = [
+        installation, platform, scope, route["target"], route["destination"], source,
+        row["id"], row["provider"], row["purl"], row["advisory_id"],
+    ]
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return "ase-ticket-" + digest[:48]
+
+
+def reconcile(db, adapter, marker, occurrence, priority, adopt=None):
+    existing = db.execute("SELECT remote_id, applied_episode FROM tickets WHERE binding = ?", (marker,)).fetchone()
+    evidence = occurrence.get("remediation_status")
+    if adopt is not None:
+        require(existing is not None and existing[0] is None, "Adoption requires an unresolved creation reservation")
+        adapter.get(adopt, marker)
+        with db:
+            db.execute("UPDATE tickets SET remote_id = ? WHERE binding = ?", (adopt, marker))
+        return "adopted"
+    if existing is not None:
+        if existing[0] is None:
+            return "creation_uncertain"
+        episode = occurrence.get("latest_remediation_id")
+        if evidence in ("resolved", "reopened") and episode and existing[1] != episode:
+            adapter.transition(existing[0], marker, evidence == "resolved")
+            with db:
+                db.execute("UPDATE tickets SET applied_episode = ? WHERE binding = ?", (episode, marker))
+            return evidence
+        return "unchanged"
+    if occurrence["state"] != "observed" or occurrence.get("active_exception_id") or evidence == "resolved":
+        return "ineligible"
+
+    # Persist before issuing POST. A lost response or interrupted process must
+    # never cause a blind second POST. A verified operator adoption can recover it.
+    with db:
+        claim = db.execute("INSERT OR IGNORE INTO tickets(binding) VALUES (?)", (marker,))
+    if not claim.rowcount:
+        return "creation_uncertain"
+    advisory, purl = safe(occurrence["advisory_id"]), safe(occurrence["purl"])
+    title = f"[ASE {priority}] {advisory}: {purl}"[:220]
+    body = (
+        f"Advisory {advisory}\nPackage `{purl}`\n"
+        f"ASE occurrence {occurrence['id']}\nEvaluation {occurrence['last_match_evaluation_id']}"
+    )
+    issue = adapter.create(title, body, marker)
+    adapter.get(issue, marker)
+    with db:
+        db.execute("UPDATE tickets SET remote_id = ? WHERE binding = ?", (issue, marker))
+    return "created"
+
+
+def run(args):
+    route = tomllib.loads(Path(args.route).read_text(encoding="utf-8"))
+    require(isinstance(route["target"], int) and route["target"] > 0, "Route needs a positive ASE target")
+    require(matches(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", route["destination"]), "Invalid route destination")
+    installation = str(UUID(route.pop("installation")))
+    platform = route["provider"]
+    adapter_type = {"github": GitHub, "jira": Jira, "linear": Linear}[platform]
+    adapter = adapter_type(route, secret(route["token_env"])) if args.apply else None
+    require(args.adopt is None or args.apply, "Adoption needs --apply")
+    after = 0
+    found_adoption = False
+    errors = 0
+    with ExitStack() as resources:
+        state = None
+        if args.apply:
+            os.umask(0o077)
+            path = Path(args.state)
+            require(path.parent.is_dir(), "Create a private ticket state directory first")
+            lock_path = path.with_name(path.name + ".lock")
+            require(not path.is_symlink() and not lock_path.is_symlink(), "Ticket state cannot be a symbolic link")
+            # Use a second SQLite file so the process lock cannot roll back a
+            # creation reservation when the remote response is lost.
+            lock = resources.enter_context(closing(sqlite3.connect(lock_path, timeout=0)))
+            try:
+                lock.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError:
+                raise TicketError("Another ticket reconciler holds this state lock") from None
+            state = resources.enter_context(closing(sqlite3.connect(path)))
+            state.execute(
+                "CREATE TABLE IF NOT EXISTS tickets("
+                "binding TEXT PRIMARY KEY, remote_id TEXT, applied_episode INTEGER)"
+            )
+        while True:
+            batch = candidate_batch(args, route, after)
+            for item in batch["candidates"]:
+                row = item["occurrence"]
+                marker = binding(installation, route, batch["source"], row)
+                if args.adopt and str(row["id"]) != args.adopt[0]:
+                    continue
+                try:
+                    status = "preview"
+                    if adapter is not None:
+                        # Confirm this occurrence again immediately before remote changes.
+                        latest = candidate_batch(args, route, row["id"] - 1)
+                        selected = next((c for c in latest["candidates"] if c["occurrence"]["id"] == row["id"]), None)
+                        require(selected == item and latest["source"] == batch["source"], "ASE evidence changed; reconcile again")
+                        status = reconcile(state, adapter, marker, row, item["priority"], args.adopt[1] if args.adopt else None)
+                    print(json.dumps({"occurrence": row["id"], "binding": marker, "status": status}))
+                    errors += status == "creation_uncertain"
+                    found_adoption |= bool(args.adopt)
+                except (TicketError, KeyError, TypeError, ValueError) as error:
+                    message = str(error) if isinstance(error, TicketError) else "Unexpected tracker data"
+                    print(json.dumps({"occurrence": row["id"], "binding": marker, "error": message}))
+                    errors += 1
+            if batch["next_after"] is None or found_adoption:
+                break
+            after = batch["next_after"]
+    require(args.adopt is None or found_adoption, "Selected occurrence was not adopted")
+    return bool(errors)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ase", default="ase")
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--route", required=True)
+    parser.add_argument("--state", required=True)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--adopt", nargs=2, metavar=("OCCURRENCE", "REMOTE_ID"))
+    try:
+        return run(parser.parse_args())
+    except (TicketError, OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
+        message = str(error) if isinstance(error, TicketError) else "Unable to load route, state, or ASE candidates"
+        print(message, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

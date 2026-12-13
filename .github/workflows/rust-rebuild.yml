@@ -48,6 +48,7 @@ jobs:
       - name: Validate qualification scripts and packaged operator guides
         run: |
           python3 -m compileall -q rust/qualification
+          python3 rust/qualification/ticket_sync_test.py
           python3 rust/qualification/package_guides.py
       - name: Validate the standalone Compose plan
         env:

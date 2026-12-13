@@ -249,3 +249,81 @@ Only change ticket state after checking for a verified remediation or
 reopening episode. Preserve detection, ownership, fix evidence, deployment
 identity and timestamps for audit. A missing finding or failed scan supplies
 no closure evidence. Jira and Linear mappings are for an external relay.
+
+## Scheduled native ticket reconciliation
+
+Run the packaged `bin/ase-sync-tickets` helper with Python 3.11 or later
+after the ASE worker or from a timer. Use one private state database and
+one route file per scheduled tracker destination. The helper reads exact
+P0/P1 occurrence routing evidence saved for a target and an existing
+notification destination. Select a destination that receives only P0 if
+you want P0-only tickets. It uses the local ASE command for selection,
+including when ASE itself runs on a server database.
+
+Example route for GitHub Issues:
+
+```toml
+installation = "a06f3353-68e8-4d9f-b97e-066a702f23c0"
+target = 1
+destination = "security"
+provider = "github"
+repository = "example/security-triage"
+token_env = "ASE_GITHUB_TICKET_TOKEN"
+```
+
+Assign your own stable UUID to the installation. Use a dedicated token
+with write access for issues in the configured repository. For Jira Cloud,
+replace the provider-specific fields with the following:
+
+```toml
+provider = "jira"
+host = "example.atlassian.net"
+project = "SEC"
+issue_type = "10001"
+closed_transition = "31"
+reopened_transition = "41"
+closed_state = "10003"
+reopened_state = "10000"
+user_env = "ASE_JIRA_TICKET_EMAIL"
+token_env = "ASE_JIRA_TICKET_TOKEN"
+```
+
+Use the actual issue type, transition and status IDs from the project
+workflow. The configured transition must be available from the issue's
+current status and lead to the configured destination status. For Linear,
+use a dedicated personal API key allowed to create and update issues on
+the selected team:
+
+```toml
+provider = "linear"
+team = "11111111-1111-4111-8111-111111111111"
+closed_state = "22222222-2222-4222-8222-222222222222"
+reopened_state = "33333333-3333-4333-8333-333333333333"
+token_env = "ASE_LINEAR_TICKET_TOKEN"
+```
+
+Use the actual Linear team and workflow state UUIDs. The helper rejects
+redirects and validates ticket identity and the ASE binding before it
+changes state.
+
+```sh
+install -d -m 700 /path/to/private/tickets
+python3 bin/ase-sync-tickets --profile /path/to/ase.toml \
+  --route /path/to/tickets.toml --state /path/to/private/tickets/state.db
+```
+
+Preview makes no tracker calls and requires no tracker credentials. Add
+`--apply` to create or synchronize issues, then schedule that same command.
+Creation requires an observed routed occurrence without an active
+exception. The helper closes or reopens an existing bound issue only
+when ASE supplies a new verified remediation episode. A skipped or
+incomplete scan never closes a ticket. Each status change is confirmed
+against the provider and applied once per episode.
+
+Keep the state database in backups. If a create response is lost, the
+database retains a reservation and blocks another create. Find the issue
+by the emitted binding marker and adopt it with
+`--apply --adopt OCCURRENCE_ID REMOTE_ID`. The helper checks its repository,
+project or team and exact binding before adopting it. If the tracker
+never created an issue, an operator must first confirm that in the
+tracker and reconcile the reservation in the private state database.

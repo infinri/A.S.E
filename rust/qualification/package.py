@@ -66,7 +66,8 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
         files.append((root / "rust/packaging" / supervisor, supervisor))
     exporter = root / "bin/ase-export-evidence"
     runner = root / "bin/ase-run-renovate"
-    extras = [root / "SECURITY.md", exporter, runner, root / "bin/ase-cve-binary-tool.py",
+    ticket_runner = root / "bin/ase-sync-tickets"
+    extras = [root / "SECURITY.md", exporter, runner, ticket_runner, root / "bin/ase-cve-binary-tool.py",
               root / "rust/integrations/oauth2-proxy.yaml", root / "rust/integrations/oauth2-proxy-operator.yaml"]
     if system == "linux":
         extras.extend(sorted((root / "rust/integrations/systemd").glob("*.service")))
@@ -91,7 +92,7 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
             for path, member in files:
                 entry = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
                 entry.create_system = 3
-                entry.external_attr = (0o100755 if path in (binary, exporter, runner) else 0o100644) << 16
+                entry.external_attr = (0o100755 if path in (binary, exporter, runner, ticket_runner) else 0o100644) << 16
                 entry.compress_type = zipfile.ZIP_DEFLATED
                 source, _ = member_contents(path, member, markdown)
                 with source, package.open(entry, "w") as target:
@@ -102,7 +103,7 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
             with tarfile.open(mode="w", fileobj=compressed) as package:
                 for path, member in files:
                     entry = tarfile.TarInfo(member)
-                    entry.mode = 0o755 if path in (binary, exporter, runner) else 0o644
+                    entry.mode = 0o755 if path in (binary, exporter, runner, ticket_runner) else 0o644
                     source, entry.size = member_contents(path, member, markdown)
                     with source:
                         package.addfile(entry, source)

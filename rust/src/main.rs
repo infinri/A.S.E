@@ -187,6 +187,8 @@ enum Command {
     Ci(ci::Options),
     /// Preview or apply a verified remediation label to a bound GitHub issue.
     SyncTicket(ticket::Options),
+    /// List exact urgent occurrences for a configured ticket routing destination.
+    TicketCandidates(ticket::Candidates),
     /// Verify a signed SLSA v1 build attestation for a local artifact.
     VerifyProvenance(artifact::ProvenanceOptions),
     /// Verify artifact bytes against a Sigstore-authenticated publisher checksum manifest.
@@ -681,6 +683,10 @@ async fn run(cli: Cli) -> Result<()> {
         .map(std::path::absolute)
         .transpose()?;
     let config = Config::load(profile.as_deref())?;
+    if let Command::TicketCandidates(options) = command {
+        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
+        return print_json(&ticket::candidates(&db, options).await?);
+    }
     if let Command::SyncTicket(options) = command {
         let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
         return print_json(&ticket::sync(&db, options).await?);

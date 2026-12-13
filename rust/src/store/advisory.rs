@@ -234,6 +234,44 @@ impl AdvisoryStore<'_> {
         }
     }
 
+    pub(crate) async fn routed_occurrences(
+        self,
+        target: i64,
+        destination: &str,
+        after: i64,
+        limit: u16,
+    ) -> Result<Vec<(i64, i64)>> {
+        macro_rules! routed {
+            ($db:expr, $filter:literal) => {
+                sqlx::query_as(concat!(
+                    "SELECT o.id, w.urgent_priority FROM notification_watermarks w
+                     JOIN advisory_occurrences o ON o.id = w.occurrence_id ",
+                    $filter
+                ))
+                .bind(target)
+                .bind(destination)
+                .bind(after)
+                .bind(i64::from(limit))
+                .fetch_all(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match self {
+            Self::Sqlite(db) => routed!(
+                db,
+                "WHERE o.target_id = ? AND w.destination = ? AND o.id > ? ORDER BY o.id LIMIT ?"
+            ),
+            Self::Postgres(db) => routed!(
+                db,
+                "WHERE o.target_id = $1 AND w.destination = $2 AND o.id > $3 ORDER BY o.id LIMIT $4"
+            ),
+            Self::Mysql(db) => routed!(
+                db,
+                "WHERE o.target_id = ? AND w.destination = ? AND o.id > ? ORDER BY o.id LIMIT ?"
+            ),
+        })
+    }
+
     pub async fn lifecycle(
         self,
         target: i64,
