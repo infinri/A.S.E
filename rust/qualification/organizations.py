@@ -12,9 +12,9 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 
-def request(url, token, path, data=None):
+def request(url, token, path, data=None, *, method=None):
     body = None if data is None else json.dumps(data).encode()
-    req = Request(url + "/api/" + path, data=body, headers={
+    req = Request(url + "/api/" + path, data=body, method=method, headers={
         "Authorization": "Bearer " + token, "Content-Type": "application/json",
     })
     try:
@@ -22,6 +22,8 @@ def request(url, token, path, data=None):
             return response.status, response.read()
     except HTTPError as error:
         return error.code, error.read()
+    except OSError as error:
+        raise RuntimeError(f"{req.get_method()} /api/{path}: {type(error).__name__} ({error.errno})") from error
 
 
 def qualify(binary, separate_users):
@@ -76,13 +78,16 @@ def qualify(binary, separate_users):
                 for credential in (other_operator, other_auditor):
                     assert request(url, credential, path)[0] == 401
             schedule = {"every_seconds": 3600, "scan_grype": True}
-            assert request(url, other_operator, "targets/1/schedule", schedule)[0] == 401
+            assert request(url, other_operator, "targets/1/schedule", method="POST")[0] == 401
             for path in ("risk/simulate", "profile", "package-behavior", "package-behavior/1/review",
                          "package-behavior/1/notifications", "targets", "targets/1/inventory-policy", "targets/1/inventory",
                          "targets/1/owner", "targets/1/schedule", "targets/1/schedule/offline", "targets/1/schedule/pause",
                          "targets/1/exceptions/1", "targets/1/exception-records/1/revoke", "evaluations/1/deliveries"):
-                assert request(url, auditor, path, {})[0] == 403, path
-                assert request(url, other_operator, path, {})[0] == 401, path
+                # Authorization must decide before parsing a write payload. Use a
+                # bodyless POST so an early denial leaves no unread request bytes.
+                for credential, expected in ((auditor, 403), (other_operator, 401)):
+                    status, _ = request(url, credential, path, method="POST")
+                    assert status == expected, f"POST /api/{path}: expected {expected}, got {status}"
             if index == 0:
                 assert request(url, operator, "targets/1/schedule", schedule)[0] == 200
         first = json.loads(request(organizations[0][1], organizations[0][3], "targets/1/schedule")[1])

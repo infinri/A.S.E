@@ -20,7 +20,7 @@ use crate::store::{
 fn supported_dpkg_release(distro: &str, release: &str) -> bool {
     match distro {
         "debian" => !release.is_empty() && release.bytes().all(|byte| byte.is_ascii_digit()),
-        "ubuntu" => release == "22.04",
+        "ubuntu" => matches!(release, "22.04" | "24.04"),
         _ => false,
     }
 }
@@ -209,6 +209,7 @@ pub(crate) async fn evaluate_scan(
         "observation_id": scan.provenance.id,
         "database": report.database,
         "distro": report.distro,
+        "dpkg_remediation_coverage": if release.is_some() { "supported_release" } else { "unknown" },
         "tracked_matches": matches.len(),
         "untracked_matches": unmatched,
         "npm_rollback_candidates": rollbacks.iter().filter(|(purl, _)| purl.starts_with("pkg:npm/")).count(),
@@ -505,7 +506,66 @@ mod tests {
         finding.vulnerability.namespace = "ubuntu:distro:ubuntu:24.04".into();
         finding.artifact.purl =
             Some("pkg:deb/ubuntu/openssl@1.0?arch=amd64&distro=ubuntu-24.04".into());
-        assert!(direct_match(&finding, ("ubuntu", "24.04")).is_none());
+        assert!(direct_match(&finding, ("ubuntu", "24.04")).is_some());
+        assert!(direct_match(&finding, ("ubuntu", "22.04")).is_none());
+        assert!(direct_match(&finding, ("ubuntu", "26.04")).is_none());
+    }
+
+    #[test]
+    fn noble_remediation_requires_the_published_fix_on_the_same_deployed_package() -> Result<()> {
+        // Canonical USN-6986-1 fixes CVE-2024-6119 in Noble at 3.0.13-0ubuntu3.4.
+        let selector = |version: &str| {
+            format!("pkg:deb/ubuntu/openssl@{version}?arch=amd64&distro=ubuntu-24.04")
+        };
+        let mut candidate = RemediationCandidate::fixture();
+        candidate.purl = selector("3.0.13-0ubuntu3.3");
+        candidate.advisory_id = "CVE-2024-6119".into();
+        let mut affected = report(true);
+        let mut fixed = report(false);
+        affected.distro.as_mut().unwrap().name = "ubuntu".into();
+        affected.distro.as_mut().unwrap().version = "24.04".into();
+        fixed.distro = Some(grype::Distro {
+            name: "ubuntu".into(),
+            version: "24.04".into(),
+        });
+        let finding = &mut affected.findings[0];
+        finding.artifact.version = "3.0.13-0ubuntu3.3".into();
+        finding.artifact.purl = Some(candidate.purl.clone());
+        finding.vulnerability.id.clone_from(&candidate.advisory_id);
+        finding.vulnerability.namespace = "ubuntu:distro:ubuntu:24.04".into();
+        finding.vulnerability.fix.versions = Some(vec!["3.0.13-0ubuntu3.4".into()]);
+        finding.direct_version_constraint = Some("< 3.0.13-0ubuntu3.4 (deb)".into());
+
+        let now = DateTime::parse_from_rfc3339("2026-12-07T12:00:00Z")?.to_utc();
+        let exact = selector("3.0.13-0ubuntu3.4");
+        let later = selector("3.0.13-0ubuntu3.12");
+        let check = |affected: &GrypeReport, fixed: &GrypeReport, purl, time| -> Result<()> {
+            prove(&candidate, affected, fixed, &inventory(&[purl])?, time)?;
+            Ok(())
+        };
+        check(&affected, &fixed, Some(exact.as_str()), now)?;
+        check(&affected, &fixed, Some(later.as_str()), now)?;
+        assert!(check(&affected, &fixed, Some(candidate.purl.as_str()), now).is_err());
+        let wrong_arch = exact.replace("amd64", "arm64");
+        let wrong_release = exact.replace("24.04", "22.04");
+        assert!(check(&affected, &fixed, Some(&wrong_arch), now).is_err());
+        assert!(check(&affected, &fixed, Some(&wrong_release), now).is_err());
+        assert!(check(&affected, &fixed, None, now).is_err());
+        assert!(check(&affected, &fixed, Some(&exact), now + TimeDelta::days(6)).is_err());
+        fixed.findings = serde_json::from_value(serde_json::to_value(&affected.findings)?)?;
+        assert!(check(&affected, &fixed, Some(&exact), now).is_err());
+        fixed.findings.clear();
+        affected.findings[0]
+            .vulnerability
+            .fix
+            .versions
+            .as_mut()
+            .unwrap()
+            .push("3.0.13-0ubuntu3.5".into());
+        assert!(check(&affected, &fixed, Some(&later), now).is_err());
+        fixed.distro.as_mut().unwrap().version = "22.04".into();
+        assert!(check(&affected, &fixed, Some(&exact), now).is_err());
+        Ok(())
     }
 
     #[test]

@@ -300,6 +300,30 @@ Each duration covers the complete CLI contract on its own fresh database.
 | MariaDB 11.4.14 LTS | 21.68s | 20.43s |
 | MariaDB 11.8.9 | 18.84s | 18.49s |
 
+### Ubuntu 24.04 deployment contract
+
+The Noble fixture uses only OCI and dpkg metadata. Canonical publishes
+`3.0.13-0ubuntu3.4` as the Noble fix for CVE-2024-6119.
+[Canonical USN-6986-1](https://ubuntu.com/security/notices/USN-6986-1)
+
+Use the Ubuntu 22.04 procedure above and substitute these values:
+
+| Setting | Noble value |
+| --- | --- |
+| Fixture distribution and `ASE_TEST_GRYPE_DISTRO` | `ubuntu-24.04` |
+| Affected OpenSSL | `3.0.13-0ubuntu3.3` |
+| Exact fix | `3.0.13-0ubuntu3.4` |
+| Later fix and `ASE_TEST_GRYPE_FIXED_OPENSSL_VERSION` for the second run | `3.0.13-0ubuntu3.12` |
+
+Repeat with a disposable database for SQLite, PostgreSQL, MySQL and MariaDB.
+The contract scans the affected observation, checks that closure fails before
+a current fixed scan, verifies the deployed fix, and reopens the occurrence
+after deployed rollback. A declared inventory containing the affected version
+does not reopen the deployed finding. Unit tests cover stale and ambiguous
+evidence, missing identity, wrong architecture and release, and continuing
+matches. A zero-match scan supports closure only alongside complete deployed
+inventory and affirmative published fix evidence from the matching advisory.
+
 ## Plan a repository update
 
 Use a current Grype report on the selected inventory. The CLI, dashboard and authenticated API use the same planner.

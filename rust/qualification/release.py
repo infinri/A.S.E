@@ -96,7 +96,7 @@ def build(destination):
         raise FileExistsError(destination)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         staging = Path(tmp) / "release"
-        archive = prepare(binary, staging, root, notices)
+        archive = prepare(binary, staging, root, notices, revision=revision)
         inventory = staging / "build.cdx.json"
         inventory.write_bytes((json.dumps(sbom, indent=2) + "\n").encode())
         if clean_revision() != revision:

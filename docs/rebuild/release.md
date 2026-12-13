@@ -94,8 +94,10 @@ python3 rust/qualification/signed_upgrade.py PRIOR_DIR PRIOR_FULL_COMMIT CANDIDA
 The rehearsal signs temporary copies and removes the test key when it exits.
 Production signature acceptance requires the owner's authorized release key
 and independently distributed public key. The native workflow schedules the
-rehearsal on all five platforms. Pull requests use the base and combined
-revision. Integrated master pushes use the previous and current master.
+rehearsal on all five platforms. Pull requests use the base and exact PR head. Integrated master pushes use
+the previous and current master. Commit- and attempt-labelled Actions artifacts
+retain redacted receipts, manifests, checksums and SBOMs for 30 days. Stage
+archives separately on the owner-controlled native hosts above.
 
 ## Local validation
 
@@ -196,3 +198,13 @@ vulnerabilities on the 349 lockfile dependencies and the existing
 maintenance notice for chrono 0.4.45. No fixed upgrade is listed. The notice
 remains tracked as maintenance evidence. Owner retention of the authorized
 archives, production signing and publication are O7.
+
+## V2 version decision
+
+The integrated presentation change moved the candidate from
+`2.1.0-rc.1` to `2.0.0-rc.1`. Keep the latter on the engineering candidate.
+The first stable V2 tag is proposed as `v2.0.0`, pending release-owner
+approval. After acceptance, advance the package and its lockfile entry to
+`2.0.0`, follow the [owner checklist](v2-owner-acceptance.md), and rerun
+all checks against the exact stable revision. The previous public release
+remains `v1.0.0` until the owner authorizes distribution.

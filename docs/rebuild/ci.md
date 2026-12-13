@@ -123,3 +123,30 @@ The repository fixture exercises a passing fixed commit and a blocked unchanged 
 ```sh
 python3 rust/qualification/ci.py target/debug/ase --config /absolute/path/to/providers.toml
 ```
+
+## Required master check
+
+The stable check is **A.S.E. required checks**, supplied by GitHub Actions.
+It requires PHP CI and package guide verification on every PR targeting
+master. A PR containing only the listed documentation and image paths can
+skip the native matrix. Unclassified or empty diffs require the matrix.
+Every push to master performs the full five-profile run. Only a successful
+matrix can satisfy a change that requires native checks.
+
+Before enforcing the rule, verify the check on a branch with an intentional
+failing job and on a documentation-only PR. In a master branch ruleset,
+require pull requests, require one independent approval, dismiss stale
+approvals, require approval of the most recent reviewable push by someone
+other than its author and require conversation resolution. Require
+**A.S.E. required checks** from the GitHub Actions app and require the branch
+to be up to date. Disallow deletion, force pushes and routine bypasses.
+Keep tag creation and release signing restricted to the authorized owner.
+
+Assign an active reviewer with write access for workflow and signing
+changes, and independent maintainers for authentication, credential
+handling, and organization isolation. Add their verified GitHub identities
+as CODEOWNERS for the corresponding workflows, release and packaging
+scripts, API/auth, provider acquisition and organization-sensitive paths.
+Enable required code-owner approval after verifying those identities and
+coverage. The repository administrator applies the ruleset and validates
+it against a maintenance PR.
