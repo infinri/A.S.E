@@ -11,6 +11,10 @@ A.S.E. discovers software, monitors known vulnerabilities and helps teams verify
 - Use business context to prioritize a finding. Inspect deployment-bound function evidence for qualified builds across Go, Java, Rust, JavaScript/TypeScript, Python, PHP, .NET and Ruby. Results depend on the exact build, advisory, provider and deployment. Missing evidence leaves the result unknown.
 - Review proposed updates, verify the deployed change and track a recurrence after rollback. Organization-scoped access, OIDC gateway integration, policies and audit records support shared installations.
 
+- Check proposed dependency changes in GitHub Actions or GitLab CI. GitHub can also upload a protected-push SBOM. Deployment identity is evaluated separately.
+- Enable finding context in Slack, Teams and generic HTTPS notifications. The optional ticket helper supports GitHub Issues, Jira Cloud and Linear.
+- Use native installation or run the standalone worker and dashboard with Linux Docker Compose.
+
 ## Install or upgrade
 
 Choose Ubuntu x86-64 or ARM64, macOS Intel or Apple silicon, or Windows x86-64. SQLite runs locally. PostgreSQL, MySQL and MariaDB require a provisioned server and credentials. Follow the [installation guide](https://github.com/infinri/A.S.E/blob/master/docs/getting-started.md) to verify your native bundle, initialize storage, configure providers and register the first application.

@@ -29,6 +29,6 @@ Choose SQLite for a local installation. The guide takes you through package veri
 | --- | --- |
 | Ubuntu x86-64 or ARM64, macOS Intel or Apple silicon, Windows x86-64 | SQLite, PostgreSQL, MySQL or MariaDB |
 
-[Documentation](docs/README.md) · [Support](https://github.com/infinri/A.S.E/issues) · [Private security reporting](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Infinri](https://infinri.com)
+[Operator manual](docs/operator-manual.md) · [Documentation](docs/README.md) · [Support](https://github.com/infinri/A.S.E/issues) · [Private security reporting](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Infinri](https://infinri.com)
 
 The [historical V1 PHP integration guide](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-readme.md) covers the retired Dependency-Track and cron setup.

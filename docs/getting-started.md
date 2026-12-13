@@ -129,7 +129,7 @@ For a foreground-only installation, close both processes and remove the extracte
 
 ## Where to go next
 
-[Dashboard and API](rebuild/monitoring.md) · [Private repositories and images](rebuild/discovery-sources.md) · [Backup and recovery](rebuild/server-backup.md) · [Development acceptance](rebuild/development-testing.md) · [All documentation](README.md)
+[Operator manual](operator-manual.md) · [Dashboard and API](rebuild/monitoring.md) · [Private repositories and images](rebuild/discovery-sources.md) · [Backup and recovery](rebuild/server-backup.md) · [Development acceptance](rebuild/development-testing.md) · [All documentation](README.md)
 
 ## Optional Linux Docker Compose setup
 
