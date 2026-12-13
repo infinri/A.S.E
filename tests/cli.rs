@@ -1884,7 +1884,13 @@ async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Re
     .bind(serde_json::to_vec(&eval)?)
     .fetch_one(&pool)
     .await?;
+    sqlx::query("INSERT INTO notification_deliveries(evaluation_id,destination,state,queued_at,next_attempt_at) VALUES(?,'future','pending',1,?)")
+        .bind(evaluation).bind(now as i64 + 3600).execute(&pool).await?;
     let good = json_output(run(dir, &["doctor"]));
+    let queue = &good["operations"]["notifications"];
+    assert_eq!(queue["pending"], 1);
+    assert_eq!(queue["due"], 0);
+    assert!(queue["oldest_due_at"].is_null());
     assert_eq!(good["operations"]["monitoring_status"], "manual_only");
     assert_eq!(
         good["operations"]["targets"][0]["providers"]["OSV"]["status"],
@@ -1903,6 +1909,16 @@ async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Re
     .execute(&pool)
     .await?;
     sqlx::query("INSERT INTO notification_deliveries(evaluation_id,destination,state,queued_at,finished_at,last_outcome) VALUES(?,'mail','failed',1,2,'permanent_failure')").bind(evaluation).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO notification_deliveries
+        (evaluation_id,destination,state,queued_at,next_attempt_at,lease_expires_at)
+        VALUES (?1,'retry','retry_wait',1,3,NULL), (?1,'ready','pending',1,2,NULL),
+               (?1,'expired','leased',1,NULL,2), (?1,'active','leased',1,NULL,?2)",
+    )
+    .bind(evaluation)
+    .bind(now as i64 + 3600)
+    .execute(&pool)
+    .await?;
     let output = run(dir, &["doctor"]);
     assert!(!output.status.success());
     let health: Value = serde_json::from_slice(&output.stdout)?;
@@ -1915,6 +1931,11 @@ async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Re
         "unavailable"
     );
     assert_eq!(target["scheduler"]["status"], "overdue");
+    let queue = &health["operations"]["notifications"];
+    assert_eq!(queue["due"], 2);
+    assert_eq!(queue["oldest_due_at"], 2);
+    assert_eq!(queue["leased"], 2);
+    assert_eq!(queue["expired_leases"], 1);
     assert_eq!(health["operations"]["notifications"]["failed"], 1);
     assert_eq!(
         health["operations"]["notifications"]["recent_failures"][0]["evaluation_id"],

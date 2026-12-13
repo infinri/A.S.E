@@ -9,12 +9,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::QueryBuilder;
 
+use super::scan_health::{DAY, Scan, freshness, scan_health};
 use crate::config::Config;
-use crate::grype_remediation::{read_report, require_current_catalog};
 use crate::provider_setup::LocalProvider;
 
-const WEEK: i64 = 7 * 24 * 60 * 60;
-const DAY: i64 = 24 * 60 * 60;
+const WEEK: i64 = 7 * DAY;
 
 #[derive(Serialize)]
 pub(super) struct Operations {
@@ -25,139 +24,6 @@ pub(super) struct Operations {
     advisory_max_age_seconds: i64,
     targets: Vec<Value>,
     notifications: Value,
-}
-
-fn freshness(timestamp: Option<i64>, now: i64, max_age: i64) -> &'static str {
-    match timestamp {
-        None => "unknown",
-        Some(time) if time < 0 || time > now => "invalid_timestamp",
-        Some(time) if now - time > max_age => "stale",
-        Some(_) => "current",
-    }
-}
-
-#[derive(sqlx::FromRow)]
-pub(super) struct Scan {
-    observation_id: i64,
-    id: i64,
-    completed_at: String,
-    report: Vec<u8>,
-    evaluation: Option<Vec<u8>>,
-}
-
-fn scan_health(scan: Option<Scan>, grype: bool, now: DateTime<Utc>) -> (Value, bool) {
-    let Some(scan) = scan else {
-        return (json!({"status":"missing"}), false);
-    };
-    let age = freshness(
-        DateTime::parse_from_rfc3339(&scan.completed_at)
-            .ok()
-            .map(|date| date.timestamp()),
-        now.timestamp(),
-        DAY,
-    );
-    let mut check =
-        json!({"scan_id":scan.id, "completed_at":scan.completed_at, "scan_freshness":age});
-    let healthy = if grype {
-        if let Ok(report) = read_report(&scan.report) {
-            let current = require_current_catalog(&report, now).is_ok();
-            check["catalog_built"] = json!(report.database.built);
-            check["catalog_freshness"] = json!(if current {
-                "current"
-            } else {
-                "stale_or_invalid"
-            });
-            check["ignored_matches"] = json!(report.coverage.provider_ignored_matches);
-            check["coverage"] = json!(if report.coverage.provider_ignored_matches > 0 {
-                "partial"
-            } else {
-                "provider_report_only"
-            });
-            let evaluation = scan
-                .evaluation
-                .as_deref()
-                .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
-                .filter(|value| {
-                    value["provider"] == "grype" && value["scan_id"].as_i64() == Some(scan.id)
-                });
-            let untracked = evaluation
-                .as_ref()
-                .and_then(|value| value["untracked_matches"].as_u64());
-            check["untracked_matches"] = json!(untracked);
-            check["evaluated"] = json!(evaluation.is_some());
-            age == "current"
-                && current
-                && report.coverage.provider_ignored_matches == 0
-                && untracked == Some(0)
-        } else {
-            false
-        }
-    } else {
-        let report = serde_json::from_slice::<Value>(&scan.report).unwrap_or(Value::Null);
-        let skipped = report
-            .pointer("/coverage/skipped")
-            .and_then(Value::as_array)
-            .map(Vec::len);
-        let queried = report
-            .pointer("/coverage/package_queries")
-            .and_then(Value::as_u64);
-        let exact = report
-            .get("queried_purls")
-            .and_then(Value::as_array)
-            .is_some_and(|values| Some(values.len() as u64) == queried);
-        let complete = report["status"] == "queried"
-            && skipped == Some(0)
-            && queried.is_some_and(|count| count > 0)
-            && exact;
-        check["coverage"] = json!(if complete {
-            "all_recorded_selectors_queried"
-        } else if report["status"] == "partial" {
-            "partial"
-        } else {
-            "unknown"
-        });
-        check["skipped_components"] = json!(skipped);
-        check["queried_selectors"] = json!(queried);
-        let evaluation = scan
-            .evaluation
-            .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .filter(|v| v["provider"] == "OSV" && v["scan_id"].as_i64() == Some(scan.id))
-            .unwrap_or(Value::Null);
-        let evaluation_age = freshness(
-            evaluation["observed_at_unix_seconds"].as_i64(),
-            now.timestamp(),
-            DAY,
-        );
-        check["evaluation_freshness"] = json!(evaluation_age);
-        let mut sources_ok = true;
-        for name in ["first_epss", "cisa_kev"] {
-            let source = &evaluation["sources"][name];
-            let age = freshness(
-                source["checked_at_unix_seconds"].as_i64(),
-                now.timestamp(),
-                DAY,
-            );
-            let state = source["state"].as_str().unwrap_or("unknown");
-            sources_ok &= state == "not_requested" || state == "available" && age == "current";
-            check[name] = json!({
-                "state": state,
-                "lookup_freshness": if state == "not_requested" { "not_requested" } else { age },
-                "checked_at_unix_seconds": source["checked_at_unix_seconds"],
-                "published_dates": source["published_dates"],
-            });
-        }
-        age == "current" && complete && evaluation_age == "current" && sources_ok
-    };
-    check["status"] = json!(if healthy { "current" } else { "degraded" });
-    if !healthy {
-        check["action"] = json!(if grype {
-            "Verify the Grype executable and catalog, scan the selected inventory, and evaluate the new report."
-        } else {
-            "Inspect coverage for this target, refresh authorized OSV matching, and evaluate the current scan. Check KEV and EPSS connectivity for unavailable enrichment."
-        });
-    }
-    (check, healthy)
 }
 
 #[derive(sqlx::FromRow)]
@@ -243,11 +109,17 @@ struct Failure {
     outcome: Option<String>,
 }
 
-pub(super) struct DeliverySummary {
-    states: Vec<(String, i64)>,
-    expired_leases: i64,
+#[derive(sqlx::FromRow)]
+struct DeliveryCounts {
+    delivery_state: String,
+    total: i64,
+    expired: i64,
     due: i64,
-    oldest_due: Option<i64>,
+    earliest: Option<i64>,
+}
+
+pub(super) struct DeliverySummary {
+    counts: Vec<DeliveryCounts>,
     recent_failures: Vec<Failure>,
 }
 
@@ -288,15 +160,20 @@ macro_rules! reader {
                 Ok(checks)
             }
             async fn deliveries(&mut self, now:i64) -> Result<DeliverySummary> {
-                let states = sqlx::query_as(concat!("SELECT ", $state, ", COUNT(*) FROM notification_deliveries GROUP BY state"))
-                    .fetch_all(&mut *self).await?;
-                let expired_leases = QueryBuilder::<$driver>::new("SELECT COUNT(*) FROM notification_deliveries WHERE state='leased' AND lease_expires_at <= ")
-                    .push_bind(now).build_query_scalar().fetch_one(&mut *self).await?;
-                let (due, oldest_due) = QueryBuilder::<$driver>::new("SELECT COUNT(*), MIN(next_attempt_at) FROM notification_deliveries WHERE state IN ('pending','retry_wait') AND next_attempt_at <= ")
-                    .push_bind(now).build_query_as().fetch_one(&mut *self).await?;
+                // Compute all counts from the same statement snapshot.
+                let mut query = QueryBuilder::<$driver>::new(concat!(
+                    "SELECT ", $state, " AS delivery_state, COUNT(*) AS total,
+                     COUNT(CASE WHEN state='leased' AND lease_expires_at <= "));
+                query.push_bind(now)
+                    .push(" THEN 1 END) AS expired,
+                           COUNT(CASE WHEN state IN ('pending','retry_wait') AND next_attempt_at <= ")
+                    .push_bind(now)
+                    .push(" THEN 1 END) AS due, MIN(next_attempt_at) AS earliest
+                           FROM notification_deliveries GROUP BY state");
+                let counts = query.build_query_as::<DeliveryCounts>().fetch_all(&mut *self).await?;
                 let recent_failures = sqlx::query_as(concat!("SELECT id AS delivery_id, evaluation_id, ", $destination, " AS destination, ", $outcome, " AS outcome FROM notification_deliveries WHERE state='failed' ORDER BY id DESC LIMIT 20"))
                     .fetch_all(self).await?;
-                Ok(DeliverySummary { states, expired_leases, due, oldest_due, recent_failures })
+                Ok(DeliverySummary { counts, recent_failures })
             }
         }
     };
@@ -391,27 +268,34 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
     }
     let delivery = reader.deliveries(now.timestamp()).await?;
     let mut notifications = json!({"configured_destinations":config.notifications.len(), "pending":0,"retry_wait":0,"leased":0,"delivered":0,"failed":0});
-    for (state, count) in delivery.states {
-        notifications[&state] = json!(count);
+    let mut expired_leases = 0;
+    let mut due = 0;
+    let mut oldest_due: Option<i64> = None;
+    for row in delivery.counts {
+        notifications[&row.delivery_state] = json!(row.total);
+        expired_leases += row.expired;
+        due += row.due;
+        // A future-only group has a minimum timestamp but no due work.
+        if row.due > 0 {
+            oldest_due = oldest_due.into_iter().chain(row.earliest).min();
+        }
     }
-    notifications["due"] = json!(delivery.due);
-    notifications["oldest_due_at"] = json!(delivery.oldest_due);
-    notifications["expired_leases"] = json!(delivery.expired_leases);
+    notifications["due"] = json!(due);
+    notifications["oldest_due_at"] = json!(oldest_due);
+    notifications["expired_leases"] = json!(expired_leases);
     notifications["recent_failures"] = json!(delivery.recent_failures);
     let degraded = !delivery.recent_failures.is_empty()
-        || delivery.expired_leases > 0
-        || delivery
-            .oldest_due
-            .is_some_and(|t| t < now.timestamp() - 3600)
+        || expired_leases > 0
+        || oldest_due.is_some_and(|t| t < now.timestamp() - 3600)
         || notifications["retry_wait"].as_i64().unwrap_or_default() > 0;
     notifications["status"] = json!(if degraded {
         "degraded"
-    } else if delivery.due > 0 {
+    } else if due > 0 {
         "due"
     } else {
         "idle"
     });
-    if delivery.due > 0 || degraded {
+    if due > 0 || degraded {
         notifications["action"] = json!(
             "Use notify status --evaluation ID to inspect a failed destination. Verify its configuration and run the authorized delivery worker for due work."
         );

@@ -8,6 +8,7 @@ on:
       - qualification/database_contracts.sh
       - src/store/**/*.rs
       - src/store.rs
+      - src/doctor/operations.rs
 
 permissions:
   contents: read

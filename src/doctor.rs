@@ -1,4 +1,5 @@
 mod operations;
+mod scan_health;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -48,6 +49,20 @@ async fn check_schema(connection: &mut impl Migrate, migrator: &Migrator) -> Res
     })
 }
 
+async fn inspect_connection(
+    connection: &mut (impl Migrate + operations::Reader),
+    migrator: &Migrator,
+    config: &Config,
+) -> Result<(&'static str, Option<operations::Operations>)> {
+    let status = check_schema(connection, migrator).await?;
+    let operations = if status == "current" {
+        operations::collect(connection, config).await.ok()
+    } else {
+        None
+    };
+    Ok((status, operations))
+}
+
 async fn database(
     config: &Config,
     path: Option<&Path>,
@@ -61,13 +76,7 @@ async fn database(
                 mysql::MysqlInventory::connect(&settings.url_env, settings.tls_ca.as_deref())
                     .await?;
             let mut connection = pool.acquire().await?;
-            let status = check_schema(&mut *connection, &mysql::migrator()).await?;
-            let operations = if status == "current" {
-                operations::collect(&mut *connection, config).await.ok()
-            } else {
-                None
-            };
-            Ok((status, operations))
+            inspect_connection(&mut *connection, &mysql::migrator(), config).await
         }
         .await;
         return (driver, result);
@@ -78,13 +87,7 @@ async fn database(
                 postgres::PostgresInventory::connect(&settings.url_env, settings.tls_ca.as_deref())
                     .await?;
             let mut connection = pool.acquire().await?;
-            let status = check_schema(&mut *connection, &postgres::MIGRATOR).await?;
-            let operations = if status == "current" {
-                operations::collect(&mut *connection, config).await.ok()
-            } else {
-                None
-            };
-            Ok((status, operations))
+            inspect_connection(&mut *connection, &postgres::MIGRATOR, config).await
         }
         .await;
         return ("postgresql", result);
@@ -94,13 +97,7 @@ async fn database(
         .read_only(true);
     let result = async {
         let mut connection = SqliteConnection::connect_with(&options).await?;
-        let status = check_schema(&mut connection, &store::MIGRATOR).await?;
-        let operations = if status == "current" {
-            operations::collect(&mut connection, config).await.ok()
-        } else {
-            None
-        };
-        Ok((status, operations))
+        inspect_connection(&mut connection, &store::MIGRATOR, config).await
     }
     .await;
     ("sqlite", result)
