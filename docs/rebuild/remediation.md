@@ -399,19 +399,19 @@ additional presets or environment overrides that broaden its permissions.
 
 ### Execute from a dedicated bot runner
 
-The packaged Python 3 runner compares a saved plan with a fresh planner result, checks the exported rule and requires a token scoped by platform and repository. Install Renovate and its package tools on the dedicated runner. Supply the intended credential as `ASE_RENOVATE_TOKEN` through its secret manager. Use a trusted PATH and a runner isolated from other repositories, services and credentials. It creates a private working directory for the global configuration and child home. The child receives the scoped token and the runner's tool paths. Database credentials and ambient Renovate overrides stay out of its environment.
+The native `ase run-renovate` command compares the complete saved plan against current evidence, builds the configuration from that same result and checks the platform and repository scope. Existing Python jobs can still use `bin/ase-run-renovate` with a matching ASE binary. Install Renovate and its package tools on the dedicated runner. Supply the intended credential as `ASE_RENOVATE_TOKEN` through its secret manager. Use a trusted PATH and a runner isolated from other repositories, services and credentials. It creates a private working directory for the global configuration and child home. The child receives the scoped token and the runner's tool paths. Database credentials and ambient Renovate overrides stay out of its environment.
 
 ```sh
 ase --config "$ORG_PROFILE" remediation-plan --target "$REPO_ID" \
   --advisory "$ADVISORY" --purl "$PURL" > "$RUNNER_PRIVATE_DIR/plan.json"
 export ASE_RENOVATE_SCOPE=github:example-org/application
-python3 bin/ase-run-renovate --config "$ORG_PROFILE" --plan "$RUNNER_PRIVATE_DIR/plan.json"
+ase --config "$ORG_PROFILE" run-renovate --plan "$RUNNER_PRIVATE_DIR/plan.json"
 ```
 
 Review the full dry run and load the separately authorized write credential for the same repository. To create or maintain the approval dashboard, run:
 
 ```sh
-python3 bin/ase-run-renovate --config "$ORG_PROFILE" --plan "$RUNNER_PRIVATE_DIR/plan.json" \
+ase --config "$ORG_PROFILE" run-renovate --plan "$RUNNER_PRIVATE_DIR/plan.json" \
   --approve-scan "$REVIEWED_SCAN_ID" --reviewer "$REPOSITORY_REVIEWER"
 ```
 

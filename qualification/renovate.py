@@ -128,6 +128,7 @@ def qualify(binary, output, validator, renovate):
                 runner = Path(__file__).resolve().parents[1] / "bin/ase-run-renovate"
                 invocation = [sys.executable, runner, "--ase", binary, "--config", profile,
                               "--plan", receipt, "--renovate", sys.executable]
+                native = [binary, "--config", profile, "run-renovate", "--plan", receipt, "--renovate", sys.executable]
                 env = {**os.environ, "ASE_RENOVATE_TOKEN": "disposable-fixture",
                        "ASE_RENOVATE_SCOPE": "github:fixture/rust"}
                 # Python reads this probe from stdin when launched in place of the bot.
@@ -136,14 +137,15 @@ def qualify(binary, output, validator, renovate):
                          'assert os.environ["RENOVATE_TOKEN"]=="disposable-fixture"; print(c.get("dryRun","approved"))')
                 env["RENOVATE_AUTOMERGE"] = "true"
                 for approval, expected in [([], "full"), (["--approve-scan", str(scan_id)], "approved")]:
-                    actual = subprocess.check_output([*invocation, *approval], input=probe, text=True, env=env)
+                    actual = subprocess.check_output([*native, *approval], input=probe, text=True, env=env)
                     assert actual.strip() == expected
+                assert subprocess.check_output(invocation, input=probe, text=True, env=env).strip() == "full"
                 for approval, scope in [(["--approve-scan", "999999"], env["ASE_RENOVATE_SCOPE"]), ([], "github:fixture/other")]:
-                    denied = subprocess.run([*invocation, *approval], input=probe, text=True,
+                    denied = subprocess.run([*native, *approval], input=probe, text=True,
                                             capture_output=True, env={**env, "ASE_RENOVATE_SCOPE": scope})
                     assert denied.returncode and not denied.stdout
                 receipt.write_text(json.dumps({**plan, "fixed_version": "9.9.9"}))
-                stale = subprocess.run(invocation, input=probe, text=True, capture_output=True, env=env)
+                stale = subprocess.run(native, input=probe, text=True, capture_output=True, env=env)
                 assert stale.returncode and "differs from current evidence" in stale.stderr
             if validator:
                 subprocess.run([validator, "--strict", dest], check=True)

@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::time::SystemTime;
+
+use futures_util::TryStreamExt;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -35,6 +38,7 @@ fn freshness(timestamp: Option<i64>, now: i64, max_age: i64) -> &'static str {
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Scan {
+    observation_id: i64,
     id: i64,
     completed_at: String,
     report: Vec<u8>,
@@ -247,9 +251,11 @@ pub(super) struct DeliverySummary {
     recent_failures: Vec<Failure>,
 }
 
+type Checks = HashMap<i64, (Value, bool)>;
+
 pub(super) trait Reader {
     async fn targets(&mut self) -> Result<Vec<Target>>;
-    async fn scan(&mut self, observation: i64, provider: &str) -> Result<Option<Scan>>;
+    async fn checks(&mut self, provider: &str, now: DateTime<Utc>) -> Result<Checks>;
     async fn deliveries(&mut self, now: i64) -> Result<DeliverySummary>;
 }
 
@@ -265,14 +271,21 @@ macro_rules! reader {
                      LEFT JOIN evaluation_schedules s ON s.target_id=t.id ORDER BY t.id"
                 ).fetch_all(self).await?)
             }
-            async fn scan(&mut self, observation:i64, provider:&str) -> Result<Option<Scan>> {
-                Ok(QueryBuilder::<$driver>::new(concat!(
-                    "SELECT sc.id, ", $timestamp, " AS completed_at, sc.report,
+            async fn checks(&mut self, provider: &str, now: DateTime<Utc>) -> Result<Checks> {
+                // Stream one latest report at a time. Keep only the health summary.
+                let mut query = QueryBuilder::<$driver>::new(concat!(
+                    "SELECT sc.observation_id, sc.id, ", $timestamp, " AS completed_at, sc.report,
                      (SELECT e.report FROM advisory_evaluations e WHERE e.scan_id=sc.id ORDER BY e.id DESC LIMIT 1) AS evaluation
-                     FROM provider_scans sc WHERE sc.observation_id="))
-                    .push_bind(observation).push(" AND sc.provider=").push_bind(provider)
-                    .push(" ORDER BY sc.id DESC LIMIT 1").build_query_as()
-                    .fetch_optional(self).await?)
+                     FROM inventory_heads h JOIN provider_scans sc ON sc.id = (
+                        SELECT max(p.id) FROM provider_scans p
+                        WHERE p.observation_id=h.observation_id AND p.provider="));
+                query.push_bind(provider).push(")");
+                let mut rows = query.build_query_as::<Scan>().fetch(self);
+                let mut checks = HashMap::new();
+                while let Some(scan) = rows.try_next().await? {
+                    checks.insert(scan.observation_id, scan_health(Some(scan), provider == crate::grype::NAME, now));
+                }
+                Ok(checks)
             }
             async fn deliveries(&mut self, now:i64) -> Result<DeliverySummary> {
                 let states = sqlx::query_as(concat!("SELECT ", $state, ", COUNT(*) FROM notification_deliveries GROUP BY state"))
@@ -318,6 +331,14 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
     let now = DateTime::<Utc>::from(SystemTime::now());
     let mut checks_passed = true;
     let base = reader.targets().await?;
+    let (mut osv, mut grype) = if base.iter().any(|t| t.observation_id.is_some()) {
+        (
+            reader.checks("OSV", now).await?,
+            reader.checks(crate::grype::NAME, now).await?,
+        )
+    } else {
+        (Checks::new(), Checks::new())
+    };
     let mut targets = Vec::with_capacity(base.len());
     let mut active_schedules = 0;
     for target in base {
@@ -344,14 +365,14 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
             "failing" | "overdue" | "expired_lease" | "consent_outdated" | "provider_unconfigured"
         );
         let mut observed = false;
-        for (provider, scheduled) in [("OSV", target.evaluate_osv), ("grype", target.scan_grype)] {
-            let scan = match target.observation_id {
-                Some(observation) => reader.scan(observation, provider).await?,
-                None => None,
-            };
+        for (provider, scheduled, checks) in [
+            ("OSV", target.evaluate_osv, &mut osv),
+            (crate::grype::NAME, target.scan_grype, &mut grype),
+        ] {
+            let scan = target.observation_id.and_then(|id| checks.remove(&id));
             let present = scan.is_some();
-            let grype = provider == "grype";
-            let (mut check, healthy) = scan_health(scan, grype, now);
+            let grype = provider == crate::grype::NAME;
+            let (mut check, healthy) = scan.unwrap_or_else(|| scan_health(None, grype, now));
             observed |= present;
             if present || (target.enabled == Some(true) && scheduled == Some(true)) {
                 checks_passed &= healthy;

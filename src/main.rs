@@ -37,6 +37,7 @@ mod reachability_osv;
 mod reachability_semgrep;
 mod remediation;
 mod remediation_plan;
+mod renovate;
 mod risk_policy;
 mod runtime;
 mod scan;
@@ -236,6 +237,8 @@ enum Command {
     },
     /// Export cross-target exposure and remediation deadlines for an exact advisory.
     Exposure(store::exposure::Query),
+    /// Run a reviewed plan in an isolated Renovate process. Defaults to dry run.
+    RunRenovate(renovate::Options),
     /// Export a self-hosted Renovate configuration for one reviewed finding.
     RenovateConfig {
         #[arg(long)]
@@ -512,56 +515,9 @@ fn print_json(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-async fn run(cli: Cli) -> Result<()> {
-    let mut command = match cli.command {
-        Command::VerifyProvenance(options) => return artifact::provenance(options).await,
-        Command::VerifyArtifact(options) => return artifact::run(options).await,
-        Command::PackageBehavior(options) => return behavior::run(options),
-        Command::PackageObservations(options) => return package_observations::run(options),
-        Command::Reachability(options) => return reachability::run(options),
-        Command::RustReachability(options) => return reachability_osv::run(options),
-        Command::SemgrepReachability(options) => return reachability_semgrep::run(options),
-        Command::LifecycleEvidence(input) => {
-            return print_json(&inventory_policy::lifecycle_evidence(input)?);
-        }
-        Command::Ssvc(options) => return ssvc::run(options),
-        Command::Sources(SourcesArgs {
-            source,
-            page,
-            after_tag,
-            resolve_digest,
-            allow_source_lookup,
-        }) => {
-            ensure!(
-                allow_source_lookup,
-                "authorize source metadata requests with --allow-source-lookup"
-            );
-            if resolve_digest {
-                return print_json(&discovery_sources::resolve_image(&source).await?);
-            }
-            return print_json(
-                &discovery_sources::catalog(&source, page, after_tag.as_deref(), false).await?,
-            );
-        }
-        Command::Prioritize(PrioritizeArgs {
-            cvss,
-            vector,
-            epss,
-            kev,
-            ransomware,
-            installed,
-            simulation,
-        }) => {
-            let baseline = priority::assess(priority::Signals {
-                cvss,
-                vector,
-                epss,
-                in_kev: kev,
-                ransomware,
-                installed,
-            })?;
-            return risk_policy::run(simulation, baseline);
-        }
+// Check permission before profile discovery or opening any database.
+fn check_consent(command: &Command) -> Result<()> {
+    match command {
         Command::Scan(ScanArgs {
             provider: ScanProvider::Osv,
             allow_provider_upload: false,
@@ -590,7 +546,7 @@ async fn run(cli: Cli) -> Result<()> {
         }) if grype.is_some()
             || grype_sha256.is_some()
             || grype_db_cache.is_some()
-            || trusted_provider_data =>
+            || *trusted_provider_data =>
         {
             bail!("Grype options require --provider grype");
         }
@@ -648,9 +604,70 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             bail!("authorize sending notifications with --allow-notification-delivery");
         }
+        _ => Ok(()),
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let mut command = match cli.command {
+        Command::VerifyProvenance(options) => return artifact::provenance(options).await,
+        Command::VerifyArtifact(options) => return artifact::run(options).await,
+        Command::PackageBehavior(options) => return behavior::run(options),
+        Command::PackageObservations(options) => return package_observations::run(options),
+        Command::Reachability(options) => return reachability::run(options),
+        Command::RustReachability(options) => return reachability_osv::run(options),
+        Command::SemgrepReachability(options) => return reachability_semgrep::run(options),
+        Command::LifecycleEvidence(input) => {
+            return print_json(&inventory_policy::lifecycle_evidence(input)?);
+        }
+        Command::Ssvc(options) => return ssvc::run(options),
+        Command::Sources(SourcesArgs {
+            source,
+            page,
+            after_tag,
+            resolve_digest,
+            allow_source_lookup,
+        }) => {
+            ensure!(
+                allow_source_lookup,
+                "authorize source metadata requests with --allow-source-lookup"
+            );
+            if resolve_digest {
+                return print_json(&discovery_sources::resolve_image(&source).await?);
+            }
+            return print_json(
+                &discovery_sources::catalog(&source, page, after_tag.as_deref(), false).await?,
+            );
+        }
+        Command::Prioritize(PrioritizeArgs {
+            cvss,
+            vector,
+            epss,
+            kev,
+            ransomware,
+            installed,
+            simulation,
+        }) => {
+            let baseline = priority::assess(priority::Signals {
+                cvss,
+                vector,
+                epss,
+                in_kev: kev,
+                ransomware,
+                installed,
+            })?;
+            return risk_policy::run(simulation, baseline);
+        }
         command => command,
     };
 
+    check_consent(&command)?;
+    if let Command::SyncRepositories { owner, .. } = &command {
+        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
+    }
+    if matches!(command, Command::RunRenovate(_)) {
+        ensure!(cli.config.is_some(), "run-renovate requires --config");
+    }
     let implicit_profile = if cli.config.is_none()
         && cli.database.is_none()
         && std::env::var_os("ASE_CONFIG").is_none()
@@ -683,44 +700,6 @@ async fn run(cli: Cli) -> Result<()> {
         .map(std::path::absolute)
         .transpose()?;
     let config = Config::load(profile.as_deref())?;
-    if let Command::TicketCandidates(options) = command {
-        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
-        return print_json(&ticket::candidates(&db, options).await?);
-    }
-    if let Command::SyncTicket(options) = command {
-        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
-        return print_json(&ticket::sync(&db, options).await?);
-    }
-    if let Command::SyncRepositories {
-        organization,
-        owner,
-        include_subgroups,
-        ..
-    } = command
-    {
-        ensure!(!owner.trim().is_empty(), "target owner cannot be blank");
-        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
-        let pages =
-            enrollment::refresh_organization(&db, &organization, Some(&owner), include_subgroups)
-                .await?;
-        return print_json(
-            &serde_json::json!({"organization":organization, "include_subgroups":include_subgroups,
-            "visibility":"repositories visible to catalog credentials", "owner_for_new_targets":owner, "pages":pages}),
-        );
-    }
-    if let Command::RenovateConfig {
-        target,
-        selection,
-        approve_scan,
-        reviewer,
-    } = command
-    {
-        let db = runtime::Database::open(&config, cli.database.as_deref()).await?;
-        return print_json(
-            &remediation_plan::renovate_config(&db, target, &selection, approve_scan, &reviewer)
-                .await?,
-        );
-    }
     if let Command::Ci(options) = command {
         return ci::run(options, &config.providers).await;
     }
@@ -883,6 +862,43 @@ async fn run(cli: Cli) -> Result<()> {
         .await;
     }
     match command {
+        Command::TicketCandidates(options) => print_json(&ticket::candidates(&db, options).await?),
+        Command::SyncTicket(options) => print_json(&ticket::sync(&db, options).await?),
+        Command::SyncRepositories {
+            organization,
+            owner,
+            include_subgroups,
+            ..
+        } => {
+            let pages = enrollment::refresh_organization(
+                &db,
+                &organization,
+                Some(&owner),
+                include_subgroups,
+            )
+            .await?;
+            print_json(
+                &serde_json::json!({"organization":organization, "include_subgroups":include_subgroups,
+                "visibility":"repositories visible to catalog credentials", "owner_for_new_targets":owner,"pages":pages}),
+            )
+        }
+        Command::RenovateConfig {
+            target,
+            selection,
+            approve_scan,
+            reviewer,
+        } => print_json(
+            &remediation_plan::renovate_config(
+                &db,
+                target,
+                &selection,
+                approve_scan,
+                &reviewer,
+                None,
+            )
+            .await?,
+        ),
+        Command::RunRenovate(options) => renovate::run(&db, options).await,
         Command::Init { .. } => {
             if matches!(db, runtime::Database::Sqlite(_)) {
                 let path = cli.database.as_deref().unwrap_or(config.database_path());
