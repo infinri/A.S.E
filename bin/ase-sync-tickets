@@ -242,7 +242,7 @@ def binding(installation, route, source, row):
 
 
 def reconcile(db, adapter, marker, occurrence, priority, adopt=None):
-    existing = db.execute("SELECT remote_id, applied_episode FROM tickets WHERE binding = ?", (marker,)).fetchone()
+    existing = db.execute("SELECT remote_id, applied_episode, applied_status FROM tickets WHERE binding = ?", (marker,)).fetchone()
     evidence = occurrence.get("remediation_status")
     if adopt is not None:
         require(existing is not None and existing[0] is None, "Adoption requires an unresolved creation reservation")
@@ -254,10 +254,10 @@ def reconcile(db, adapter, marker, occurrence, priority, adopt=None):
         if existing[0] is None:
             return "creation_uncertain"
         episode = occurrence.get("latest_remediation_id")
-        if evidence in ("resolved", "reopened") and episode and existing[1] != episode:
+        if evidence in ("resolved", "reopened") and episode and existing[1:] != (episode, evidence):
             adapter.transition(existing[0], marker, evidence == "resolved")
             with db:
-                db.execute("UPDATE tickets SET applied_episode = ? WHERE binding = ?", (episode, marker))
+                db.execute("UPDATE tickets SET applied_episode = ?, applied_status = ? WHERE binding = ?", (episode, evidence, marker))
             return evidence
         return "unchanged"
     if occurrence["state"] != "observed" or occurrence.get("active_exception_id") or evidence == "resolved":
@@ -312,7 +312,7 @@ def run(args):
             state = resources.enter_context(closing(sqlite3.connect(path)))
             state.execute(
                 "CREATE TABLE IF NOT EXISTS tickets("
-                "binding TEXT PRIMARY KEY, remote_id TEXT, applied_episode INTEGER)"
+                "binding TEXT PRIMARY KEY, remote_id TEXT, applied_episode INTEGER, applied_status TEXT)"
             )
         while True:
             batch = candidate_batch(args, route, after)

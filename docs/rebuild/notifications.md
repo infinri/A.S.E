@@ -318,7 +318,7 @@ Creation requires an observed routed occurrence without an active
 exception. The helper closes or reopens an existing bound issue only
 when ASE supplies a new verified remediation episode. A skipped or
 incomplete scan never closes a ticket. Each status change is confirmed
-against the provider and applied once per episode.
+against the provider and applied once per episode and lifecycle state.
 
 Keep the state database in backups. If a create response is lost, the
 database retains a reservation and blocks another create. Find the issue

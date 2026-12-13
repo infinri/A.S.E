@@ -38,7 +38,7 @@ class Reconciliation(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
-        self.db.execute("CREATE TABLE tickets(binding TEXT PRIMARY KEY, remote_id TEXT, applied_episode INTEGER)")
+        self.db.execute("CREATE TABLE tickets(binding TEXT PRIMARY KEY, remote_id TEXT, applied_episode INTEGER, applied_status TEXT)")
         self.provider = FakeTracker()
         self.row = {"id": 42, "advisory_id": "CVE-2024-99999", "purl": "pkg:npm/example@1",
                     "last_match_evaluation_id": 12, "state": "observed"}
@@ -55,7 +55,8 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(self.run_case(remediation_status="resolved"), "unchanged")
         self.assertEqual(self.run_case(remediation_status="resolved", latest_remediation_id=4), "resolved")
         self.assertEqual(self.run_case(remediation_status="resolved", latest_remediation_id=4), "unchanged")
-        self.assertEqual(self.run_case(remediation_status="reopened", latest_remediation_id=5), "reopened")
+        self.assertEqual(self.run_case(remediation_status="reopened", latest_remediation_id=4), "reopened")
+        self.assertEqual(self.run_case(remediation_status="reopened", latest_remediation_id=4), "unchanged")
         self.assertEqual(self.provider.history, [
             ("create", "binding"), ("read", "7", "binding"),
             ("transition", "7", True), ("transition", "7", False),
