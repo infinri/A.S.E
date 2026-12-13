@@ -1,0 +1,51 @@
+x-ase: &ase
+  image: ase-local:build
+  user: "${ASE_UID:?Set ASE_UID}:${ASE_GID:?Set ASE_GID}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:mode=1777,exec"]
+  volumes:
+    - ${ASE_STATE_DIR:?Set ASE_STATE_DIR}:/state
+
+services:
+  setup:
+    <<: *ase
+    build: .
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -f /state/ase.toml ]; then
+          ase init --setup /state/ase.toml --driver sqlite --allow-download --enable-local-worker
+        fi
+        ase provider verify syft
+        ase provider verify grype
+
+  worker:
+    <<: *ase
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    volumes:
+      - ${ASE_STATE_DIR:?Set ASE_STATE_DIR}:/state
+      - ${ASE_TARGET_DIR:?Set ASE_TARGET_DIR}:/targets:ro
+    command: ["start"]
+
+  dashboard:
+    <<: *ase
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    network_mode: host
+    restart: unless-stopped
+    secrets: [operator_token]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export ASE_API_TOKEN="$$(cat /run/secrets/operator_token)"
+        exec ase serve --port "${ASE_PORT:-8787}"
+
+secrets:
+  operator_token:
+    file: ${ASE_TOKEN_FILE:?Set ASE_TOKEN_FILE}

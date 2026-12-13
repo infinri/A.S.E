@@ -127,8 +127,7 @@ python3 rust/qualification/ci.py target/debug/ase --config /absolute/path/to/pro
 ## Required master check
 
 The stable check is **A.S.E. required checks**, supplied by GitHub Actions.
-It requires PHP CI and package guide verification on every PR targeting
-master. A PR containing only the listed documentation and image paths can
+It requires package guide verification on every PR targeting master. A PR containing only the listed documentation and image paths can
 skip the native matrix. Unclassified or empty diffs require the matrix.
 Every push to master performs the full five-profile run. Only a successful
 matrix can satisfy a change that requires native checks.
@@ -150,3 +149,22 @@ scripts, API/auth, provider acquisition and organization-sensitive paths.
 Enable required code-owner approval after verifying those identities and
 coverage. The repository administrator applies the ruleset and validates
 it against a maintenance PR.
+
+## Reusable workflow and inventory submission
+
+Call `infinri/A.S.E/.github/workflows/ase-scan.yml@<reviewed-commit>` from a
+protected caller workflow. Supply the full base and head commits from trusted
+event metadata. Provision the `ase-ephemeral` runner with the reviewed binary
+at `/opt/ase/bin/ase` and its pinned provider profile at `/etc/ase/ci.toml`.
+Restrict runner access to approved repositories and use disposable runners
+for pull request jobs. The GitLab template is
+[`rust/integrations/ci/gitlab.yml`](../../rust/integrations/ci/gitlab.yml).
+
+For a protected push, optionally supply `inventory_origin` as the HTTPS
+origin of the approved ASE gateway, `target_id` as the pre-registered target,
+and `ASE_INVENTORY_TOKEN` as a dedicated target-scoped service credential.
+The workflow uploads only the exact push head SBOM. The inventory API records
+it with unknown deployment context. Keep deployment evidence in the
+separately scoped deployed-inventory workflow. Omit the upload inputs and
+secret in pull request callers. The surrounding worker still owns scheduled
+assessment and notifications.

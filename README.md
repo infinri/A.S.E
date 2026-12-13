@@ -30,4 +30,4 @@ Choose SQLite for a local installation. The guide takes you through package veri
 
 [Documentation](docs/README.md) · [Support](https://github.com/infinri/A.S.E/issues) · [Private security reporting](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Infinri](https://infinri.com)
 
-Maintaining an older PHP installation? Use the [historical PHP integration guide](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-readme.md).
+The PHP integration is archived in Git history. See the [historical PHP integration guide](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/legacy-readme.md).

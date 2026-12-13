@@ -34,6 +34,33 @@ impl<'a> From<&'a MysqlInventory> for AdvisoryStore<'a> {
 }
 
 impl AdvisoryStore<'_> {
+    pub(crate) async fn notification_scan(
+        self,
+        target: i64,
+        evaluation: i64,
+    ) -> Result<Option<(String, Vec<u8>, i64, Vec<u8>)>> {
+        macro_rules! query {
+            ($store:expr, $where:literal) => {
+                sqlx::query_as(concat!(
+                    "SELECT s.provider, s.report, s.snapshot_id, e.report
+                     FROM advisory_evaluations e
+                     JOIN provider_scans s ON s.id = e.scan_id
+                     JOIN inventory_snapshots i ON i.id = s.snapshot_id ",
+                    $where
+                ))
+                .bind(target)
+                .bind(evaluation)
+                .fetch_optional(&$store.pool)
+                .await?
+            };
+        }
+        Ok(match self {
+            Self::Sqlite(store) => query!(store, "WHERE i.target_id = ? AND e.id = ?"),
+            Self::Postgres(store) => query!(store, "WHERE i.target_id = $1 AND e.id = $2"),
+            Self::Mysql(store) => query!(store, "WHERE i.target_id = ? AND e.id = ?"),
+        })
+    }
+
     pub async fn risk_history(self, target: i64, after: i64) -> Result<serde_json::Value> {
         use futures_util::TryStreamExt;
         use serde_json::{Value, json};
@@ -205,6 +232,44 @@ impl AdvisoryStore<'_> {
                     .await
             }
         }
+    }
+
+    pub(crate) async fn routed_occurrences(
+        self,
+        target: i64,
+        destination: &str,
+        after: i64,
+        limit: u16,
+    ) -> Result<Vec<(i64, i64)>> {
+        macro_rules! routed {
+            ($db:expr, $filter:literal) => {
+                sqlx::query_as(concat!(
+                    "SELECT o.id, w.urgent_priority FROM notification_watermarks w
+                     JOIN advisory_occurrences o ON o.id = w.occurrence_id ",
+                    $filter
+                ))
+                .bind(target)
+                .bind(destination)
+                .bind(after)
+                .bind(i64::from(limit))
+                .fetch_all(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match self {
+            Self::Sqlite(db) => routed!(
+                db,
+                "WHERE o.target_id = ? AND w.destination = ? AND o.id > ? ORDER BY o.id LIMIT ?"
+            ),
+            Self::Postgres(db) => routed!(
+                db,
+                "WHERE o.target_id = $1 AND w.destination = $2 AND o.id > $3 ORDER BY o.id LIMIT $4"
+            ),
+            Self::Mysql(db) => routed!(
+                db,
+                "WHERE o.target_id = ? AND w.destination = ? AND o.id > ? ORDER BY o.id LIMIT ?"
+            ),
+        })
     }
 
     pub async fn lifecycle(

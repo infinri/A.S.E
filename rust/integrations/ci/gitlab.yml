@@ -1,0 +1,11 @@
+ase-gate:
+  tags: [ase-ephemeral]
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_EVENT_TYPE == "detached"'
+  script:
+    - >
+      /opt/ase/bin/ase --config /etc/ase/ci.toml ci --repository .
+      --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --head "$CI_COMMIT_SHA"
+      --trusted-local-providers

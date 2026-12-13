@@ -498,6 +498,7 @@ mod tests {
             aliases: vec![],
             modified: "2026-12-01T00:00:00Z".into(),
             severity: vec![],
+            published_fixes: Default::default(),
             withdrawn: None,
         };
         let sources = Intelligence::default();
@@ -520,6 +521,7 @@ mod tests {
             modified: "2026-12-04T00:00:00Z".into(),
             withdrawn: None,
             severity: Vec::new(),
+            published_fixes: Default::default(),
         };
         let view = assess(&advisory, &Intelligence::default(), false)?;
         assert_eq!(view.display_id, "CVE-2021-23337");

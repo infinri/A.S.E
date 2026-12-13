@@ -25,6 +25,41 @@ pub struct Options {
     apply: bool,
 }
 
+#[derive(Args)]
+pub struct Candidates {
+    #[arg(long)]
+    target: i64,
+    #[arg(long)]
+    destination: String,
+    #[arg(long, default_value_t = 0)]
+    after: i64,
+}
+
+pub async fn candidates(db: &Database, options: Candidates) -> Result<Value> {
+    ensure!(
+        options.target > 0 && options.after >= 0,
+        "invalid target or cursor"
+    );
+    ensure!(
+        crate::store::notifications::is_destination_name(&options.destination),
+        "invalid destination"
+    );
+    let source = db.inventory().target_source(options.target).await?;
+    let store = db.advisory();
+    let selected = store
+        .routed_occurrences(options.target, &options.destination, options.after, 100)
+        .await?;
+    let next_after = selected.last().map(|(id, _)| *id);
+    let mut rows = Vec::new();
+    for (id, rank) in selected {
+        let (_, occurrences) = store.lifecycle(options.target, id - 1, 1, false).await?;
+        if let Some(row) = occurrences.first().filter(|row| row.id == id) {
+            rows.push(json!({"occurrence":row,"priority":if rank == 2 {"P0"} else {"P1"}}));
+        }
+    }
+    Ok(json!({"target":options.target,"source":source,"candidates":rows,"next_after":next_after}))
+}
+
 #[derive(PartialEq)]
 struct Ticket {
     repo: String,

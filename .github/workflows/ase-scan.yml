@@ -1,0 +1,71 @@
+name: Reusable A.S.E. dependency gate
+on:
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        required: true
+      head:
+        type: string
+        required: true
+      inventory_origin:
+        type: string
+        default: ""
+      target_id:
+        type: string
+        default: ""
+    secrets:
+      ASE_INVENTORY_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-gate:
+    runs-on: [self-hosted, ase-ephemeral]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the proposed change
+        env:
+          BASE_COMMIT: ${{ inputs.base }}
+          HEAD_COMMIT: ${{ inputs.head }}
+        run: |
+          /opt/ase/bin/ase --config /etc/ase/ci.toml ci --repository . \
+            --base "$BASE_COMMIT" --head "$HEAD_COMMIT" --trusted-local-providers \
+            --inventory-archive "$RUNNER_TEMP/ase-inventories.tar" > "$RUNNER_TEMP/ase.sarif"
+      - name: Publish head SBOM on protected pushes
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref_protected && inputs.head == github.sha && inputs.inventory_origin != '' }}
+        env:
+          ORIGIN: ${{ inputs.inventory_origin }}
+          TARGET_ID: ${{ inputs.target_id }}
+          TOKEN: ${{ secrets.ASE_INVENTORY_TOKEN }}
+          HEAD_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          [[ "$ORIGIN" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]
+          [[ "$TARGET_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$TOKEN" =~ ^[[:graph:]]{32,1024}$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/ase-upload.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          member="head-$HEAD_COMMIT.cdx.json"
+          tar -xOf "$RUNNER_TEMP/ase-inventories.tar" "$member" > "$work/inventory.json"
+          test -s "$work/inventory.json"
+          printf 'Authorization: Bearer %s\n' "$TOKEN" > "$work/authorization"
+          unset TOKEN
+          curl --silent --show-error --fail --proto '=https' --connect-timeout 10 --max-time 60 \
+            --header @"$work/authorization" --header 'Content-Type: application/json' \
+            --data-binary @"$work/inventory.json" --output /dev/null \
+            --write-out 'Inventory API returned %{http_code}\n' \
+            "$ORIGIN/api/targets/$TARGET_ID/inventory"
+      - name: Retain SARIF report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ase-sarif
+          path: ${{ runner.temp }}/ase.sarif
+          retention-days: 7

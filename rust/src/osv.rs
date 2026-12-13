@@ -230,7 +230,22 @@ fn bounded_text(text: &str, max_bytes: usize) -> bool {
 
 async fn fetch_advisory(client: reqwest::Client, id: String) -> Result<Advisory> {
     let body = fetch_advisory_document(&client, &id).await?;
-    parse_advisory(&id, &body).with_context(|| format!("OSV advisory {id} metadata is invalid"))
+    let mut advisory = parse_advisory(&id, &body)
+        .with_context(|| format!("OSV advisory {id} metadata is invalid"))?;
+    if let Ok(evidence) = parse_fixed_advisory(&id, &body) {
+        advisory.published_fixes = evidence
+            .fixed
+            .iter()
+            .filter_map(|(package, versions)| {
+                let purl = package.parse::<PackageUrl>().ok()?;
+                let version = versions.first()?;
+                (versions.len() == 1 && evidence.confirms_fix(&purl, version))
+                    .then(|| (package.clone(), version.clone()))
+            })
+            .take(128)
+            .collect();
+    }
+    Ok(advisory)
 }
 
 async fn fetch_advisory_document(client: &reqwest::Client, id: &str) -> Result<Vec<u8>> {
@@ -533,6 +548,7 @@ fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<Advisory> {
         modified: document.modified,
         withdrawn: document.withdrawn,
         severity,
+        published_fixes: BTreeMap::new(),
     })
 }
 

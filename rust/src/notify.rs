@@ -1,6 +1,9 @@
+mod context;
 mod email;
 
 use std::collections::BTreeMap;
+
+use self::context::{findings_context, report_context_unavailable};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
@@ -34,10 +37,12 @@ pub enum Destination {
 pub struct HttpDestination {
     endpoint_env: String,
     allowed_host: String,
+    #[serde(default)]
+    include_findings: bool,
 }
 
 enum PreparedDestination {
-    Http(Client, HttpProvider, Url),
+    Http(Client, HttpProvider, Url, bool),
     Email(Box<email::PreparedEmail>),
 }
 
@@ -71,6 +76,7 @@ impl Destination {
             client.clone(),
             provider,
             endpoint,
+            destination.include_findings,
         ))
     }
 }
@@ -328,8 +334,15 @@ pub async fn deliver<'a>(
             .get(&lease.destination)
             .context("claimed notification destination is unavailable")?;
         let outcome = match destination {
-            PreparedDestination::Http(client, provider, endpoint) => {
-                send_http(client, provider, endpoint, &lease, kind).await
+            PreparedDestination::Http(client, provider, endpoint, include_findings) => {
+                let mut payload = provider.payload(&lease, kind);
+                if *include_findings && matches!(kind, NotificationKind::Advisory) {
+                    match findings_context(store, &lease).await {
+                        Ok(findings) => provider.enrich(&mut payload, &findings),
+                        Err(_) => report_context_unavailable(provider, &mut payload),
+                    }
+                }
+                send_http(client, provider, endpoint, &lease, &payload).await
             }
             PreparedDestination::Email(destination) => destination.send(&lease, kind).await,
         };
@@ -363,12 +376,12 @@ async fn send_http(
     provider: &HttpProvider,
     endpoint: &Url,
     lease: &DeliveryLease,
-    kind: NotificationKind,
+    payload: &Value,
 ) -> DeliveryOutcome {
     let response = client
         .post(endpoint.clone())
         .header("Idempotency-Key", &lease.idempotency_key)
-        .json(&provider.payload(lease, kind))
+        .json(payload)
         .send()
         .await;
     let Ok(mut response) = response else {
@@ -422,6 +435,7 @@ mod tests {
         let destination = HttpDestination {
             endpoint_env: "ASE_TEST_ENDPOINT".into(),
             allowed_host: "notify.example.org".into(),
+            include_findings: false,
         };
         assert!(
             destination
@@ -526,7 +540,7 @@ mod tests {
             &HttpProvider::Webhook,
             &url,
             &lease,
-            NotificationKind::Advisory,
+            &HttpProvider::Webhook.payload(&lease, NotificationKind::Advisory),
         )
         .await;
         assert!(matches!(
