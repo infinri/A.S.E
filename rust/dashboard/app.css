@@ -22,28 +22,54 @@
 body { margin: 0; }
 
 header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.55rem;
-    padding: 1rem max(5vw, 1rem);
     border-bottom: 1px solid var(--border);
     background: var(--royal-purple);
-    color: var(--text-muted);
 }
 
-header strong {
-    font-family: var(--font-heading);
-    font-weight: 400;
-    font-size: 1.25rem;
-    color: var(--text);
+.header-content, main {
+    max-width: 64rem;
+    margin-inline: auto;
+    padding-inline: 1.25rem;
+}
+
+.header-content {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding-block: 0.65rem;
 }
 
 .brand-mark { flex: none; object-fit: contain; }
-.brand-version { font-size: 0.75rem; font-weight: 600; color: var(--accent-light); }
-.brand-context { margin-left: 0.3rem; }
 
-main { max-width: 64rem; margin: clamp(1.5rem, 5vw, 3rem) auto; padding: 0 1.25rem; }
+.brand-name {
+    display: grid;
+    justify-items: start;
+    gap: 0.18rem;
+    line-height: 1;
+}
+
+.brand-name strong {
+    font: 400 1.75rem/1 var(--font-heading);
+    white-space: nowrap;
+}
+
+.brand-version {
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--text-muted);
+}
+
+.brand-context {
+    padding-inline-start: 0.9rem;
+    border-inline-start: 1px solid var(--control-border);
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text);
+}
+
+main { margin-block: clamp(1.5rem, 5vw, 3rem); }
 h1, h2, h3 { font-family: var(--font-heading); font-weight: 400; letter-spacing: -0.025em; }
 h1 { font-size: clamp(2rem, 5vw, 3.5rem); line-height: 1.08; letter-spacing: -0.035em; }
 h2 { margin-top: 2rem; }
