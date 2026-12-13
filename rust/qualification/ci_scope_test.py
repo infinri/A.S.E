@@ -9,13 +9,13 @@ class CoverageTiers(unittest.TestCase):
         self.assertEqual(classify("pull_request", [b"README.md", b"docs/assets/banner.webp"]), "docs")
         self.assertEqual(classify("pull_request", [b"docs/example.sh"]), "standard")
 
-    def test_ordinary_code_keeps_both_macos_architectures(self):
+    def test_ordinary_code_includes_apple_silicon(self):
         self.assertEqual(classify("pull_request", [b"rust/src/api.rs", b"docs/README.md"]), "standard")
         runners = matrix_for("standard")["include"]
         self.assertEqual(tuple(row["os"] for row in runners), PR_RUNNERS)
         self.assertEqual(
             [row["runner"] for row in runners],
-            ["ubuntu-24.04", "windows-latest", "macos-15", "macos-15-intel"],
+            ["ubuntu-24.04", "windows-latest", "macos-15"],
         )
 
     def test_release_qualification_is_explicit(self):
@@ -26,7 +26,12 @@ class CoverageTiers(unittest.TestCase):
         self.assertEqual(classify("pull_request", []), "standard")
         self.assertEqual(classify("push", [b"README.md"]), "docs")
         self.assertEqual(classify("workflow_dispatch", []), "full")
-        self.assertEqual(tuple(row["os"] for row in matrix_for("full")["include"]), FULL_RUNNERS)
+        runners = matrix_for("full")["include"]
+        self.assertEqual(tuple(row["os"] for row in runners), FULL_RUNNERS)
+        self.assertEqual(
+            [row["runner"] for row in runners],
+            ["ubuntu-24.04", "windows-latest", "macos-15", "ubuntu-24.04-arm"],
+        )
 
 
 if __name__ == "__main__":
