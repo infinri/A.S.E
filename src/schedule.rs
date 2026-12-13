@@ -951,6 +951,83 @@ evidence={{file={},sha256="{digest}"}}
     }
 
     #[tokio::test]
+    async fn foreground_worker_continues_past_one_full_batch() -> Result<()> {
+        use clap::Parser;
+        use tokio::time::{Duration, sleep, timeout};
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("worker.db");
+        let store = Store::open(&path).await?;
+        let config = Config::default();
+        let report = br#"{"status":"queried","coverage":{"package_queries":1,"skipped":[]},"provider_report":{"findings":[]}}"#;
+        // Four jobs for --once, then a full batch and one remaining job.
+        for n in 1..=9 {
+            let target = store.add_target("app", &format!("demo:{n}"), None).await?;
+            let snapshot = store
+                .import_inventory(
+                    target.id,
+                    INVENTORY,
+                    1,
+                    InventoryOrigin::Import,
+                    InventoryContext::Declared,
+                )
+                .await?;
+            store.record_scan(&snapshot, "OSV", report).await?;
+            store.schedule_evaluation(target.id, 300, 1, None).await?;
+        }
+        let start = |extra: &[&str]| -> Result<_> {
+            let args = [
+                "ase",
+                "start",
+                "--allow-advisory-lookup",
+                "--poll-seconds",
+                "3600",
+            ];
+            let crate::Command::Start(options) =
+                crate::Cli::try_parse_from(args.iter().chain(extra))?.command
+            else {
+                unreachable!()
+            };
+            Ok(crate::onboarding::work(&config, Some(&path), None, options))
+        };
+        start(&["--once"])?.await?;
+        assert!(
+            store
+                .evaluation_schedule(4)
+                .await?
+                .unwrap()
+                .last_succeeded_at
+                .is_some()
+        );
+        assert!(
+            store
+                .evaluation_schedule(5)
+                .await?
+                .unwrap()
+                .last_started_at
+                .is_none()
+        );
+
+        let completed = async {
+            while store
+                .evaluation_schedule(9)
+                .await?
+                .unwrap()
+                .last_succeeded_at
+                .is_none()
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = start(&[])? => anyhow::bail!("worker exited early: {result:?}"),
+            result = timeout(Duration::from_secs(10), completed) => result??,
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn rematching_discovers_new_advisories_and_fences_unapproved_context() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(&directory.path().join("ase.db")).await?;

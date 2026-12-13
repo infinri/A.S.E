@@ -1,7 +1,7 @@
 mod context;
 mod email;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use self::context::{FindingSample, report_context_unavailable};
 use std::time::Duration;
@@ -252,6 +252,10 @@ pub struct DeliverySummary {
 }
 
 impl DeliverySummary {
+    pub(crate) fn attempt_count(&self) -> usize {
+        self.attempts.len()
+    }
+
     pub fn clean(&self) -> bool {
         self.blocked_destinations.is_empty()
             && self
@@ -304,34 +308,25 @@ pub async fn deliver<'a>(
         crate::store::package_behavior::authorized_routes(&allowed, &config.notification_routes);
     let mut sample = FindingSample::default();
     let mut attempts = Vec::new();
-    for slot in 0..limit {
-        use crate::store::package_behavior;
-        let at = crate::runtime::unix_seconds()?;
-        let (first, second) = if slot % 2 == 0 {
-            (
-                NotificationKind::Advisory,
-                NotificationKind::PackageBehavior,
-            )
-        } else {
-            (
-                NotificationKind::PackageBehavior,
-                NotificationKind::Advisory,
-            )
+    // Rotate after a claim. Once a queue returns no work, leave it
+    // out until the next bounded batch.
+    let mut queues = VecDeque::from([
+        NotificationKind::Advisory,
+        NotificationKind::PackageBehavior,
+    ]);
+    while attempts.len() < usize::from(limit) {
+        let Some(kind) = queues.pop_front() else {
+            break;
         };
-        let mut claimed = None;
-        for kind in [first, second] {
-            let lease = match kind {
-                NotificationKind::Advisory => store.claim_notification(at, &allowed).await?,
-                NotificationKind::PackageBehavior => {
-                    package_behavior::claim(store, &routes, at).await?
-                }
-            };
-            if let Some(lease) = lease {
-                claimed = Some((lease, kind));
-                break;
+        let at = crate::runtime::unix_seconds()?;
+        let lease = match kind {
+            NotificationKind::Advisory => store.claim_notification(at, &allowed).await?,
+            NotificationKind::PackageBehavior => {
+                crate::store::package_behavior::claim(store, &routes, at).await?
             }
-        }
-        let Some((lease, kind)) = claimed else { break };
+        };
+        let Some(lease) = lease else { continue };
+        queues.push_back(kind);
         let destination = endpoints
             .get(&lease.destination)
             .context("claimed notification destination is unavailable")?;

@@ -21,6 +21,14 @@ this example applies to schedules explicitly configured for local tasks.
 Scheduled local discovery runs Syft with the operator's permissions and
 records unknown deployment context. The initial due batch captures and
 assesses the inventory. The foreground worker then polls for due jobs.
+Each pass handles up to four scheduled jobs and four notification attempts.
+After a full successful batch the worker checks that queue again immediately.
+Evaluations can trigger a delivery check in the same pass. When neither queue
+needs another pass, the worker waits 30 seconds by default. Set
+`--poll-seconds` (5–3600) to change this delay. Watched sources are checked
+at most once per interval. Retries still respect their stored due times.
+Use `--once` to stop after one pass, even with a backlog.
+
 Stop it with Ctrl+C. A process supervisor may restart the worker.
 The scheduler persists leases and retries. See [scheduling](scheduling.md).
 

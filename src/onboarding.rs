@@ -257,6 +257,7 @@ pub struct Start {
     /// Process one bounded batch and exit.
     #[arg(long)]
     once: bool,
+    /// Seconds between idle polls and the minimum interval between catalog checks.
     #[arg(long, default_value_t=30, value_parser=clap::value_parser!(u64).range(5..=3600))]
     poll_seconds: u64,
     /// Allow the worker to run verified local providers on opted-in schedules.
@@ -302,7 +303,17 @@ pub async fn work(
         .as_ref()
         .map(std::fs::canonicalize)
         .transpose()?;
+    const BATCH: u8 = 4;
+    let interval = Duration::from_secs(start.poll_seconds);
+    let mut next_poll = tokio::time::Instant::now();
+    let mut more_jobs = false;
+    let mut more_deliveries = false;
     loop {
+        // A busy queue must not accelerate catalog lookups or starve other work.
+        let poll = tokio::time::Instant::now() >= next_poll;
+        if poll {
+            next_poll = tokio::time::Instant::now() + interval;
+        }
         let loaded = profile.map(|path| Config::load(Some(path))).transpose()?;
         let config = loaded.as_ref().unwrap_or(initial);
         config.check_database(initial)?;
@@ -321,7 +332,7 @@ pub async fn work(
             "unknown notification destination"
         );
         let mut clean = true;
-        if root.is_some() || start.watch_organization.is_some() {
+        if poll && (root.is_some() || start.watch_organization.is_some()) {
             let result = crate::enrollment::refresh(
                 &db,
                 root.as_deref(),
@@ -336,26 +347,38 @@ pub async fn work(
                 }
             }
         }
-        if permissions.trusted_local_providers
-            || permissions.allow_advisory_lookup
-            || permissions.refresh_source.is_some()
-        {
+        let run_jobs = (poll || more_jobs)
+            && (permissions.trusted_local_providers
+                || permissions.allow_advisory_lookup
+                || permissions.refresh_source.is_some());
+        more_jobs = false;
+        let mut check_delivery = poll || more_deliveries;
+        if run_jobs {
             let jobs =
-                crate::schedule::run_due(db.advisory(), 4, &permissions, &crate::Osv, config)
+                crate::schedule::run_due(db.advisory(), BATCH, &permissions, &crate::Osv, config)
                     .await?;
-            clean &= jobs.clean();
+            let succeeded = jobs.clean();
+            clean &= succeeded;
+            more_jobs = succeeded && jobs.attempts.len() == usize::from(BATCH);
+            // Evaluations can publish notifications during this pass.
+            check_delivery |= !jobs.attempts.is_empty();
             crate::print_json(&jobs)?;
         }
-        if !start.deliver_to.is_empty() {
+        if check_delivery && !start.deliver_to.is_empty() {
             let delivery =
-                crate::notify::deliver(db.advisory(), config, start.deliver_to.clone(), 4).await?;
-            clean &= delivery.clean();
+                crate::notify::deliver(db.advisory(), config, start.deliver_to.clone(), BATCH)
+                    .await?;
+            let succeeded = delivery.clean();
+            clean &= succeeded;
+            more_deliveries = succeeded && delivery.attempt_count() == usize::from(BATCH);
             crate::print_json(&delivery)?;
         }
         if start.once {
             ensure!(clean, "one or more worker jobs need attention");
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_secs(start.poll_seconds)).await;
+        if !more_jobs && !more_deliveries {
+            tokio::time::sleep(interval).await;
+        }
     }
 }
