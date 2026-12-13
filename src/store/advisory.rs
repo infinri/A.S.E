@@ -120,19 +120,11 @@ impl AdvisoryStore<'_> {
     }
 
     pub async fn current_snapshot(self, target: i64) -> Result<Option<Snapshot>> {
-        match self {
-            Self::Sqlite(store) => store.current_snapshot(target).await,
-            Self::Postgres(store) => store.current_snapshot(target).await,
-            Self::Mysql(store) => store.current_snapshot(target).await,
-        }
+        with_store!(self, store, store.current_snapshot(target).await)
     }
 
     pub async fn inventory_for_snapshot(self, snapshot: i64) -> Result<Vec<u8>> {
-        match self {
-            Self::Sqlite(store) => store.inventory_for_snapshot(snapshot).await,
-            Self::Postgres(store) => store.inventory_for_snapshot(snapshot).await,
-            Self::Mysql(store) => store.inventory_for_snapshot(snapshot).await,
-        }
+        with_store!(self, store, store.inventory_for_snapshot(snapshot).await)
     }
 
     pub async fn latest_scan(
@@ -140,19 +132,11 @@ impl AdvisoryStore<'_> {
         target: i64,
         provider: Option<&str>,
     ) -> Result<Option<StoredScan>> {
-        match self {
-            Self::Sqlite(store) => store.latest_scan(target, provider).await,
-            Self::Postgres(store) => store.latest_scan(target, provider).await,
-            Self::Mysql(store) => store.latest_scan(target, provider).await,
-        }
+        with_store!(self, store, store.latest_scan(target, provider).await)
     }
 
     pub async fn latest_osv_scan_id(self, observation: i64) -> Result<Option<i64>> {
-        match self {
-            Self::Sqlite(store) => store.latest_osv_scan_id(observation).await,
-            Self::Postgres(store) => store.latest_osv_scan_id(observation).await,
-            Self::Mysql(store) => store.latest_osv_scan_id(observation).await,
-        }
+        with_store!(self, store, store.latest_osv_scan_id(observation).await)
     }
 
     pub async fn record_scan(
@@ -216,11 +200,7 @@ impl AdvisoryStore<'_> {
     }
 
     pub async fn evaluation_generation(self, scan: i64) -> Result<i64> {
-        match self {
-            Self::Sqlite(store) => store.evaluation_generation(scan).await,
-            Self::Postgres(store) => store.evaluation_generation(scan).await,
-            Self::Mysql(store) => store.evaluation_generation(scan).await,
-        }
+        with_store!(self, store, store.evaluation_generation(scan).await)
     }
 
     pub async fn record_evaluation(
@@ -232,23 +212,13 @@ impl AdvisoryStore<'_> {
         evidence: EvaluationEvidence<'_>,
         lease: Option<&EvaluationLease>,
     ) -> Result<i64> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .record_evaluation(target, scan, previous, report, evidence, lease)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .record_evaluation(target, scan, previous, report, evidence, lease)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .record_evaluation(target, scan, previous, report, evidence, lease)
-                    .await
-            }
-        }
+        with_store!(
+            self,
+            store,
+            store
+                .record_evaluation(target, scan, previous, report, evidence, lease)
+                .await
+        )
     }
 
     pub(crate) async fn routed_occurrences(
@@ -300,11 +270,11 @@ impl AdvisoryStore<'_> {
         limit: u16,
         include_report: bool,
     ) -> Result<(Option<EvaluationRecord>, Vec<Occurrence>)> {
-        match self {
-            Self::Sqlite(store) => store.lifecycle(target, after, limit, include_report).await,
-            Self::Postgres(store) => store.lifecycle(target, after, limit, include_report).await,
-            Self::Mysql(store) => store.lifecycle(target, after, limit, include_report).await,
-        }
+        with_store!(
+            self,
+            store,
+            store.lifecycle(target, after, limit, include_report).await
+        )
     }
 }
 

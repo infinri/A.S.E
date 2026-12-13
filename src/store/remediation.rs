@@ -124,30 +124,6 @@ impl Store {
         .await?
         .context("selected scans or affected evidence changed during verification")
     }
-
-    pub async fn remediation_history(
-        &self,
-        target: i64,
-        occurrence: i64,
-        after: i64,
-    ) -> Result<serde_json::Value> {
-        let rows = history(&self.pool, target, occurrence, after).await?;
-        render_history(target, occurrence, rows)
-    }
-}
-
-async fn history(
-    pool: &sqlx::SqlitePool,
-    target: i64,
-    occurrence: i64,
-    after: i64,
-) -> Result<Vec<Remediation>> {
-    Ok(sqlx::query_as(HISTORY_SQL)
-        .bind(target)
-        .bind(occurrence)
-        .bind(after)
-        .fetch_all(pool)
-        .await?)
 }
 
 // The caller holds the target's evaluation transaction. Read immutable alias
@@ -358,9 +334,8 @@ macro_rules! history_sql {
         )
     };
 }
-pub(super) const HISTORY_SQL: &str =
-    history_sql!("history.*, occurrence.provider", "$1", "$2", "$3");
-pub(super) const MYSQL_HISTORY_SQL: &str = history_sql!(
+const HISTORY_SQL: &str = history_sql!("history.*, occurrence.provider", "$1", "$2", "$3");
+const MYSQL_HISTORY_SQL: &str = history_sql!(
     "history.id, history.occurrence_id, CONVERT(occurrence.provider USING utf8mb4) AS provider, history.affected_evaluation_id, history.fixed_scan_id, history.grype_check_scan_id, history.advisory_modified, history.fixed_purls, CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
     "?",
     "?",
@@ -422,7 +397,7 @@ pub(super) fn regressed_matches<'a>(
     regressed
 }
 
-pub(super) fn render_history(
+fn render_history(
     target: i64,
     occurrence: i64,
     mut rows: Vec<Remediation>,
@@ -448,11 +423,11 @@ impl super::advisory::AdvisoryStore<'_> {
         target: i64,
         occurrence: i64,
     ) -> Result<RemediationCandidate> {
-        match self {
-            Self::Sqlite(store) => store.remediation_candidate(target, occurrence).await,
-            Self::Postgres(store) => store.remediation_candidate(target, occurrence).await,
-            Self::Mysql(store) => store.remediation_candidate(target, occurrence).await,
-        }
+        with_store!(
+            self,
+            store,
+            store.remediation_candidate(target, occurrence).await
+        )
     }
 
     pub async fn record_remediation(
@@ -483,44 +458,20 @@ impl super::advisory::AdvisoryStore<'_> {
         fixed_purls: &[u8],
         checked_grype: Option<i64>,
     ) -> Result<i64> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .record_remediation(
-                        candidate,
-                        scan,
-                        key,
-                        advisory_modified,
-                        fixed_purls,
-                        checked_grype,
-                    )
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .record_remediation(
-                        candidate,
-                        scan,
-                        key,
-                        advisory_modified,
-                        fixed_purls,
-                        checked_grype,
-                    )
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .record_remediation(
-                        candidate,
-                        scan,
-                        key,
-                        advisory_modified,
-                        fixed_purls,
-                        checked_grype,
-                    )
-                    .await
-            }
-        }
+        with_store!(
+            self,
+            store,
+            store
+                .record_remediation(
+                    candidate,
+                    scan,
+                    key,
+                    advisory_modified,
+                    fixed_purls,
+                    checked_grype,
+                )
+                .await
+        )
     }
 
     pub async fn remediation_history(
@@ -529,11 +480,21 @@ impl super::advisory::AdvisoryStore<'_> {
         occurrence: i64,
         after: i64,
     ) -> Result<serde_json::Value> {
-        match self {
-            Self::Sqlite(store) => store.remediation_history(target, occurrence, after).await,
-            Self::Postgres(store) => store.remediation_history(target, occurrence, after).await,
-            Self::Mysql(store) => store.remediation_history(target, occurrence, after).await,
-        }
+        let sql = match self {
+            Self::Mysql(_) => MYSQL_HISTORY_SQL,
+            Self::Sqlite(_) | Self::Postgres(_) => HISTORY_SQL,
+        };
+        let rows = with_store!(
+            self,
+            store,
+            sqlx::query_as(sql)
+                .bind(target)
+                .bind(occurrence)
+                .bind(after)
+                .fetch_all(&store.pool)
+                .await?
+        );
+        render_history(target, occurrence, rows)
     }
 }
 
@@ -642,7 +603,7 @@ macro_rules! exercise_remediation {
             let snapshot = create(bytes, context).await?;
             let report = scan(advisory, &snapshot).await?;
             let evaluation = evaluate(&report).await?;
-            let history = store.remediation_history(target, occurrence, 0).await?;
+            let history = advisory.remediation_history(target, occurrence, 0).await?;
             let reopened = &history["remediations"][0]["reopened_evaluation_id"];
             assert_eq!(history["remediations"][0]["grype_check_scan_id"], checked_grype);
             let watermark: i64 = sqlx::query_scalar(concat!(
@@ -784,7 +745,7 @@ macro_rules! exercise_remediation {
                 .record_scan(&snapshot, crate::grype::NAME, &raw)
                 .await?;
             let evaluation = crate::grype_remediation::evaluate(advisory, target).await?;
-            let rows = store
+            let rows = advisory
                 .remediation_history(target, occurrence, resolved)
                 .await?;
             let episode = &rows["remediations"][0];
@@ -830,7 +791,7 @@ macro_rules! exercise_remediation {
             .await?;
 
         assert!(
-            store.remediation_history(target + 1, occurrence, 0).await?["remediations"]
+            advisory.remediation_history(target + 1, occurrence, 0).await?["remediations"]
                 .as_array()
                 .unwrap()
                 .is_empty()

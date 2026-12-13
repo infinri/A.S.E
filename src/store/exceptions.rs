@@ -167,40 +167,6 @@ impl Store {
         );
         Ok(())
     }
-
-    async fn exception_history(
-        &self,
-        target: i64,
-        occurrence: i64,
-        after: i64,
-        limit: u16,
-    ) -> Result<Vec<Exception>> {
-        ensure!(
-            after >= 0 && (1..=500).contains(&limit),
-            "invalid exception history page"
-        );
-        sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM advisory_occurrences WHERE target_id = ? AND id = ?",
-        )
-        .bind(target)
-        .bind(occurrence)
-        .fetch_optional(&self.pool)
-        .await?
-        .context("occurrence does not exist for this target")?;
-        Ok(sqlx::query_as(
-            "SELECT entry.*,
-                    CASE WHEN revoked_at IS NOT NULL THEN 'revoked'
-                         WHEN expires_at <= unixepoch() THEN 'expired'
-                         ELSE 'active' END AS status
-             FROM advisory_exceptions AS entry
-             WHERE occurrence_id = ? AND id > ? ORDER BY id LIMIT ?",
-        )
-        .bind(occurrence)
-        .bind(after)
-        .bind(i64::from(limit) + 1)
-        .fetch_all(&self.pool)
-        .await?)
-    }
 }
 
 pub(super) fn validate_audit_fields(actor: &str, reason: &str) -> Result<()> {
@@ -231,23 +197,13 @@ impl AdvisoryStore<'_> {
         actor: &str,
         reason: &str,
     ) -> Result<i64> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .grant_exception(target, occurrence, duration, actor, reason)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .grant_exception(target, occurrence, duration, actor, reason)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .grant_exception(target, occurrence, duration, actor, reason)
-                    .await
-            }
-        }
+        with_store!(
+            self,
+            store,
+            store
+                .grant_exception(target, occurrence, duration, actor, reason)
+                .await
+        )
     }
 
     pub(super) async fn revoke_exception(
@@ -257,23 +213,13 @@ impl AdvisoryStore<'_> {
         actor: &str,
         reason: &str,
     ) -> Result<()> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .revoke_exception(target, exception, actor, reason)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .revoke_exception(target, exception, actor, reason)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .revoke_exception(target, exception, actor, reason)
-                    .await
-            }
-        }
+        with_store!(
+            self,
+            store,
+            store
+                .revoke_exception(target, exception, actor, reason)
+                .await
+        )
     }
 
     async fn exception_history(
@@ -283,22 +229,41 @@ impl AdvisoryStore<'_> {
         after: i64,
         limit: u16,
     ) -> Result<Vec<Exception>> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .exception_history(target, occurrence, after, limit)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .exception_history(target, occurrence, after, limit)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .exception_history(target, occurrence, after, limit)
-                    .await
-            }
-        }
+        ensure!(
+            after >= 0 && (1..=500).contains(&limit),
+            "invalid exception history page"
+        );
+        let clock = match self {
+            Self::Sqlite(_) => "unixepoch()",
+            Self::Postgres(_) => "floor(extract(epoch FROM statement_timestamp()))::bigint",
+            Self::Mysql(_) => "UNIX_TIMESTAMP()",
+        };
+        with_store!(self, store, {
+            sqlx::QueryBuilder::new("SELECT id FROM advisory_occurrences WHERE target_id = ")
+                .push_bind(target)
+                .push(" AND id = ")
+                .push_bind(occurrence)
+                .build_query_scalar::<i64>()
+                .fetch_optional(&store.pool)
+                .await?
+                .context("occurrence does not exist for this target")?;
+            Ok(sqlx::QueryBuilder::new(
+                "SELECT entry.*, CASE WHEN revoked_at IS NOT NULL THEN 'revoked'
+                     WHEN expires_at <= ",
+            )
+            .push(clock)
+            .push(
+                " THEN 'expired' ELSE 'active' END AS status
+                       FROM advisory_exceptions AS entry WHERE occurrence_id = ",
+            )
+            .push_bind(occurrence)
+            .push(" AND id > ")
+            .push_bind(after)
+            .push(" ORDER BY id LIMIT ")
+            .push_bind(i64::from(limit) + 1)
+            .build_query_as::<Exception>()
+            .fetch_all(&store.pool)
+            .await?)
+        })
     }
 }

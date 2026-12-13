@@ -5,8 +5,8 @@ use super::MysqlInventory;
 use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
-        DeliveryLease, DeliveryOutcome, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS,
-        MAX_DESTINATIONS, delivery_transition, validate_destinations, validate_timestamp,
+        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, MAX_DESTINATIONS,
+        validate_destinations, validate_timestamp,
     },
 };
 
@@ -183,36 +183,6 @@ impl MysqlInventory {
             .push(" ORDER BY id");
         update.build().execute(&self.pool).await?;
         Ok(())
-    }
-
-    pub async fn complete_notification(
-        &self,
-        lease: &DeliveryLease,
-        now: i64,
-        outcome: DeliveryOutcome,
-    ) -> Result<bool> {
-        validate_timestamp(now)?;
-        let (state, next, reason) = delivery_transition(lease.attempt, now, outcome);
-        let changed = sqlx::query(
-            "UPDATE notification_deliveries
-             SET state = ?, next_attempt_at = ?, last_outcome = ?,
-                 finished_at = ?, lease_expires_at = NULL
-             WHERE id = ? AND idempotency_key = ? AND state = 'leased' AND attempts = ?
-               AND lease_expires_at = ? AND lease_expires_at > ? AND last_attempt_at <= ?",
-        )
-        .bind(state)
-        .bind(next)
-        .bind(reason)
-        .bind(next.is_none().then_some(now))
-        .bind(lease.id)
-        .bind(lease.idempotency_key.as_bytes())
-        .bind(lease.attempt)
-        .bind(lease.expires_at)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(changed.rows_affected() == 1)
     }
 
     pub async fn notification_deliveries(&self, evaluation: i64) -> Result<Vec<DeliveryStatus>> {

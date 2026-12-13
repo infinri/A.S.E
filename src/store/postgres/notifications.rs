@@ -5,8 +5,8 @@ use super::PostgresInventory;
 use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
-        DeliveryLease, DeliveryOutcome, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS,
-        MAX_DESTINATIONS, delivery_transition, validate_destinations, validate_timestamp,
+        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, MAX_DESTINATIONS,
+        validate_destinations, validate_timestamp,
     },
 };
 
@@ -124,35 +124,6 @@ impl PostgresInventory {
         .fetch_optional(&mut *transaction).await?;
         transaction.commit().await?;
         Ok(lease)
-    }
-
-    pub async fn complete_notification(
-        &self,
-        lease: &DeliveryLease,
-        now: i64,
-        outcome: DeliveryOutcome,
-    ) -> Result<bool> {
-        validate_timestamp(now)?;
-        let (state, next, reason) = delivery_transition(lease.attempt, now, outcome);
-        let changed = sqlx::query(
-            "UPDATE notification_deliveries
-             SET state = $1, next_attempt_at = $2, last_outcome = $3,
-                 finished_at = $4, lease_expires_at = NULL
-             WHERE id = $5 AND idempotency_key = $6 AND state = 'leased' AND attempts = $7
-               AND lease_expires_at = $8 AND lease_expires_at > $9 AND last_attempt_at <= $9",
-        )
-        .bind(state)
-        .bind(next)
-        .bind(reason)
-        .bind(next.is_none().then_some(now))
-        .bind(lease.id)
-        .bind(&lease.idempotency_key)
-        .bind(lease.attempt)
-        .bind(lease.expires_at)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(changed.rows_affected() == 1)
     }
 
     pub async fn notification_deliveries(&self, evaluation: i64) -> Result<Vec<DeliveryStatus>> {

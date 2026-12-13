@@ -171,36 +171,6 @@ impl Store {
         Ok(lease)
     }
 
-    pub async fn complete_notification(
-        &self,
-        lease: &DeliveryLease,
-        now: i64,
-        outcome: DeliveryOutcome,
-    ) -> Result<bool> {
-        validate_timestamp(now)?;
-        let (state, next_attempt_at, last_outcome) =
-            delivery_transition(lease.attempt, now, outcome);
-        let changed = sqlx::query(
-            "UPDATE notification_deliveries
-             SET state = ?, next_attempt_at = ?, last_outcome = ?, finished_at = ?, lease_expires_at = NULL
-             WHERE id = ? AND idempotency_key = ? AND state = 'leased' AND attempts = ?
-               AND lease_expires_at = ? AND lease_expires_at > ? AND last_attempt_at <= ?",
-        )
-        .bind(state)
-        .bind(next_attempt_at)
-        .bind(last_outcome)
-        .bind(next_attempt_at.is_none().then_some(now))
-        .bind(lease.id)
-        .bind(&lease.idempotency_key)
-        .bind(lease.attempt)
-        .bind(lease.expires_at)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(changed.rows_affected() == 1)
-    }
-
     pub async fn notification_deliveries(&self, evaluation_id: i64) -> Result<Vec<DeliveryStatus>> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query_scalar::<_, i64>("SELECT id FROM advisory_evaluations WHERE id = ?")
@@ -251,23 +221,13 @@ impl AdvisoryStore<'_> {
         destinations: &[String],
         now: i64,
     ) -> Result<Vec<i64>> {
-        match self {
-            Self::Sqlite(store) => {
-                store
-                    .enqueue_notification(evaluation, destinations, now)
-                    .await
-            }
-            Self::Postgres(store) => {
-                store
-                    .enqueue_notification(evaluation, destinations, now)
-                    .await
-            }
-            Self::Mysql(store) => {
-                store
-                    .enqueue_notification(evaluation, destinations, now)
-                    .await
-            }
-        }
+        with_store!(
+            self,
+            store,
+            store
+                .enqueue_notification(evaluation, destinations, now)
+                .await
+        )
     }
 
     pub async fn claim_notification(
@@ -275,11 +235,11 @@ impl AdvisoryStore<'_> {
         now: i64,
         destinations: &[String],
     ) -> Result<Option<DeliveryLease>> {
-        match self {
-            Self::Sqlite(store) => store.claim_notification(now, destinations).await,
-            Self::Postgres(store) => store.claim_notification(now, destinations).await,
-            Self::Mysql(store) => store.claim_notification(now, destinations).await,
-        }
+        with_store!(
+            self,
+            store,
+            store.claim_notification(now, destinations).await
+        )
     }
 
     pub async fn complete_notification(
@@ -288,19 +248,47 @@ impl AdvisoryStore<'_> {
         now: i64,
         outcome: DeliveryOutcome,
     ) -> Result<bool> {
-        match self {
-            Self::Sqlite(store) => store.complete_notification(lease, now, outcome).await,
-            Self::Postgres(store) => store.complete_notification(lease, now, outcome).await,
-            Self::Mysql(store) => store.complete_notification(lease, now, outcome).await,
+        validate_timestamp(now)?;
+        let (state, next, reason) = delivery_transition(lease.attempt, now, outcome);
+        // Only the worker holding this exact, unexpired attempt may finish it.
+        macro_rules! finish {
+            ($store:expr, $key:expr) => {
+                sqlx::QueryBuilder::new("UPDATE notification_deliveries SET state = ")
+                    .push_bind(state)
+                    .push(", next_attempt_at = ")
+                    .push_bind(next)
+                    .push(", last_outcome = ")
+                    .push_bind(reason)
+                    .push(", finished_at = ")
+                    .push_bind(next.is_none().then_some(now))
+                    .push(", lease_expires_at = NULL WHERE id = ")
+                    .push_bind(lease.id)
+                    .push(" AND idempotency_key = ")
+                    .push_bind($key)
+                    .push(" AND state = 'leased' AND attempts = ")
+                    .push_bind(lease.attempt)
+                    .push(" AND lease_expires_at = ")
+                    .push_bind(lease.expires_at)
+                    .push(" AND lease_expires_at > ")
+                    .push_bind(now)
+                    .push(" AND last_attempt_at <= ")
+                    .push_bind(now)
+                    .build()
+                    .execute(&$store.pool)
+                    .await?
+                    .rows_affected()
+            };
         }
+        let changed = match self {
+            Self::Sqlite(store) => finish!(store, &lease.idempotency_key),
+            Self::Postgres(store) => finish!(store, &lease.idempotency_key),
+            Self::Mysql(store) => finish!(store, lease.idempotency_key.as_bytes()),
+        };
+        Ok(changed == 1)
     }
 
     pub async fn notification_deliveries(self, evaluation: i64) -> Result<Vec<DeliveryStatus>> {
-        match self {
-            Self::Sqlite(store) => store.notification_deliveries(evaluation).await,
-            Self::Postgres(store) => store.notification_deliveries(evaluation).await,
-            Self::Mysql(store) => store.notification_deliveries(evaluation).await,
-        }
+        with_store!(self, store, store.notification_deliveries(evaluation).await)
     }
 }
 
@@ -415,9 +403,17 @@ pub(super) async fn claim_and_schedule_retry(
     );
     let (a, b) = (a?, b?);
     assert_ne!(a.is_some(), b.is_some());
-    let claim = a.or(b).unwrap();
+    let mut claim = a.or(b).unwrap();
     assert_eq!(claim.evaluation_id, evaluation);
     assert_eq!(claim.destination, "security");
+    // A mismatched key must leave the real lease available for its retry.
+    let key = std::mem::replace(&mut claim.idempotency_key, "wrong-key".into());
+    assert!(
+        !store
+            .complete_notification(&claim, now + 1, DeliveryOutcome::Delivered)
+            .await?
+    );
+    claim.idempotency_key = key;
     assert!(
         store
             .complete_notification(
@@ -652,7 +648,7 @@ mod tests {
         assert_eq!(lease.target_id, target);
         assert_eq!(lease.destination, "team-b");
         assert!(
-            store
+            AdvisoryStore::from(&store)
                 .complete_notification(&lease, 101, DeliveryOutcome::Delivered)
                 .await?
         );
@@ -689,12 +685,12 @@ mod tests {
         let a = store.claim_notification(100, &all).await?.unwrap();
         let b = store.claim_notification(100, &all).await?.unwrap();
         assert!(
-            store
+            AdvisoryStore::from(&store)
                 .complete_notification(&a, 101, DeliveryOutcome::Delivered)
                 .await?
         );
         assert!(
-            store
+            AdvisoryStore::from(&store)
                 .complete_notification(
                     &b,
                     101,
@@ -713,12 +709,12 @@ mod tests {
         assert_eq!(retry.attempt, 2);
         assert_eq!(retry.idempotency_key, b.idempotency_key);
         assert!(
-            !reopened
+            !AdvisoryStore::from(&reopened)
                 .complete_notification(&b, 3_702, DeliveryOutcome::Delivered)
                 .await?
         );
         assert!(
-            reopened
+            AdvisoryStore::from(&reopened)
                 .complete_notification(&retry, 3_702, DeliveryOutcome::PermanentFailure)
                 .await?
         );
@@ -750,7 +746,7 @@ mod tests {
             let now = lease.expires_at;
             let replacement = right.claim_notification(now, &destinations).await?.unwrap();
             assert!(
-                !left
+                !AdvisoryStore::from(&left)
                     .complete_notification(&lease, now, DeliveryOutcome::Delivered)
                     .await?
             );

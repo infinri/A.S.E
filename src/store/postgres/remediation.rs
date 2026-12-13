@@ -5,8 +5,8 @@ use super::{PostgresInventory, lock_target};
 use crate::store::{
     StoredScan,
     remediation::{
-        ACTIVE_SQL, CANDIDATE_SQL, HISTORY_SQL, RemediationCandidate, can_reopen,
-        regressed_matches, remediation_insert_sql, render_history,
+        ACTIVE_SQL, CANDIDATE_SQL, RemediationCandidate, can_reopen, regressed_matches,
+        remediation_insert_sql,
     },
 };
 
@@ -53,21 +53,6 @@ impl PostgresInventory {
         .context("selected scans or affected evidence changed during verification")?;
         transaction.commit().await?;
         Ok(id)
-    }
-
-    pub(crate) async fn remediation_history(
-        &self,
-        target: i64,
-        occurrence: i64,
-        after: i64,
-    ) -> Result<serde_json::Value> {
-        let rows = sqlx::query_as(HISTORY_SQL)
-            .bind(target)
-            .bind(occurrence)
-            .bind(after)
-            .fetch_all(&self.pool)
-            .await?;
-        render_history(target, occurrence, rows)
     }
 }
 
