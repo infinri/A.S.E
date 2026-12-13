@@ -15,6 +15,9 @@ async function api(path, options = {}) {
   if (!response.ok) throw new Error("Request failed (HTTP " + response.status + ").");
   return response.json();
 }
+function postJson(path, input) {
+  return api(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)});
+}
 function button(container, label, perform) {
   const control = document.createElement("button");
   control.textContent = label;
@@ -29,10 +32,14 @@ function button(container, label, perform) {
   return control;
 }
 function evidence(container, label, value) {
-  const details = document.createElement("details"), summary = document.createElement("summary"), pre = document.createElement("pre");
+  const details = document.createElement("details"), summary = document.createElement("summary");
   summary.textContent = label;
-  pre.textContent = JSON.stringify(value, null, 2);
-  details.append(summary, pre);
+  details.append(summary);
+  details.addEventListener("toggle", () => {
+    const pre = document.createElement("pre");
+    pre.textContent = JSON.stringify(value, null, 2);
+    details.append(pre);
+  }, {once:true});
   container.append(details);
 }
 function table(container, heading, columns, rows) {
@@ -73,7 +80,7 @@ function exceptionForm(container, row, target) {
     const path = "targets/" + target + (active ? "/exception-records/" + active + "/revoke" : "/exceptions/" + row.id);
     submit.disabled = true;
     try {
-      await api(path, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+      await postJson(path, input);
       if (current === generation) await detail();
     } catch(error) { if (current === generation) el("status").textContent = error.message; }
     finally { submit.disabled = false; }
@@ -166,9 +173,17 @@ async function detail() {
       inventoryPage(0);
       dependencyGraph(container, target, inventory.snapshot, current);
     } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
-    const packages = (inventory?.inventory?.components || []).filter(component => reachabilityRoute(component.purl));
-    const javaOnly = packages.every(component => component.purl.startsWith("pkg:maven/"));
-    if (inventory?.snapshot?.provenance?.context === "deployed" && packages.length) {
+    const packages = new Set();
+    let javaOnly = true;
+    if (inventory?.snapshot?.provenance?.context === "deployed") {
+      for (const {purl} of inventory.inventory.components) {
+        const route = reachabilityRoute(purl);
+        if (!route) continue;
+        packages.add(purl);
+        if (route !== "java-reachability") javaOnly = false;
+      }
+    }
+    if (packages.size) {
       const java = document.createElement("details"), heading = document.createElement("summary");
       heading.textContent = javaOnly ? "Java reachability" : "Function reachability";
       const form = document.createElement("form"), advisory = document.createElement("input");
@@ -179,7 +194,11 @@ async function detail() {
       advisoryLabel.append(advisory);
       const selectedPackage = document.createElement("select"), packageLabel = document.createElement("label");
       packageLabel.textContent = javaOnly ? "Maven package" : "Deployed package";
-      for (const purl of new Set(packages.map(component => component.purl))) selectedPackage.add(new Option(purl));
+      java.addEventListener("toggle", () => {
+        const options = document.createDocumentFragment();
+        for (const purl of packages) options.append(new Option(purl));
+        selectedPackage.append(options);
+      }, {once:true});
       packageLabel.append(selectedPackage);
       const submit = document.createElement("button"), result = document.createElement("div");
       submit.textContent = "Show reachability";
@@ -288,29 +307,30 @@ async function detail() {
     }
     button(container, "View business policy history", control => policyHistory(0, control));
     if (role !== "project_auditor") evidence(container, "Schedule", schedule);
-    const controls = el("targetControls").content.cloneNode(true);
-    const assignment = controls.querySelector(".assignment"), settings = controls.querySelector(".schedule");
-    assignment.elements.owner.value = el("target").selectedOptions[0].dataset.owner;
-    settings.elements.every_seconds.value = schedule?.interval_seconds ?? 3600;
-    for (const key of ["refresh_inventory", "scan_grype"]) settings.elements[key].checked = Boolean(schedule?.[key]);
-    for (const form of [assignment, settings]) {
-      form.addEventListener("submit", async event => {
-        event.preventDefault();
-        const ownerChange = form === assignment;
-        const input = ownerChange ? {owner:form.elements.owner.value} : {every_seconds:Number(form.elements.every_seconds.value)};
-        if (!ownerChange) {
-          for (const box of form.querySelectorAll("input[type=checkbox]")) input[box.name] = box.checked;
-        }
-        const submit = form.querySelector("button"); submit.disabled = true;
-        try {
-          await api("targets/" + target + (ownerChange ? "/owner" : "/schedule"), {method:"POST",
-            headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
-          if (current === generation) await refresh(target);
-        } catch (error) { if (current === generation) el("status").textContent = error.message; }
-        finally { submit.disabled = false; }
-      });
+    if (role === "operator") {
+      const controls = el("targetControls").content.cloneNode(true);
+      const assignment = controls.querySelector(".assignment"), settings = controls.querySelector(".schedule");
+      assignment.elements.owner.value = el("target").selectedOptions[0].dataset.owner;
+      settings.elements.every_seconds.value = schedule?.interval_seconds ?? 3600;
+      for (const key of ["refresh_inventory", "scan_grype"]) settings.elements[key].checked = Boolean(schedule?.[key]);
+      for (const form of [assignment, settings]) {
+        form.addEventListener("submit", async event => {
+          event.preventDefault();
+          const ownerChange = form === assignment;
+          const input = ownerChange ? {owner:form.elements.owner.value} : {every_seconds:Number(form.elements.every_seconds.value)};
+          if (!ownerChange) {
+            for (const box of form.querySelectorAll("input[type=checkbox]")) input[box.name] = box.checked;
+          }
+          const submit = form.querySelector("button"); submit.disabled = true;
+          try {
+            await postJson("targets/" + target + (ownerChange ? "/owner" : "/schedule"), input);
+            if (current === generation) await refresh(target);
+          } catch (error) { if (current === generation) el("status").textContent = error.message; }
+          finally { submit.disabled = false; }
+        });
+      }
+      container.append(controls);
     }
-    if (role === "operator") container.append(controls);
     if (schedule?.enabled && role === "operator") {
       const pause = document.createElement("button");
       pause.textContent = "Pause schedule";
@@ -323,19 +343,26 @@ async function detail() {
     }
     if (life.evaluation && role !== "project_auditor") {
       const deliveryPath = "evaluations/" + life.evaluation.id + "/deliveries";
-      const [deliveries, destinations] = await Promise.all([api(deliveryPath), api("destinations")]);
+      const deliveryPanel = document.createElement("section");
+      container.append(deliveryPanel);
+      async function loadDeliveries() {
+        const deliveries = await api(deliveryPath);
+        if (current !== generation) return;
+        deliveryPanel.replaceChildren();
+        table(deliveryPanel, "Notification delivery", ["Destination","State","Attempts","Last outcome"],
+          deliveries.map(row => [row.destination,row.state,row.attempts,row.last_outcome]));
+      }
+      await loadDeliveries();
       if (current !== generation) return;
-      table(container, "Notification delivery", ["Destination","State","Attempts","Last outcome"],
-        deliveries.map(row => [row.destination,row.state,row.attempts,row.last_outcome]));
-      if (destinations.length && role === "operator") {
+      const destinations = profileSettings?.destinations;
+      if (role === "operator" && destinations?.length) {
         const label = document.createElement("label"), select = document.createElement("select");
         label.textContent = "Notification destination";
         for (const destination of destinations) select.add(new Option(destination));
         label.append(select); container.append(label);
         button(container, "Queue notification", async () => {
-          await api(deliveryPath, {method:"POST",headers:{"Content-Type":"application/json"},
-            body: JSON.stringify({destinations:[select.value]})});
-          if (current === generation) await detail();
+          await postJson(deliveryPath, {destinations:[select.value]});
+          if (current === generation) await loadDeliveries();
         });
       }
     }
@@ -365,8 +392,7 @@ function showProfile(settings) {
 async function saveProfile(change) {
   const session = token;
   try {
-    const saved = await api("profile", {method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({revision:profileSettings.revision,change})});
+    const saved = await postJson("profile", {revision:profileSettings.revision, change});
     if (session === token) { showProfile(saved); el("status").textContent = "Profile saved."; }
   } catch (error) {
     if (session === token) el("status").textContent = error.message + " Refresh to reload the current profile.";
@@ -444,11 +470,13 @@ async function refresh(selected) {
         control.remove();
       });
     }
+    const options = document.createDocumentFragment();
     for (const target of targets) {
       const option = new Option(target.name, target.id);
       option.dataset.owner = target.owner ?? "";
-      el("target").add(option);
+      options.append(option);
     }
+    el("target").append(options);
     if (selected != null) el("target").value = String(selected);
     if (targets.length && !el("target").value) el("target").selectedIndex = 0;
     el("importForm").hidden = el("importNote").hidden = !targets.length || role !== "operator";
@@ -488,7 +516,7 @@ el("registerForm").addEventListener("submit", async event => {
   const input = Object.fromEntries([...new FormData(form)].filter(([, value]) => value.trim()));
   control.disabled = true;
   try {
-    const target = await api("targets", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)});
+    const target = await postJson("targets", input);
     if (token === sessionToken && el("target").value === previousTarget) { form.reset(); await refresh(target.id); }
   } catch (error) { if (token === sessionToken) el("status").textContent = error.message; }
   finally { control.disabled = false; }
@@ -556,9 +584,7 @@ function behaviorReview(panel, id, current) {
     const input = {action:action.value, reason:reason.value};
     if (!duration.disabled) input.for_seconds = Number(duration.value) * 3600;
     try {
-      await api("package-behavior/" + id + "/review", {
-        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)
-      });
+      await postJson("package-behavior/" + id + "/review", input);
       if (generation === current) await showBehavior(id);
     } catch (error) {
       if (generation === current) el("status").textContent = error.message;
