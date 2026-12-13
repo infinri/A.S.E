@@ -134,9 +134,9 @@ proposed merge result.
 | Change | Coverage |
 | --- | --- |
 | Documentation and images | Package and syntax preflight |
-| Code, test, packaging or workflow changes | Locked Rust tests on Linux x64, Apple silicon macOS and Windows x64. Each runs authorization and organization isolation fixtures. Linux formatting and Clippy run in a separate parallel job. |
+| Code, test, packaging or workflow changes | Locked Rust tests on Linux x64 and Windows x64. Each runs authorization and organization isolation fixtures. Linux formatting and Clippy run in a separate parallel job. |
 | Push to master | The same classified checks on the integrated commit. |
-| Manual release qualification | Five native platforms, packaged installation, restart, provider and cross-platform fixtures, signed upgrade and restore. Supply the full SHA of the previous reviewed revision as the baseline. |
+| Manual release qualification | Five native platforms including both macOS architectures, packaged installation, restart, provider and cross-platform fixtures, signed upgrade and restore. Supply the full SHA of the previous reviewed revision as the baseline. |
 
 Ordinary test and lint jobs cache Cargo downloads and debug build artifacts
 by runner, architecture, toolchain and lockfile. Release builds retain their
@@ -148,8 +148,9 @@ The earlier [baseline run](https://github.com/infinri/A.S.E/actions/runs/4905958
 took 32m 35s on Intel macOS and 27m 18s on Windows, excluding queue time. A
 [first revision](https://github.com/infinri/A.S.E/actions/runs/49113707215)
 still sent a workflow-only PR through full release qualification. The normal
-PR lane now runs without candidate packaging, live provider downloads, or
-baseline rebuilds. Record both cold and warm run timings before setting a
+PR lane now runs without candidate packaging, live provider downloads,
+baseline rebuilds, or macOS runner queues. Use manual qualification for
+macOS-specific changes before merging. Record both cold and warm run timings before setting a
 turnaround target.
 
 Before enforcing the rule, verify the check on a branch with an intentional

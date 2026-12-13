@@ -9,11 +9,12 @@ class CoverageTiers(unittest.TestCase):
         self.assertEqual(classify("pull_request", [b"README.md", b"docs/assets/banner.webp"]), "docs")
         self.assertEqual(classify("pull_request", [b"docs/example.sh"]), "standard")
 
-    def test_ordinary_code_runs_each_operating_system(self):
+    def test_ordinary_code_avoids_release_runner_queues(self):
         self.assertEqual(classify("pull_request", [b"rust/src/api.rs", b"docs/README.md"]), "standard")
         runners = matrix_for("standard")["include"]
         self.assertEqual(tuple(row["os"] for row in runners), PR_RUNNERS)
-        self.assertEqual(runners[1]["runner"], "macos-15")
+        self.assertEqual([row["runner"] for row in runners], ["ubuntu-24.04", "windows-latest"])
+        self.assertIn({"os": "macos-latest", "runner": "macos-15"}, matrix_for("full")["include"])
 
     def test_release_qualification_is_explicit(self):
         for path in [b"Cargo.lock", b"rust/migrations/mysql/0001.sql", b"rust/packaging/unit",
