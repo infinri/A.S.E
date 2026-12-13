@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::java_reachability::{
-    Artifact, Selector, digest_valid, inventory_identifies, read_signed, selected,
+use crate::deployed_reachability::{
+    Artifact, Selector, digest_valid, read_signed, selected, show_selected, verify_inventory,
 };
 use crate::store::{advisory::AdvisoryStore, java_reachability as storage};
 
@@ -273,21 +273,7 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
         "application and library identities coincide"
     );
     let inventory = crate::parse_inventory(&store.inventory_for_snapshot(snapshot.id).await?)?;
-    let mut components = inventory
-        .components
-        .iter()
-        .filter(|c| c.purl.as_ref() == Some(&lib.purl));
-    ensure!(
-        inventory
-            .subject
-            .as_ref()
-            .is_some_and(|c| inventory_identifies(c, &app))
-            && components
-                .next()
-                .is_some_and(|c| inventory_identifies(c, &lib))
-            && components.next().is_none(),
-        "artifacts do not identify the selected deployed inventory subject and component"
-    );
+    verify_inventory(&inventory, &app, std::slice::from_ref(&lib))?;
     verify_bytes(&input.application, &app.sha256)?;
     verify_bytes(&input.library, &lib.sha256)?;
     verify_bytes(&input.report, &a.report_sha256)?;
@@ -316,17 +302,7 @@ pub async fn show(store: AdvisoryStore<'_>, target: i64, selector: &Selector) ->
         );
     }
     canonical_purl(&selector.purl, true)?;
-    let snapshot = selected(store, target).await?;
-    if let Some(snapshot) = &snapshot
-        && let Some(receipt) =
-            storage::selected(store, snapshot.provenance.id, selector, None).await?
-    {
-        return Ok(receipt);
-    }
-    Ok(
-        json!({"target":target,"advisory":selector.advisory,"purl":selector.purl,
-        "observation":snapshot.map(|s| s.provenance.id),"function_reachability":{"status":"unknown","reason":"no_matching_deployed_evidence"}}),
-    )
+    show_selected(store, target, selector).await
 }
 
 pub(crate) async fn for_policy<'a>(
@@ -336,22 +312,16 @@ pub(crate) async fn for_policy<'a>(
     advisory_ids: impl IntoIterator<Item = &'a str>,
     purl: &str,
 ) -> Result<Option<Value>> {
-    if canonical_purl(purl, true).is_ok() {
-        for advisory in advisory_ids {
-            let selector = Selector {
-                advisory: advisory.to_owned(),
-                purl: purl.to_owned(),
-            };
-            if let Some(receipt) =
-                storage::selected(store, observation, &selector, Some(id)).await?
-                && receipt["report"]["applicability"] == "signed_function_mapping"
-                && receipt["report"]["release_role"] == "affected"
-            {
-                return Ok(Some(receipt));
-            }
-        }
+    if canonical_purl(purl, true).is_err() {
+        return Ok(None);
     }
-    Ok(None)
+    Ok(storage::pinned(store, observation, id, advisory_ids, purl)
+        .await?
+        .filter(|receipt| {
+            let evidence = &receipt["report"];
+            evidence["applicability"] == "signed_function_mapping"
+                && evidence["release_role"] == "affected"
+        }))
 }
 
 pub async fn execute(store: AdvisoryStore<'_>, command: Command) -> Result<Value> {

@@ -7,6 +7,7 @@ mod binary_identification;
 mod ci;
 mod config;
 mod correlation;
+mod deployed_reachability;
 mod discovery;
 mod discovery_sources;
 mod doctor;
