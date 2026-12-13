@@ -1,5 +1,7 @@
 # A.S.E. Rust rebuild implementation ledger
 
+This historical ledger records decisions at the time of each checkpoint. See the [engineering completion matrix](engineering-completion.md) for final qualification and the [customer guide](../getting-started.md) for current installation.
+
 ## M0 baseline
 
 The baseline is `210efb58d05f1451cbf885b453831ca999ac54b3` on `master`.
@@ -11,10 +13,10 @@ published `v1.0.0` tag (`c6d241e`) is an available standalone baseline.
 Do not edit tags.
 
 The standalone release polled advisories and matched against a Composer
-lockfile. The current PHP application sends Composer and declared infrastructure
-CycloneDX inventories to Dependency-Track, which owns matching and portfolio
-state. A.S.E. scores resulting findings and sends urgent alerts to the owning
-team. The existing [parity report](../parity-report.md) observed eleven findings
+lockfile. At the baseline revision, the PHP application sent Composer and declared infrastructure
+CycloneDX inventories to Dependency-Track, which owned matching and portfolio
+state. A.S.E. scored resulting findings and sent urgent alerts to the owning
+team. The existing [parity report](https://github.com/infinri/A.S.E/blob/90fd28662979f98c508334b78c72e830a9353813/docs/parity-report.md) observed eleven findings
 from Dependency-Track against an 828-package Magento lockfile, with six P1
 findings under that experiment's policy and no divergence within the older
 scanner's shared detection window. These are historical observations from

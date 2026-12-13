@@ -16,6 +16,8 @@ use crate::store::{self, mysql, postgres};
 
 #[derive(Serialize)]
 pub(crate) struct Report {
+    product: &'static str,
+    version: &'static str,
     pub checks_passed: bool,
     database: Value,
     operations: Option<operations::Operations>,
@@ -157,6 +159,8 @@ pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
         local_providers.insert(crate::binary_identification::PROVIDER, check);
     }
     Report {
+        product: "A.S.E. V2",
+        version: env!("CARGO_PKG_VERSION"),
         checks_passed,
         database: db,
         operations,

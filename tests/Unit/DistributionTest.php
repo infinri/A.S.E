@@ -112,10 +112,12 @@ final class DistributionTest extends TestCase
     }
 
     #[Test]
-    public function testReadmeDescribesThePlatform(): void
+    public function testReadmeLinksToLegacyIntegrationDocumentation(): void
     {
         $readme = (string) file_get_contents($this->repoRoot . '/README.md');
         self::assertNotEmpty($readme);
+        self::assertStringContainsString('docs/legacy-readme.md)', $readme);
+        $readme = (string) file_get_contents($this->repoRoot . '/docs/legacy-readme.md');
         self::assertStringContainsString('Dependency-Track', $readme);
         self::assertStringContainsString('ase-sync', $readme);
         self::assertStringContainsString('ase-alert', $readme);

@@ -132,7 +132,11 @@ fn client(repo: &str) -> Result<Client> {
     );
     Ok(Client::builder()
         .default_headers(headers)
-        .user_agent("A.S.E. issue synchronization")
+        .user_agent(concat!(
+            "ase/",
+            env!("CARGO_PKG_VERSION"),
+            " (issue synchronization)"
+        ))
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))

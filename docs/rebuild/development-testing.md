@@ -124,16 +124,4 @@ To uninstall the foreground setup, stop the API and worker with Ctrl+C, revoke t
 
 ## Owner acceptance checklist
 
-Record commit, operator, date, environment, expected and observed result, and private evidence reference per row. Mark a failed check open.
-
-Use the [engineering completion matrix](engineering-completion.md) for candidate qualification and the exact owner-controlled receipts. For optional local evidence review, the [package behavior guide](package-behavior.md) shows how to inspect saved static and dynamic provider reports.
-
-- [ ] Test a real private repository and digest-pinned registry image with known components. Record immutable source IDs and coverage.
-- [ ] Receive one synthetic delivery at each approved Slack, Teams, SMTP and HTTPS destination. Verify inbox receipt, retry identity and worker restart.
-- [ ] Approve a scoped dependency update in a development repository, review its actual diff and protected CI, deploy, resolve, roll back, reopen and reconcile the bound ticket. Record the PR, CI run, deployed observation IDs, SLA and ticket evidence.
-- [ ] Verify two organization deployments, service accounts, team membership changes, OIDC operator and auditor sessions, denied writes, cross-organization denials and evidence export verification.
-- [ ] Review risk, reachability, provenance, license and lifecycle decisions against known fixtures. Record unsupported evidence. Complete licensed competitor comparisons where authorized.
-- [ ] Restore the target database, rotate test credentials and verify worker recovery in the owner's network and OS environment.
-- [ ] For production acceptance, retain and sign the exact candidate on all five native targets, verify signatures independently and record the owner's decision. Public distribution is a separate decision.
-
-Development testing can begin with the controlled fixtures and disposable profiles. Engineering completion depends on the open items in the [implementation ledger](implementation.md). Production acceptance requires the owner evidence above and the [release verification procedure](release.md). Detailed receipts for the original V2 actions are in the [V2 checklist](v2-owner-acceptance.md).
+Record the private results of the [eight owner-controlled actions](engineering-completion.md#owner-controlled-acceptance) against the full candidate commit. The [owner guide](v2-owner-acceptance.md) describes how to retain the decision and evidence. The [release procedure](release.md) covers preparation and verification of each native package.

@@ -73,7 +73,7 @@ const MAX_SBOM_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Register software inventories and check known advisories"
+    about = "A.S.E. V2: Register software inventories and check known advisories"
 )]
 struct Cli {
     #[arg(long, global = true)]

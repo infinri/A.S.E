@@ -164,7 +164,11 @@ fn source_client(source: &str) -> Result<Client> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
-        .user_agent("A.S.E. source discovery")
+        .user_agent(concat!(
+            "ase/",
+            env!("CARGO_PKG_VERSION"),
+            " (source discovery)"
+        ))
         .build()?)
 }
 

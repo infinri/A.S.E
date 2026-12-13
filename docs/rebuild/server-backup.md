@@ -8,7 +8,7 @@ source at the same point as the restored copy. Keep schema changes paused
 during the dump.
 
 Use a fresh protected backup directory for each run and credential files
-readable only by the operator. The examples assume the server roles and grants already exist.
+readable only by the operator. The shell examples require the database vendor’s client tools and a POSIX shell with `sha256sum`. Pre-create the server roles and grants. On macOS, `shasum -a 256` creates an equivalent checksum file and `shasum -a 256 -c FILE` verifies it.
 Save server configuration, access grants, TLS keys, A.S.E. configuration,
 notification secrets, provider executables and caches separately. Store
 the backup and its trusted checksum in your backup system.
@@ -113,7 +113,7 @@ ase --config source.toml migrate-database --to-config restored.toml \
 ```
 
 Require a successful exit and retain the manifest. It contains a row count
-and a content digest for each of the twelve business tables. An archive
+and a content digest for each of the 17 business tables. An archive
 checksum verifies the saved bytes, while this comparison checks the
 application records after restore. Restart workers on the selected database
 only after the migration comparison and content verification succeed.

@@ -1,6 +1,6 @@
 # Implementation Plan: Vulnerability Management Platform
 
-Status: active
+> Historical PHP and Dependency-Track plan. The original June plan is retained at commit `2049e3c3e08de4fd2b84eeb8375318c7c9d86493`. For current installation, see [A.S.E. V2](../../README.md).
 Date: 2026-06-10 (revised same day: single repo, no compose file, A.S.E rebuilt in place)
 Parent document: [vulnerability-management-platform.md](vulnerability-management-platform.md)
 
@@ -50,18 +50,7 @@ on the calendar. Every entry has an owner or it does not merge.
 
 ## WS4: Projects, routing, policy
 
-Configuration on the Dependency-Track instance, captured as a reproducible checklist in
-docs/configuration.md when done:
-
-| Project | Tag | Slack channel |
-|---|---|---|
-| Magento | team:ecommerce | #sec-ecommerce |
-| NetSuite integrations | team:erp | #sec-erp |
-| Declared: infra | team:infra | #sec-infra |
-| Hosts | team:infra | #sec-infra |
-
-Channel names indicative; confirm with team leads. Notification rules per project/tag to
-per-team Slack webhooks. Policy: P0/P1 model from the parent doc Section 6 expressed in
+The plan grouped test projects by owner tag and routed notifications to per-team Slack webhooks. Policy: P0/P1 model from the parent doc Section 6 expressed in
 the v5 CEL policy engine. Explicit verification: EPSS conditions, CISA KEV membership,
 compound conditions. The KEV result decides WS5's shape.
 
@@ -79,14 +68,14 @@ exist natively as Dependency-Track policies (verified working) for UI visibility
 
 ## WS6: Validation, cleanup, process
 
-1. Parity test: load this repo's own composer.lock plus the Magento lockfile via
+1. Parity test: load this repo's own composer.lock plus a representative application lockfile via
    ase-sync; diff Dependency-Track findings against legacy `bin/ase` output on the same
    lockfile. Explain every divergence before trusting either. Record in
    docs/parity-report.md.
 2. Two weeks of both alerting paths running; teams confirm relevance and routing.
 3. Runbook (docs/runbook.md): P0/P1 meaning, SLAs (P0 ack 1 business day, fix 7 days;
    P1 30 days), how to audit findings in the UI, who owns the platform.
-4. CI merge gates: `composer audit` failing on critical/high direct deps in the Magento
+4. CI merge gates: `composer audit` failing on critical/high direct deps in the application
    pipeline; ecosystem equivalents elsewhere.
 5. Cleanup: remove the legacy feed pollers, state manager, dedup, and `bin/ase` once the
    alerting slice replaces them; tag `mvp-final` and history preserve the MVP. Decide

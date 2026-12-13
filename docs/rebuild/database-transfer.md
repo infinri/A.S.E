@@ -10,7 +10,7 @@ ase --config source.toml migrate-database --to-config destination.toml --verify-
 ase --config destination.toml doctor
 ```
 
-The command streams the 13 business tables in dependency order. It preserves record IDs, binary reports and inventories, selected observations and their provenance, advisory occurrences, exception and remediation history, API audit intents and outcomes, schedule leases, notification attempts, routing watermarks and idempotency keys. For each table it checks a deterministic SHA-256 digest and row count against the destination inside the write transaction. The command emits the verified per-table manifest after commit.
+The command streams all 17 business tables in dependency order. It preserves record IDs, binary reports and inventories, selected observations and their provenance, advisory occurrences, exception and remediation history, API audit intents and outcomes, schedule leases, notification attempts, routing watermarks and idempotency keys. For each table it checks a deterministic SHA-256 digest and row count against the destination inside the write transaction. The command emits the verified per-table manifest after commit.
 
 Use the destination profile for the worker after cutover. Copy and validate operator configuration separately, including notification routes, credential references, provider pins, executables and caches. Leases retain their original expiration times. Before starting delivery, confirm the previous worker has stopped.
 

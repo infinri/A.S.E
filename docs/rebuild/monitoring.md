@@ -91,8 +91,7 @@ or run delivery workers. The dashboard supports owner assignment,
 recurring schedules, worker permissions, owner routing, inventory and
 findings pagination, remediation and exception history, and named
 notification queues.
-This interface serves the local operator. Multi-user authentication, roles
-and tenant boundaries remain separate acceptance requirements.
+This interface serves the local operator. Optional multi-user access is documented in [organization deployment](organization-deployment.md) and [OIDC gateway](oidc-gateway.md). Owner-environment acceptance remains separate.
 
 ## Reproduce the constrained SQLite deployment
 
@@ -233,17 +232,21 @@ Use an explicit unit override for a custom profile or binary path.
 Install the preview executable in an operator-owned directory and
 initialize the profile. From the extracted archive, install the supplied
 LaunchAgent in your account, using absolute executable and profile paths.
-Run these commands once after verifying `ase start --once`:
+The example assumes the binary is at `~/.local/bin/ase` and the profile at `~/.ase/monitor.toml`. Substitute your installation paths and verify `ase start --once` before running these commands once:
 
 ```sh
+(
+set -eu
 agent="$HOME/Library/LaunchAgents/org.infinri.ase.monitor.plist"
 mkdir -p "$HOME/Library/LaunchAgents"
-test ! -e "$agent" && install -m 0600 org.infinri.ase.monitor.plist "$agent"
+test ! -e "$agent"
+install -m 0600 org.infinri.ase.monitor.plist "$agent"
 plutil -replace ProgramArguments.0 -string "$HOME/.local/bin/ase" "$agent"
 plutil -replace ProgramArguments.2 -string "$HOME/.ase/monitor.toml" "$agent"
 plutil -lint "$agent"
 launchctl bootstrap "gui/$(id -u)" "$agent"
 launchctl print "gui/$(id -u)/org.infinri.ase.monitor"
+)
 ```
 
 Use `launchctl bootout "gui/$(id -u)" "$agent"` before changing the
@@ -253,7 +256,7 @@ domain. Each restart retains the explicit permissions in its profile.
 ### Run the Windows worker at login
 
 Use PowerShell in the extracted directory, under the monitoring user's
-account. Pass the absolute path to the same profile used for onboarding.
+account. Set `$profileFile` to the absolute path of the same profile used for onboarding. The example uses the default interactive profile.
 
 ```powershell
 $exe = (Resolve-Path .\ase.exe).Path
@@ -268,6 +271,14 @@ The task uses an interactive logon, limited privileges and one worker
 instance. It can retry three failures at one-minute intervals. Stop and
 disable it before cutover. Use a separately managed service identity
 for unattended operation when no user is logged in.
+
+### Remove a background worker
+
+Use the same account and registration name used during installation. Stop the dashboard separately. Keep the profile and database until you have verified recovery.
+
+- Linux: Run `systemctl --user disable --now ase-monitor.service`, remove the installed unit from `~/.config/systemd/user/`, and run `systemctl --user daemon-reload`.
+- macOS: Run `launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.infinri.ase.monitor.plist"` for the loaded agent, then remove that installed plist.
+- Windows: Run `Stop-ScheduledTask -TaskName 'A.S.E. local monitor'` if it is running, then `Unregister-ScheduledTask -TaskName 'A.S.E. local monitor'`. Confirm the displayed task name.
 
 ### Manage provider permissions and notification routes
 
