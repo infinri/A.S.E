@@ -1,4 +1,5 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
+use sqlx::{ColumnIndex, Decode, FromRow, Row, Type};
 
 use super::{
     Snapshot, Store, StoredScan,
@@ -7,6 +8,20 @@ use super::{
     postgres::PostgresInventory,
     schedule::EvaluationLease,
 };
+
+pub(super) fn decode_latest_scan<R>(row: Option<R>, target: i64) -> Result<Option<StoredScan>>
+where
+    R: Row,
+    &'static str: ColumnIndex<R>,
+    Option<i64>: for<'r> Decode<'r, R::Database> + Type<R::Database>,
+    StoredScan: for<'r> FromRow<'r, R>,
+{
+    let row = row.with_context(|| format!("target {target} does not exist"))?;
+    if row.try_get::<Option<i64>, _>("id")?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(StoredScan::from_row(&row)?))
+}
 
 macro_rules! advisory_reads {
     ($bind:literal) => {
@@ -345,6 +360,13 @@ mod tests {
 
     async fn exercise(store: AdvisoryStore<'_>, snapshot: &Snapshot) -> Result<()> {
         let target = snapshot.target_id;
+        let missing_target = i64::MAX;
+        let error = store.latest_scan(missing_target, None).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("target {missing_target} does not exist")
+        );
+        assert!(store.latest_scan(target, None).await?.is_none());
         let history = store.latest_osv_scan_id(snapshot.provenance.id).await?;
         let (left, right) = tokio::join!(
             store.record_osv_scan(snapshot, history, b"{}", None),
@@ -355,6 +377,11 @@ mod tests {
         let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
         assert_eq!(scan.id, first_scan);
         assert!(scan.current_inventory && scan.current_provenance);
+        assert_eq!(
+            store.latest_scan(target, None).await?.unwrap().id,
+            first_scan
+        );
+        assert!(store.latest_scan(target, Some("osv")).await?.is_none());
         let purl = "pkg:npm/example@1.0.0";
         let matches = [OccurrenceUpdate {
             purl,
