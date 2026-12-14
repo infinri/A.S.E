@@ -1,6 +1,6 @@
 use std::{
     io::Write,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -900,6 +900,18 @@ pub async fn serve(
         requests: Semaphore::new(8),
         package_matches: Default::default(),
     });
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let address = listener.local_addr()?;
+    let router = router(app, address);
+    let _ = writeln!(
+        std::io::stderr(),
+        "A.S.E. dashboard listening at http://{address}"
+    );
+    axum::serve(listener, router).await?;
+    Ok(())
+}
+
+fn router(app: Shared, address: SocketAddr) -> Router {
     let api = Router::new()
         .route("/session", get(session))
         .route("/access", get(grants))
@@ -983,30 +995,68 @@ pub async fn serve(
         )
         .layer(DefaultBodyLimit::max(MAX_SBOM_BYTES))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    let address = listener.local_addr()?;
-    let router = Router::new()
-        .route("/", get(|| async { Html(include_str!("../dashboard/index.html")) }))
-        .route("/app.js", get(|| async { ([(header::CONTENT_TYPE,"text/javascript")],include_str!("../dashboard/app.js")) }))
-        .route("/app.css", get(|| async { ([(header::CONTENT_TYPE,"text/css")],include_str!("../dashboard/app.css")) }))
-        .route("/infinri-mark.svg", get(|| async { ([(header::CONTENT_TYPE,"image/svg+xml")],include_str!("../dashboard/infinri-mark.svg")) }))
-        .nest("/api", api).with_state(app)
-        .layer(middleware::from_fn(move |request: Request, next: Next| async move {
-            let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok());
-            if host != Some(address.to_string().as_str()) && host != Some(format!("localhost:{}", address.port()).as_str()) {
-                return StatusCode::BAD_REQUEST.into_response();
-            }
-            let mut response = next.run(request).await;
-            let h = response.headers_mut();
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
-            response
-        }));
-    let _ = writeln!(
-        std::io::stderr(),
-        "A.S.E. dashboard listening at http://{address}"
+    let hosts = Arc::new([address.to_string(), format!("localhost:{}", address.port())]);
+    Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../dashboard/index.html")) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../dashboard/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/app.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    include_str!("../dashboard/app.css"),
+                )
+            }),
+        )
+        .route(
+            "/infinri-mark.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../dashboard/infinri-mark.svg"),
+                )
+            }),
+        )
+        .nest("/api", api)
+        .with_state(app)
+        .layer(middleware::from_fn_with_state(hosts, browser_headers))
+}
+
+async fn browser_headers(
+    State(hosts): State<Arc<[String; 2]>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok());
+    if !hosts.iter().any(|allowed| Some(allowed.as_str()) == host) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
     );
-    axum::serve(listener, router).await?;
-    Ok(())
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ),
+    );
+    response
 }
