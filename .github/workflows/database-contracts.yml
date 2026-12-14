@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/database-contracts.yml
       - qualification/database_contracts.sh
+      - migrations/**/*.sql
       - src/store/**/*.rs
       - src/store/**/*.sql
       - src/store.rs

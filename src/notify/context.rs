@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use packageurl::PackageUrl;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -62,7 +62,11 @@ async fn findings_context(
         return Ok(Vec::new());
     }
     let evaluation: Value = if provider == "OSV" {
-        serde_json::from_slice(&evaluation)?
+        serde_json::from_slice(
+            evaluation
+                .as_deref()
+                .context("OSV notification is missing its evaluation report")?,
+        )?
     } else {
         Value::Null
     };

@@ -45,13 +45,13 @@ impl AdvisoryStore<'_> {
         self,
         target: i64,
         evaluation: i64,
-    ) -> Result<Option<(String, Vec<u8>, i64, Vec<u8>)>> {
+    ) -> Result<Option<(String, Vec<u8>, i64, Option<Vec<u8>>)>> {
         macro_rules! query {
             ($store:expr, $provider:literal, $where:literal) => {
                 sqlx::query_as(concat!(
                     "SELECT ",
                     $provider,
-                    ", s.report, s.snapshot_id, e.report
+                    ", s.report, s.snapshot_id, CASE WHEN s.provider = 'OSV' THEN e.report END
                      FROM advisory_evaluations e
                      JOIN provider_scans s ON s.id = e.scan_id
                      JOIN inventory_snapshots i ON i.id = s.snapshot_id ",
@@ -383,6 +383,28 @@ mod tests {
         assert_eq!(view["evaluation"]["report"], serde_json::Value::Null);
         assert_eq!(view["occurrences"][0]["state"], "not_observed");
         assert_eq!(view["occurrences"][0]["first_evaluation_id"], first_eval);
+
+        let osv = store.notification_scan(target, first_eval).await?.unwrap();
+        assert_eq!(osv.0, "OSV");
+        assert_eq!(osv.1.as_slice(), b"{}");
+        assert_eq!(osv.2, snapshot.id);
+        assert_eq!(osv.3.as_deref(), Some(b"{}".as_slice()));
+
+        store
+            .record_scan(snapshot, crate::grype::NAME, b"{}")
+            .await?;
+        let grype = store
+            .latest_scan(target, Some(crate::grype::NAME))
+            .await?
+            .unwrap();
+        let grype_eval = store
+            .record_evaluation(target, &grype, 0, b"{}", evidence(), None)
+            .await?;
+        let grype = store.notification_scan(target, grype_eval).await?.unwrap();
+        assert_eq!(grype.0, crate::grype::NAME);
+        assert_eq!(grype.1.as_slice(), b"{}");
+        assert_eq!(grype.2, snapshot.id);
+        assert_eq!(grype.3, None);
         Ok(())
     }
 
