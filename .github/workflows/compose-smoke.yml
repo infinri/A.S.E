@@ -6,6 +6,14 @@ on:
       - Dockerfile
       - compose.yaml
       - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - 'src/**'
+      - 'dashboard/**'
+      - 'data/**'
+      - 'migrations/**'
+      - 'providers/**'
       - '.github/workflows/compose-smoke.yml'
   workflow_dispatch:
 
