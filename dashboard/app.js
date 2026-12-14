@@ -32,6 +32,17 @@ function button(container, label, perform) {
   container.append(control);
   return control;
 }
+function onTargetSubmit(form, perform, targetGeneration) {
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const current = targetGeneration ?? generation;
+    const control = form.querySelector("button");
+    control.disabled = true;
+    try { await perform(form, current); }
+    catch (error) { if (current === generation) el("status").textContent = error.message; }
+    finally { control.disabled = false; }
+  });
+}
 function evidence(container, label, value) {
   const details = document.createElement("details"), summary = document.createElement("summary");
   summary.textContent = label;
@@ -73,18 +84,13 @@ function exceptionForm(container, row, target) {
   const submit = document.createElement("button");
   submit.textContent = active ? "Revoke exception" : "Grant notification exception";
   form.append(submit); container.append(form);
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    const current = generation, data = new FormData(form);
+  onTargetSubmit(form, async (form, current) => {
+    const data = new FormData(form);
     const input = {actor:data.get("actor"), reason:data.get("reason")};
     if (!active) input.for_seconds = Number(data.get("hours")) * 3600;
     const path = "targets/" + target + (active ? "/exception-records/" + active + "/revoke" : "/exceptions/" + row.id);
-    submit.disabled = true;
-    try {
-      await postJson(path, input);
-      if (current === generation) await detail();
-    } catch(error) { if (current === generation) el("status").textContent = error.message; }
-    finally { submit.disabled = false; }
+    await postJson(path, input);
+    if (current === generation) await detail();
   });
 }
 function dependencyGraph(container, target, snapshot, current) {
@@ -164,6 +170,10 @@ function renderInventory(container, target, inventory, current) {
     dependencyGraph(container, target, inventory.snapshot, current);
   } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
 }
+function reachabilityReport(target, advisory, purl) {
+  const query = new URLSearchParams({advisory, purl});
+  return api("targets/" + target + "/" + reachabilityRoute(purl) + "?" + query);
+}
 function renderReachability(container, target, inventory, current) {
   const packages = new Set();
   let javaOnly = true;
@@ -195,23 +205,14 @@ function renderReachability(container, target, inventory, current) {
     const submit = document.createElement("button"), result = document.createElement("div");
     submit.textContent = "Show reachability";
     form.append(advisoryLabel, packageLabel, submit);
-    form.addEventListener("submit", async event => {
-      event.preventDefault();
-      submit.disabled = true;
-      try {
-        const query = new URLSearchParams({advisory: advisory.value, purl: selectedPackage.value});
-        const report = await api("targets/" + target + "/" + reachabilityRoute(selectedPackage.value) + "?" + query);
-        if (current === generation) {
-          result.replaceChildren();
-          const status = report.report?.function_reachability?.status || report.function_reachability?.status;
-          evidence(result, "Method reachability · " + status, report);
-        }
-      } catch (error) {
-        if (current === generation) el("status").textContent = error.message;
-      } finally {
-        submit.disabled = false;
+    onTargetSubmit(form, async () => {
+      const report = await reachabilityReport(target, advisory.value, selectedPackage.value);
+      if (current === generation) {
+        result.replaceChildren();
+        const status = report.report?.function_reachability?.status || report.function_reachability?.status;
+        evidence(result, "Method reachability · " + status, report);
       }
-    });
+    }, current);
     java.append(heading, form, result);
     container.append(java);
   }
@@ -265,8 +266,7 @@ async function detail() {
           if (current === generation) evidence(history, "Dependency update plan", plan);
         });
         if (reachabilityRoute(row.purl)) button(action, row.purl.startsWith("pkg:maven/") ? "Java reachability" : "Function reachability", async () => {
-          const query = new URLSearchParams({advisory: row.advisory_id, purl: row.purl});
-          const report = await api("targets/" + target + "/" + reachabilityRoute(row.purl) + "?" + query);
+          const report = await reachabilityReport(target, row.advisory_id, row.purl);
           if (current === generation) evidence(history, "Function reachability for " + row.advisory_id, report);
         });
         const exceptions = document.createElement("span");
@@ -321,20 +321,15 @@ async function detail() {
       settings.elements.every_seconds.value = schedule?.interval_seconds ?? 3600;
       for (const key of ["refresh_inventory", "scan_grype"]) settings.elements[key].checked = Boolean(schedule?.[key]);
       for (const form of [assignment, settings]) {
-        form.addEventListener("submit", async event => {
-          event.preventDefault();
+        onTargetSubmit(form, async () => {
           const ownerChange = form === assignment;
           const input = ownerChange ? {owner:form.elements.owner.value} : {every_seconds:Number(form.elements.every_seconds.value)};
           if (!ownerChange) {
             for (const box of form.querySelectorAll("input[type=checkbox]")) input[box.name] = box.checked;
           }
-          const submit = form.querySelector("button"); submit.disabled = true;
-          try {
-            await postJson("targets/" + target + (ownerChange ? "/owner" : "/schedule"), input);
-            if (current === generation) await refresh(target);
-          } catch (error) { if (current === generation) el("status").textContent = error.message; }
-          finally { submit.disabled = false; }
-        });
+          await postJson("targets/" + target + (ownerChange ? "/owner" : "/schedule"), input);
+          if (current === generation) await refresh(target);
+        }, current);
       }
       container.append(controls);
     }
@@ -420,20 +415,14 @@ el("routeForm").elements.remove.addEventListener("click", () => {
   if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[]});
 });
 
-el("inventoryPolicyForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  const current = generation, form = event.currentTarget, control = form.querySelector("button");
+onTargetSubmit(el("inventoryPolicyForm"), async (form, current) => {
   const file = form.elements.policy.files[0], target = el("target").value;
   if (!file || !target) return;
   if (file.size > 1024 * 1024) { el("status").textContent = "Policy exceeds 1 MiB."; return; }
-  control.disabled = true;
-  try {
-    const body = JSON.stringify({policy: await file.text(), as_of:form.elements.asOf.value, gate:form.elements.scope.value});
-    if (current !== generation) return;
-    const report = await api("targets/" + target + "/inventory-policy", {method:"POST", headers:{"Content-Type":"application/json"}, body});
-    if (current === generation) el("inventoryPolicyResult").textContent = JSON.stringify(report, null, 2);
-  } catch (error) { if (current === generation) el("status").textContent = error.message; }
-  finally { control.disabled = false; }
+  const input = {policy: await file.text(), as_of:form.elements.asOf.value, gate:form.elements.scope.value};
+  if (current !== generation) return;
+  const report = await postJson("targets/" + target + "/inventory-policy", input);
+  if (current === generation) el("inventoryPolicyResult").textContent = JSON.stringify(report, null, 2);
 });
 async function refresh(selected) {
   const current = ++generation;
@@ -521,17 +510,12 @@ el("disconnect").addEventListener("click", () => {
   el("status").textContent = "Disconnected.";
 });
 
-el("importForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  const current = generation, file = el("sbom").files[0], target = el("target").value;
+onTargetSubmit(el("importForm"), async (form, current) => {
+  const file = el("sbom").files[0], target = el("target").value;
   if (!file || !target) return;
   if (file.size > 16 * 1024 * 1024) { el("status").textContent = "Inventory exceeds the 16 MiB limit."; return; }
-  const button = el("importForm").querySelector("button"); button.disabled = true;
-  try {
-    await api("targets/" + target + "/inventory", {method:"POST", body:file});
-    if (generation === current) await detail();
-  } catch(error) { if (generation === current) el("status").textContent = error.message; }
-  finally { button.disabled = false; }
+  await api("targets/" + target + "/inventory", {method:"POST", body:file});
+  if (generation === current) await detail();
 });
 
 el("registerForm").addEventListener("submit", async event => {
@@ -546,31 +530,25 @@ el("registerForm").addEventListener("submit", async event => {
   finally { control.disabled = false; }
 });
 
-el("riskForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  const form = event.currentTarget, current = generation, control = form.querySelector("button");
+onTargetSubmit(el("riskForm"), async (form, current) => {
   const result = el("riskResult");
   result.textContent = "";
-  control.disabled = true;
-  try {
-    const fields = {signals: form.elements.signals.value};
-    for (const name of ["policy", "context", "ssvc_record", "govulncheck"]) {
-      const file = form.elements[name].files[0];
-      if (file) {
-        if (file.size > 512 * 1024) throw new Error("Simulation exceeds the 512 KiB request limit.");
-        const raw = await file.text();
-        fields[name] = name === "govulncheck" ? JSON.stringify(raw) : raw;
-      }
+  const fields = {signals: form.elements.signals.value};
+  for (const name of ["policy", "context", "ssvc_record", "govulncheck"]) {
+    const file = form.elements[name].files[0];
+    if (file) {
+      if (file.size > 512 * 1024) throw new Error("Simulation exceeds the 512 KiB request limit.");
+      const raw = await file.text();
+      fields[name] = name === "govulncheck" ? JSON.stringify(raw) : raw;
     }
-    const body = Object.entries(fields).map(([name, raw]) => {
-      JSON.parse(raw);
-      return JSON.stringify(name) + ":" + raw.trim();
-    });
-    if (current !== generation) return;
-    const report = await api("risk/simulate", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{" + body.join(",") + "}"});
-    if (current === generation) result.textContent = JSON.stringify(report, null, 2);
-  } catch (error) { if (current === generation) el("status").textContent = error.message; }
-  finally { control.disabled = false; }
+  }
+  const body = Object.entries(fields).map(([name, raw]) => {
+    JSON.parse(raw);
+    return JSON.stringify(name) + ":" + raw.trim();
+  });
+  if (current !== generation) return;
+  const report = await api("risk/simulate", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{" + body.join(",") + "}"});
+  if (current === generation) result.textContent = JSON.stringify(report, null, 2);
 });
 
 function behaviorReview(panel, id) {
@@ -696,20 +674,13 @@ el("behaviorLoad").addEventListener("click", () => {
   const current = generation;
   listBehavior().catch(error => { if (current === generation) el("status").textContent = error.message; });
 });
-el("behaviorImport").addEventListener("submit", async event => {
-  event.preventDefault();
-  const current = generation, detailRequest = behaviorDetailRequest;
-  const form = event.currentTarget, save = form.querySelector("button");
+onTargetSubmit(el("behaviorImport"), async (form, current) => {
+  const detailRequest = behaviorDetailRequest;
   const {purl, provider, receipt} = form.elements;
-  save.disabled = true;
-  try {
-    const evidence = await api("package-behavior?" + new URLSearchParams({purl:purl.value, provider:provider.value}),
-      {method:"POST", body:receipt.files[0]});
-    if (current === generation) {
-      await listBehavior();
-      if (current === generation && detailRequest === behaviorDetailRequest) await showBehavior(evidence.id);
-    }
-  } catch (error) {
-    if (current === generation) el("status").textContent = error.message;
-  } finally { save.disabled = false; }
+  const evidence = await api("package-behavior?" + new URLSearchParams({purl:purl.value, provider:provider.value}),
+    {method:"POST", body:receipt.files[0]});
+  if (current === generation) {
+    await listBehavior();
+    if (current === generation && detailRequest === behaviorDetailRequest) await showBehavior(evidence.id);
+  }
 });
