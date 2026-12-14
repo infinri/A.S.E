@@ -8,11 +8,39 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from artifact_integrity import digest
+from artifact_integrity import digest, write_evidence
 from runtime_npm_php_deployment import verify_composer, verify_npm
 
 
 class PackageIdentity(unittest.TestCase):
+    def test_evidence_is_published_only_for_the_original_deployment_digests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            application, library = output / "app.js", output / "library.tgz"
+            application.write_bytes(b"application")
+            library.write_bytes(b"library")
+            (output / "report.raw").write_bytes(b"fixture report")
+            analysis = output / "analysis.json"
+            original = digest(application), digest(library)
+
+            def publish():
+                return write_evidence(output, application, library, provider="fixture", version="1",
+                                      invocation=[], purl="pkg:npm/test-package@1.0.0", entrypoint="app.js",
+                                      symbol="main.js", path=[], scope="fixture", expected_digests=original)
+
+            for artifact in (application, library):
+                with self.subTest(artifact=artifact.name):
+                    before = artifact.read_bytes()
+                    artifact.write_bytes(before + b" changed")
+                    with self.assertRaisesRegex(ValueError, "deployment changed during observation"):
+                        publish()
+                    self.assertFalse(analysis.exists())
+                    artifact.write_bytes(before)
+
+            record = publish()
+            self.assertEqual((record["application_sha256"], record["library_sha256"]), original)
+            self.assertEqual(record, json.loads(analysis.read_bytes()))
+
     def test_release_mapping_and_installed_tree_must_agree(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

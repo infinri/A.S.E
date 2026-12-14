@@ -22,7 +22,10 @@ def digest(path):
 
 
 def write_evidence(output, application, library, *, provider, version, invocation, purl,
-                   entrypoint, symbol, path, scope, status=None):
+                   entrypoint, symbol, path, scope, status=None, expected_digests=None):
+    application_sha256, library_sha256 = digest(application), digest(library)
+    if expected_digests is not None and expected_digests != (application_sha256, library_sha256):
+        raise ValueError("deployment changed during observation")
     record = {
         "provider": provider,
         "provider_version": version,
@@ -33,8 +36,8 @@ def write_evidence(output, application, library, *, provider, version, invocatio
         "symbol": symbol,
         "path": path,
         "status": status or ("observed" if path else "unknown"),
-        "application_sha256": digest(application),
-        "library_sha256": digest(library),
+        "application_sha256": application_sha256,
+        "library_sha256": library_sha256,
         "report_sha256": digest(output / "report.raw"),
     }
     (output / "analysis.json").write_text(json.dumps(record, indent=2) + "\n")

@@ -188,10 +188,11 @@ def observe(args):
         entrypoint = app.name + "#{main}"
         path = php_path(result.stdout.decode(), app, installed / member, symbol)
         provider, scope = "phpdbg", "method breakpoint and synchronous backtrace in one trusted Composer application invocation"
-    if verify() != purl or original != (digest(app), digest(archive)):
+    if verify() != purl:
         raise ValueError("deployment changed during observation")
     return write_evidence(output, app, archive, provider=provider, version=version, invocation=argv,
-                          purl=purl, entrypoint=entrypoint, symbol=symbol, path=path, scope=scope + index_scope)
+                          purl=purl, entrypoint=entrypoint, symbol=symbol, path=path, scope=scope + index_scope,
+                          expected_digests=original)
 
 
 if __name__ == "__main__":
