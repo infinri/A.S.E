@@ -7,7 +7,8 @@ import re
 import subprocess
 import tempfile
 
-from package import digest, prepare
+from artifact_integrity import digest
+from package import native_archive_name, prepare
 
 
 STATEMENT = "release.json"
@@ -108,8 +109,7 @@ def verify(directory, public_key, revision):
     subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", public_key,
                     "-in", manifest, "-sigfile", directory / (STATEMENT + ".sig")], check=True)
     statement = json.loads(manifest.read_bytes())
-    system = platform.system().lower()
-    archive = f"ase-{system}-{platform.machine().lower()}" + (".zip" if system == "windows" else ".tar.gz")
+    archive = native_archive_name(platform.system().lower())
     if (not re.fullmatch("[0-9a-f]{40}", revision) or statement["git_commit"] != revision
             or statement["product"] != "ase" or statement["format"] != 1
             or statement["archive"] != archive or set(statement["sha256"]) != {archive, "build.cdx.json"}):

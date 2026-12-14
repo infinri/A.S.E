@@ -1,9 +1,10 @@
 """Package reproducible controlled runtime inputs and retain their exact provider evidence."""
 
-import hashlib
 import json
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
+
+from artifact_integrity import digest, evidence_digests
 
 
 def artifact(destination, files, workspace):
@@ -12,11 +13,6 @@ def artifact(destination, files, workspace):
             archive.writestr(ZipInfo(name), content)
     with ZipFile(destination) as archive:
         archive.extractall(workspace)
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def finish(output, provider, version, invocation, scope, purl, entrypoint, symbol, path,
@@ -31,9 +27,8 @@ def finish(output, provider, version, invocation, scope, purl, entrypoint, symbo
         "symbol": symbol,
         "path": path,
         "status": status or ("observed" if path else "unknown"),
-        "application_sha256": digest(application or output / "application.zip"),
-        "library_sha256": digest(library or output / "library.zip"),
-        "report_sha256": digest(output / "report.raw"),
+        **evidence_digests(application or output / "application.zip",
+                           library or output / "library.zip", output / "report.raw"),
     }
     (output / "analysis.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
