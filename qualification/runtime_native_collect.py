@@ -143,6 +143,11 @@ def main():
     parser.add_argument("--bin", help="Cargo binary target")
     parser.add_argument("--release", action="store_true")
     args = parser.parse_args()
+    if args.ecosystem == "go" and not (args.project and args.proxy):
+        parser.error("Go requires --project and --proxy for an isolated rebuild")
+    if args.ecosystem == "cargo" and not (args.project and args.bin):
+        parser.error("Cargo requires --project and --bin for build verification")
+
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
@@ -150,13 +155,9 @@ def main():
     shutil.copy2(args.application, out / "application.bin")
     shutil.copy2(args.archive, out / "library.bin")
     if args.ecosystem == "go":
-        if not args.project or not args.proxy:
-            parser.error("Go requires --project and --proxy for an isolated rebuild")
         go_archive(out, args.project, args.proxy, args.package, args.version, args.symbol)
         ecosystem = "golang"
     else:
-        if not args.project or not args.bin:
-            parser.error("Cargo requires --project and --bin for build verification")
         cargo_archive(out, args.project, args.bin, args.package, args.version, args.symbol, args.release)
         ecosystem = "cargo"
     collect_profile(out, f"pkg:{ecosystem}/{args.package}@{args.version}", args.entrypoint, args.symbol, args.arg)
