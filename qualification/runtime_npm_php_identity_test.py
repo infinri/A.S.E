@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from runtime_npm_php import digest
+from artifact_integrity import digest
 from runtime_npm_php_deployment import verify_composer, verify_npm
 
 

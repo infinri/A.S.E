@@ -1,10 +1,7 @@
 """Package reproducible controlled runtime inputs and retain their exact provider evidence."""
 
-import json
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
-
-from artifact_integrity import digest, evidence_digests
 
 
 def artifact(destination, files, workspace):
@@ -13,25 +10,6 @@ def artifact(destination, files, workspace):
             archive.writestr(ZipInfo(name), content)
     with ZipFile(destination) as archive:
         archive.extractall(workspace)
-
-
-def finish(output, provider, version, invocation, scope, purl, entrypoint, symbol, path,
-           application=None, library=None, status=None):
-    result = {
-        "provider": provider,
-        "provider_version": version,
-        "invocation": invocation,
-        "scope": scope,
-        "purl": purl,
-        "entrypoint": entrypoint,
-        "symbol": symbol,
-        "path": path,
-        "status": status or ("observed" if path else "unknown"),
-        **evidence_digests(application or output / "application.zip",
-                           library or output / "library.zip", output / "report.raw"),
-    }
-    (output / "analysis.json").write_text(json.dumps(result, indent=2) + "\n")
-    return result
 
 
 def new_output(path):

@@ -9,7 +9,8 @@ import subprocess
 import sys
 from time import perf_counter
 
-from runtime_npm_php import digest, new_output
+from artifact_integrity import digest
+from runtime_npm_php import new_output
 
 
 RELEASES = {

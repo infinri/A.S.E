@@ -19,15 +19,18 @@ async function api(path, options = {}) {
 function postJson(path, input) {
   return api(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)});
 }
+async function withPending(control, isCurrent, perform) {
+  control.disabled = true;
+  try { await perform(); }
+  catch (error) { if (isCurrent()) el("status").textContent = error.message; }
+  finally { control.disabled = false; }
+}
 function button(container, label, perform) {
   const control = document.createElement("button");
   control.textContent = label;
   control.addEventListener("click", async () => {
     const current = generation;
-    control.disabled = true;
-    try { await perform(control); }
-    catch (error) { if (current === generation) el("status").textContent = error.message; }
-    finally { control.disabled = false; }
+    await withPending(control, () => current === generation, () => perform(control));
   });
   container.append(control);
   return control;
@@ -36,11 +39,7 @@ function onTargetSubmit(form, perform, targetGeneration) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const current = targetGeneration ?? generation;
-    const control = form.querySelector("button");
-    control.disabled = true;
-    try { await perform(form, current); }
-    catch (error) { if (current === generation) el("status").textContent = error.message; }
-    finally { control.disabled = false; }
+    await withPending(form.querySelector("button"), () => current === generation, () => perform(form, current));
   });
 }
 function evidence(container, label, value) {
@@ -522,12 +521,11 @@ el("registerForm").addEventListener("submit", async event => {
   event.preventDefault();
   const form = event.currentTarget, sessionToken = token, previousTarget = el("target").value, control = form.querySelector("button");
   const input = Object.fromEntries([...new FormData(form)].filter(([, value]) => value.trim()));
-  control.disabled = true;
-  try {
+  const isCurrent = () => token === sessionToken;
+  await withPending(control, isCurrent, async () => {
     const target = await postJson("targets", input);
-    if (token === sessionToken && el("target").value === previousTarget) { form.reset(); await refresh(target.id); }
-  } catch (error) { if (token === sessionToken) el("status").textContent = error.message; }
-  finally { control.disabled = false; }
+    if (isCurrent() && el("target").value === previousTarget) { form.reset(); await refresh(target.id); }
+  });
 });
 
 onTargetSubmit(el("riskForm"), async (form, current) => {
@@ -584,15 +582,12 @@ function behaviorReview(panel, id) {
     event.preventDefault();
     const current = generation, request = behaviorDetailRequest;
     const isCurrent = () => form.isConnected && current === generation && request === behaviorDetailRequest;
-    save.disabled = true;
-    const input = {action:action.value, reason:reason.value};
-    if (!duration.disabled) input.for_seconds = Number(duration.value) * 3600;
-    try {
+    await withPending(save, isCurrent, async () => {
+      const input = {action:action.value, reason:reason.value};
+      if (!duration.disabled) input.for_seconds = Number(duration.value) * 3600;
       await postJson("package-behavior/" + id + "/review", input);
       if (isCurrent()) await showBehavior(id);
-    } catch (error) {
-      if (isCurrent()) el("status").textContent = error.message;
-    } finally { save.disabled = false; }
+    });
   });
   panel.append(form);
 }

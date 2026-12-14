@@ -8,7 +8,8 @@ import re
 import subprocess
 import tempfile
 
-from runtime_npm_php import artifact, finish, new_output, verify_file_set
+from artifact_integrity import write_evidence
+from runtime_npm_php import artifact, new_output, verify_file_set
 
 
 PACKAGE = "ase-fixture/library"
@@ -80,9 +81,9 @@ def exercise(output, unrelated):
         (output / "report.raw").write_bytes(provider.stdout)
         version = subprocess.check_output(["phpdbg", "-V"], stderr=subprocess.STDOUT).decode().splitlines()[0]
         path = observed_path(provider.stdout.decode(), app / "app.php", installed / "src/Library.php")
-        result = finish(output, "phpdbg", version, argv,
-                        "method breakpoint and synchronous backtrace in one controlled Composer application run",
-                        PURL, ENTRY, METHOD, path)
+        result = write_evidence(output, output / "application.zip", output / "library.zip", provider="phpdbg",
+                                version=version, invocation=argv, purl=PURL, entrypoint=ENTRY, symbol=METHOD, path=path,
+                                scope="method breakpoint and synchronous backtrace in one controlled Composer application run")
         expected = "unknown" if unrelated else "observed"
         if result["status"] != expected:
             raise AssertionError(f"expected {expected}, got {result['status']}")
