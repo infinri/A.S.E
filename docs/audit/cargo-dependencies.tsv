@@ -1,0 +1,345 @@
+Package	Resolved dependencies (all targets)
+aho-corasick@1.1.5	memchr@2.8.3
+allocator-api2@0.2.22	n/a
+android_system_properties@0.1.7	libc@0.2.191
+anstream@1.0.1	anstyle-parse@1.0.1, anstyle-query@1.1.6, anstyle-wincon@3.0.12, anstyle@1.0.15, colorchoice@1.0.6, is_terminal_polyfill@1.70.2, utf8parse@0.2.2
+anstyle-parse@1.0.1	utf8parse@0.2.2
+anstyle-query@1.1.6	windows-sys@0.101.0
+anstyle-wincon@3.0.12	anstyle@1.0.15, once_cell_polyfill@1.70.2, windows-sys@0.101.0
+anstyle@1.0.15	n/a
+anyhow@1.0.105	n/a
+ase@2.0.0-rc.1	anyhow@1.0.105, axum@0.8.9, base64@0.22.1, chrono@0.4.45, clap@4.6.10, cvss@3.0.0, cyclonedx-bom@0.9.0, deb-version@0.1.1, dunce@1.0.5, flate2@1.1.11, futures-util@0.3.34, git2@0.21.0, gix-packetline@0.24.2, hex@0.4.3, lettre@0.11.26, oci-spec@0.10.0, packageurl@0.7.1, pep440_rs@0.7.3, petgraph@0.8.3, regex@1.13.2, reqwest@0.12.28, ring@0.17.14, semver@1.0.28, serde@1.0.230, serde_json@1.0.157, sha2@0.11.3, spdx-rs@0.5.5, spdx@0.13.7, sqlx@0.9.1, subtle@2.6.1, tar@0.4.46, tempfile@3.27.0, tokio@1.54.1, toml@0.9.12+spec-1.1.0, toml_edit@0.23.10+spec-1.0.0, uuid@1.29.3, zip@9.9.0
+async-trait@0.1.92	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+atoi@2.0.0	num-traits@0.2.19
+atomic-waker@1.1.2	n/a
+autocfg@1.5.1	n/a
+axum-core@0.5.6	bytes@1.12.2, futures-core@0.3.34, http-body-util@0.1.5, http-body@1.1.0, http@1.6.0, mime@0.3.18, pin-project-lite@0.2.19, sync_wrapper@1.0.2, tower-layer@0.3.3, tower-service@0.3.3
+axum@0.8.9	axum-core@0.5.6, bytes@1.12.2, form_urlencoded@1.2.3, futures-util@0.3.34, http-body-util@0.1.5, http-body@1.1.0, http@1.6.0, hyper-util@0.1.21, hyper@1.13.0, itoa@1.0.19, matchit@0.8.4, memchr@2.8.3, mime@0.3.18, percent-encoding@2.3.2, pin-project-lite@0.2.19, serde_core@1.0.230, serde_json@1.0.157, serde_path_to_error@0.1.20, serde_urlencoded@0.7.1, sync_wrapper@1.0.2, tokio@1.54.1, tower-layer@0.3.3, tower-service@0.3.3, tower@0.5.3
+base64@0.22.1	n/a
+base64@0.23.1	n/a
+bitflags@1.3.2	n/a
+bitflags@2.13.2	serde_core@1.0.230
+block-buffer@0.12.2	hybrid-array@0.4.15
+borrow-or-share@0.2.4	n/a
+bstr@1.14.0	memchr@2.8.3, serde_core@1.0.230
+bumpalo@3.20.4	n/a
+byteorder@1.5.1	n/a
+bytes@1.12.2	n/a
+cc@1.12.0	find-msvc-tools@0.1.16, jobserver@0.1.35, libc@0.2.191, shlex@2.0.1
+cfg-if@1.0.5	n/a
+cfg_aliases@0.2.2	n/a
+chacha20@0.10.2	cfg-if@1.0.5, cpufeatures@0.3.1, rand_core@0.10.1
+chrono@0.4.45	iana-time-zone@0.1.65, num-traits@0.2.19, serde@1.0.230, windows-link@0.2.1
+clap@4.6.10	clap_builder@4.6.10, clap_derive@4.6.9
+clap_builder@4.6.10	anstream@1.0.1, anstyle@1.0.15, clap_lex@1.1.2, strsim@0.11.1
+clap_derive@4.6.9	heck@0.5.0, proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+clap_lex@1.1.2	n/a
+cmov@0.5.4	n/a
+colorchoice@1.0.6	n/a
+const_format@0.2.37	const_format_proc_macros@0.2.37, konst@0.2.20
+const_format_proc_macros@0.2.37	proc-macro2@1.0.107, quote@1.0.47, unicode-xid@0.2.6
+constant_time_eq@0.6.2	rustversion@1.0.23
+core-foundation-sys@0.8.7	n/a
+core-foundation@0.10.1	core-foundation-sys@0.8.7, libc@0.2.191
+cpufeatures@0.3.1	libc@0.2.191
+crc-catalog@2.5.0	n/a
+crc32fast@1.5.6	cfg-if@1.0.5
+crc@3.4.0	crc-catalog@2.5.0
+crossbeam-queue@0.3.14	crossbeam-utils@0.8.23
+crossbeam-utils@0.8.23	n/a
+crypto-common@0.2.2	hybrid-array@0.4.15
+ctutils@0.4.9	cmov@0.5.4
+cvss@3.0.0	n/a
+cyclonedx-bom-macros@0.1.0	proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+cyclonedx-bom@0.9.0	base64@0.22.1, cyclonedx-bom-macros@0.1.0, fluent-uri@0.4.1, indexmap@2.14.2, once_cell@1.21.4, ordered-float@5.5.1, purl@0.1.6, regex@1.13.2, serde@1.0.230, serde_json@1.0.157, spdx@0.13.7, strum@0.28.0, thiserror@2.0.21, time@0.3.55, uuid@1.29.3, xml-rs@0.8.29
+darling@0.20.11	darling_core@0.20.11, darling_macro@0.20.11
+darling_core@0.20.11	fnv@1.0.7, ident_case@1.0.1, proc-macro2@1.0.107, quote@1.0.47, strsim@0.11.1, syn@2.0.119
+darling_macro@0.20.11	darling_core@0.20.11, quote@1.0.47, syn@2.0.119
+deb-version@0.1.1	n/a
+defmt-macros@1.2.0	defmt-parser@1.1.0, proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+defmt-parser@1.1.0	thiserror@2.0.21
+defmt@0.3.101	defmt@1.2.0
+defmt@1.2.0	bitflags@1.3.2, defmt-macros@1.2.0
+deranged@0.5.9	n/a
+derive_builder@0.20.2	derive_builder_macro@0.20.2
+derive_builder_core@0.20.2	darling@0.20.11, proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+derive_builder_macro@0.20.2	derive_builder_core@0.20.2, syn@2.0.119
+digest@0.11.3	block-buffer@0.12.2, crypto-common@0.2.2, ctutils@0.4.9
+displaydoc@0.2.7	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+dotenvy@0.15.7	n/a
+dunce@1.0.5	n/a
+either@1.19.0	serde@1.0.230
+email-encoding@0.4.4	base64@0.23.1, memchr@2.8.3
+email_address@0.2.10	n/a
+equivalent@1.0.3	n/a
+errno@0.3.15	libc@0.2.191, windows-sys@0.61.2
+etcetera@0.11.0	cfg-if@1.0.5, windows-sys@0.61.2
+event-listener@5.4.2	parking@2.2.1, pin-project-lite@0.2.19
+faster-hex@2.1.0	defmt@0.3.101, serde@1.0.230
+fastrand@2.5.0	n/a
+filetime@0.2.30	cfg-if@1.0.5, libc@0.2.191
+find-msvc-tools@0.1.16	n/a
+fixedbitset@0.5.9	n/a
+flate2@1.1.11	zlib-rs@0.6.9
+fluent-uri@0.4.1	borrow-or-share@0.2.4, ref-cast@1.0.27, serde@1.0.230
+flume@0.12.0	futures-core@0.3.34, futures-sink@0.3.34, spin@0.9.9
+fnv@1.0.7	n/a
+foldhash@0.1.5	n/a
+foldhash@0.2.0	n/a
+form_urlencoded@1.2.3	percent-encoding@2.3.2
+futures-channel@0.3.34	futures-core@0.3.34, futures-sink@0.3.34
+futures-core@0.3.34	n/a
+futures-executor@0.3.34	futures-core@0.3.34, futures-task@0.3.34, futures-util@0.3.34
+futures-intrusive@0.5.0	futures-core@0.3.34, lock_api@0.4.14, parking_lot@0.12.5
+futures-io@0.3.34	n/a
+futures-sink@0.3.34	n/a
+futures-task@0.3.34	n/a
+futures-util@0.3.34	futures-core@0.3.34, futures-io@0.3.34, futures-sink@0.3.34, futures-task@0.3.34, memchr@2.8.3, pin-project-lite@0.2.19, slab@0.4.12
+generic-array@0.14.7	typenum@1.20.1, version_check@0.9.5
+getrandom@0.2.17	cfg-if@1.0.5, js-sys@0.3.107, libc@0.2.191, wasi@0.11.1+wasi-snapshot-preview1, wasm-bindgen@0.2.130
+getrandom@0.4.3	cfg-if@1.0.5, js-sys@0.3.107, libc@0.2.191, r-efi@6.0.0, rand_core@0.10.1, wasm-bindgen@0.2.130
+getset@0.1.7	proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+git2@0.21.0	bitflags@2.13.2, libc@0.2.191, libgit2-sys@0.18.8+1.9.7, log@0.4.35
+gix-error@0.5.3	n/a
+gix-packetline@0.24.2	bstr@1.14.0, faster-hex@2.1.0, gix-error@0.5.3, gix-trace@0.3.2
+gix-trace@0.3.2	n/a
+hashbrown@0.15.5	foldhash@0.1.5
+hashbrown@0.16.1	allocator-api2@0.2.22, equivalent@1.0.3, foldhash@0.2.0
+hashbrown@0.17.2	n/a
+hashlink@0.11.1	hashbrown@0.16.1
+heck@0.4.1	n/a
+heck@0.5.0	n/a
+hex@0.4.3	n/a
+hkdf@0.13.0	hmac@0.13.0
+hmac@0.13.0	digest@0.11.3
+http-body-util@0.1.5	bytes@1.12.2, futures-core@0.3.34, http-body@1.1.0, http@1.6.0, pin-project-lite@0.2.19
+http-body@1.1.0	bytes@1.12.2, http@1.6.0
+http@1.6.0	bytes@1.12.2, itoa@1.0.19
+httparse@1.10.1	n/a
+httpdate@1.0.3	n/a
+hybrid-array@0.4.15	typenum@1.20.1
+hyper-rustls@0.27.10	http@1.6.0, hyper-util@0.1.21, hyper@1.13.0, rustls-native-certs@0.8.5, rustls@0.23.48, tokio-rustls@0.26.6, tokio@1.54.1, tower-service@0.3.3
+hyper-util@0.1.21	base64@0.23.1, bytes@1.12.2, futures-channel@0.3.34, futures-util@0.3.34, http-body@1.1.0, http@1.6.0, httparse@1.10.1, hyper@1.13.0, ipnet@2.12.3, libc@0.2.191, percent-encoding@2.3.2, pin-project-lite@0.2.19, socket2@0.6.5, tokio@1.54.1, tower-service@0.3.3, tracing@0.1.44
+hyper@1.13.0	atomic-waker@1.1.2, bytes@1.12.2, futures-core@0.3.34, http-body@1.1.0, http@1.6.0, httparse@1.10.1, httpdate@1.0.3, itoa@1.0.19, pin-project-lite@0.2.19, smallvec@1.16.6, tokio@1.54.1, want@0.3.2
+iana-time-zone-haiku@0.1.2	cc@1.12.0
+iana-time-zone@0.1.65	android_system_properties@0.1.7, core-foundation-sys@0.8.7, iana-time-zone-haiku@0.1.2, js-sys@0.3.107, log@0.4.35, wasm-bindgen@0.2.130, windows-core@0.62.2
+icu_collections@2.4.0	displaydoc@0.2.7, potential_utf@0.1.6, utf8_iter@1.1.0, yoke@0.8.4, zerofrom@0.1.8, zerovec@0.11.9
+icu_locale_core@2.4.0	displaydoc@0.2.7, litemap@0.8.3, tinystr@0.8.5, writeable@0.6.4, zerovec@0.11.9
+icu_normalizer@2.4.0	icu_collections@2.4.0, icu_normalizer_data@2.4.0, icu_properties@2.4.0, icu_provider@2.4.0, smallvec@1.16.6, zerovec@0.11.9
+icu_normalizer_data@2.4.0	n/a
+icu_properties@2.4.0	displaydoc@0.2.7, icu_collections@2.4.0, icu_locale_core@2.4.0, icu_properties_data@2.4.0, icu_provider@2.4.0, zerotrie@0.2.5, zerovec@0.11.9
+icu_properties_data@2.4.0	n/a
+icu_provider@2.4.0	displaydoc@0.2.7, icu_locale_core@2.4.0, writeable@0.6.4, yoke@0.8.4, zerofrom@0.1.8, zerotrie@0.2.5, zerovec@0.11.9
+ident_case@1.0.1	n/a
+idna@1.1.0	idna_adapter@1.2.2, smallvec@1.16.6, utf8_iter@1.1.0
+idna_adapter@1.2.2	icu_normalizer@2.4.0, icu_properties@2.4.0
+indexmap@2.14.2	equivalent@1.0.3, hashbrown@0.17.2
+ipnet@2.12.3	n/a
+is_terminal_polyfill@1.70.2	n/a
+itoa@1.0.19	n/a
+jobserver@0.1.35	getrandom@0.4.3, libc@0.2.191
+js-sys@0.3.107	cfg-if@1.0.5, futures-util@0.3.34, wasm-bindgen@0.2.130
+konst@0.2.20	konst_macro_rules@0.2.19
+konst_macro_rules@0.2.19	n/a
+lettre@0.11.26	async-trait@0.1.92, base64@0.23.1, email-encoding@0.4.4, email_address@0.2.10, fastrand@2.5.0, futures-io@0.3.34, futures-util@0.3.34, httpdate@1.0.3, idna@1.1.0, mime@0.3.18, nom@8.0.0, percent-encoding@2.3.2, quoted_printable@0.5.2, rustls-native-certs@0.8.5, rustls@0.23.48, socket2@0.6.5, tokio-rustls@0.26.6, tokio@1.54.1, url@2.5.9
+libc@0.2.191	n/a
+libgit2-sys@0.18.8+1.9.7	cc@1.12.0, libc@0.2.191, libz-sys@1.1.33, pkg-config@0.3.34
+libredox@0.1.25	libc@0.2.191
+libsqlite3-sys@0.40.0	cc@1.12.0, pkg-config@0.3.34, vcpkg@0.2.15
+libz-sys@1.1.33	cc@1.12.0, libc@0.2.191, pkg-config@0.3.34, vcpkg@0.2.15
+linux-raw-sys@0.12.1	n/a
+litemap@0.8.3	n/a
+lock_api@0.4.14	scopeguard@1.2.0
+log@0.4.35	n/a
+lru-slab@0.1.3	n/a
+matchit@0.8.4	n/a
+md-5@0.11.0	cfg-if@1.0.5, digest@0.11.3
+memchr@2.8.3	n/a
+mime@0.3.18	n/a
+minimal-lexical@0.2.1	n/a
+mio@1.2.5	libc@0.2.191, wasi@0.11.1+wasi-snapshot-preview1, windows-sys@0.61.2
+nix@0.32.0	bitflags@2.13.2, cfg-if@1.0.5, cfg_aliases@0.2.2, libc@0.2.191
+nom@7.1.3	memchr@2.8.3, minimal-lexical@0.2.1
+nom@8.0.0	memchr@2.8.3
+num-conv@0.2.2	n/a
+num-traits@0.2.19	autocfg@1.5.1
+objc2-core-foundation@0.3.2	bitflags@2.13.2
+objc2-system-configuration@0.3.2	objc2-core-foundation@0.3.2
+oci-spec@0.10.0	const_format@0.2.37, derive_builder@0.20.2, getset@0.1.7, regex@1.13.2, serde@1.0.230, serde_json@1.0.157, strum@0.27.2, strum_macros@0.27.2, thiserror@2.0.21
+once_cell@1.21.4	n/a
+once_cell_polyfill@1.70.2	n/a
+openssl-probe@0.2.2	n/a
+ordered-float@5.5.1	num-traits@0.2.19
+packageurl@0.7.1	percent-encoding@2.3.2, thiserror@2.0.21
+parking@2.2.1	n/a
+parking_lot@0.12.5	lock_api@0.4.14, parking_lot_core@0.9.12
+parking_lot_core@0.9.12	cfg-if@1.0.5, libc@0.2.191, redox_syscall@0.5.18, smallvec@1.16.6, windows-link@0.2.1
+pep440_rs@0.7.3	once_cell@1.21.4, serde@1.0.230, unicode-width@0.2.3, unscanny@0.1.0
+percent-encoding@2.3.2	n/a
+petgraph@0.8.3	fixedbitset@0.5.9, hashbrown@0.15.5, indexmap@2.14.2
+pin-project-lite@0.2.19	n/a
+pkg-config@0.3.34	n/a
+potential_utf@0.1.6	zerovec@0.11.9
+powerfmt@0.2.1	n/a
+proc-macro2@1.0.107	unicode-ident@1.0.27
+purl@0.1.6	hex@0.4.3, percent-encoding@2.3.2, thiserror@2.0.21
+quinn-proto@0.11.19	bytes@1.12.2, getrandom@0.4.3, lru-slab@0.1.3, rand@0.10.4, rand_pcg@0.10.3, ring@0.17.14, rustc-hash@2.1.3, rustls-pki-types@1.16.0, rustls@0.23.48, slab@0.4.12, thiserror@2.0.21, tinyvec@1.13.3, tracing@0.1.44, web-time@1.1.0
+quinn-udp@0.5.16	cfg_aliases@0.2.2, libc@0.2.191, once_cell@1.21.4, socket2@0.6.5, tracing@0.1.44, windows-sys@0.61.2
+quinn@0.11.12	bytes@1.12.2, cfg_aliases@0.2.2, pin-project-lite@0.2.19, quinn-proto@0.11.19, quinn-udp@0.5.16, rustc-hash@2.1.3, rustls@0.23.48, socket2@0.6.5, thiserror@2.0.21, tokio@1.54.1, tracing@0.1.44, web-time@1.1.0
+quote@1.0.47	proc-macro2@1.0.107
+quoted_printable@0.5.2	n/a
+r-efi@6.0.0	n/a
+rand@0.10.4	chacha20@0.10.2, getrandom@0.4.3, rand_core@0.10.1
+rand_core@0.10.1	n/a
+rand_pcg@0.10.3	rand_core@0.10.1
+redox_syscall@0.5.18	bitflags@2.13.2
+ref-cast-impl@1.0.27	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+ref-cast@1.0.27	ref-cast-impl@1.0.27
+regex-automata@0.4.19	aho-corasick@1.1.5, memchr@2.8.3, regex-syntax@0.8.12
+regex-syntax@0.8.12	n/a
+regex@1.13.2	aho-corasick@1.1.5, memchr@2.8.3, regex-automata@0.4.19, regex-syntax@0.8.12
+reqwest@0.12.28	base64@0.22.1, bytes@1.12.2, futures-core@0.3.34, http-body-util@0.1.5, http-body@1.1.0, http@1.6.0, hyper-rustls@0.27.10, hyper-util@0.1.21, hyper@1.13.0, js-sys@0.3.107, log@0.4.35, percent-encoding@2.3.2, pin-project-lite@0.2.19, quinn@0.11.12, rustls-native-certs@0.8.5, rustls-pki-types@1.16.0, rustls@0.23.48, serde@1.0.230, serde_json@1.0.157, serde_urlencoded@0.7.1, sync_wrapper@1.0.2, tokio-rustls@0.26.6, tokio@1.54.1, tower-http@0.6.11, tower-service@0.3.3, tower@0.5.3, url@2.5.9, wasm-bindgen-futures@0.4.80, wasm-bindgen@0.2.130, web-sys@0.3.107
+ring@0.17.14	cc@1.12.0, cfg-if@1.0.5, getrandom@0.2.17, libc@0.2.191, untrusted@0.9.0, windows-sys@0.52.0
+rustc-hash@2.1.3	n/a
+rustix@1.1.6	bitflags@2.13.2, errno@0.3.15, libc@0.2.191, linux-raw-sys@0.12.1, windows-sys@0.61.2
+rustls-native-certs@0.8.5	openssl-probe@0.2.2, rustls-pki-types@1.16.0, schannel@0.1.30, security-framework@3.7.0
+rustls-pki-types@1.16.0	web-time@1.1.0, zeroize@1.9.2
+rustls-webpki@0.103.17	ring@0.17.14, rustls-pki-types@1.16.0, untrusted@0.9.0
+rustls@0.23.48	log@0.4.35, once_cell@1.21.4, ring@0.17.14, rustls-pki-types@1.16.0, rustls-webpki@0.103.17, subtle@2.6.1, zeroize@1.9.2
+rustversion@1.0.23	n/a
+ryu@1.0.23	n/a
+schannel@0.1.30	windows-sys@0.61.2
+scopeguard@1.2.0	n/a
+security-framework-sys@2.17.0	core-foundation-sys@0.8.7, libc@0.2.191
+security-framework@3.7.0	bitflags@2.13.2, core-foundation-sys@0.8.7, core-foundation@0.10.1, libc@0.2.191, security-framework-sys@2.17.0
+semver@1.0.28	n/a
+serde@1.0.230	serde_core@1.0.230, serde_derive@1.0.230
+serde_core@1.0.230	serde_derive@1.0.230
+serde_derive@1.0.230	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+serde_json@1.0.157	itoa@1.0.19, memchr@2.8.3, serde@1.0.230, serde_core@1.0.230, zmij@1.0.23
+serde_path_to_error@0.1.20	itoa@1.0.19, serde@1.0.230, serde_core@1.0.230
+serde_spanned@1.1.3	serde_core@1.0.230
+serde_urlencoded@0.7.1	form_urlencoded@1.2.3, itoa@1.0.19, ryu@1.0.23, serde@1.0.230
+sha1@0.11.0	cfg-if@1.0.5, cpufeatures@0.3.1, digest@0.11.3
+sha2@0.11.3	cfg-if@1.0.5, cpufeatures@0.3.1, digest@0.11.3
+shlex@2.0.1	n/a
+signal-hook-registry@1.4.8	errno@0.3.15, libc@0.2.191
+slab@0.4.12	n/a
+smallvec@1.16.6	serde@1.0.230
+socket2@0.6.5	libc@0.2.191, windows-sys@0.61.2
+spdx-expression@0.5.2	nom@7.1.3, serde@1.0.230, thiserror@1.0.69, tracing@0.1.44
+spdx-rs@0.5.5	chrono@0.4.45, log@0.4.35, nom@7.1.3, serde@1.0.230, spdx-expression@0.5.2, strum@0.24.1, strum_macros@0.24.3, thiserror@1.0.69, uuid@1.29.3
+spdx@0.13.7	smallvec@1.16.6
+spin@0.9.9	lock_api@0.4.14
+sqlx-core@0.9.1	base64@0.22.1, bytes@1.12.2, cfg-if@1.0.5, crc@3.4.0, crossbeam-queue@0.3.14, either@1.19.0, event-listener@5.4.2, futures-core@0.3.34, futures-intrusive@0.5.0, futures-io@0.3.34, futures-util@0.3.34, hashbrown@0.16.1, hashlink@0.11.1, indexmap@2.14.2, log@0.4.35, memchr@2.8.3, percent-encoding@2.3.2, rustls-native-certs@0.8.5, rustls@0.23.48, serde@1.0.230, serde_json@1.0.157, sha2@0.11.3, smallvec@1.16.6, thiserror@2.0.21, tokio-stream@0.1.19, tokio@1.54.1, tracing@0.1.44, url@2.5.9
+sqlx-macros-core@0.9.1	cfg-if@1.0.5, dotenvy@0.15.7, either@1.19.0, heck@0.5.0, hex@0.4.3, proc-macro2@1.0.107, quote@1.0.47, serde@1.0.230, serde_json@1.0.157, sha2@0.11.3, sqlx-core@0.9.1, sqlx-mysql@0.9.1, sqlx-postgres@0.9.1, sqlx-sqlite@0.9.1, syn@2.0.119, thiserror@2.0.21, tokio@1.54.1, url@2.5.9
+sqlx-macros@0.9.1	proc-macro2@1.0.107, quote@1.0.47, sqlx-core@0.9.1, sqlx-macros-core@0.9.1, syn@2.0.119
+sqlx-mysql@0.9.1	bitflags@2.13.2, byteorder@1.5.1, bytes@1.12.2, crc@3.4.0, digest@0.11.3, dotenvy@0.15.7, either@1.19.0, futures-core@0.3.34, futures-util@0.3.34, generic-array@0.14.7, log@0.4.35, percent-encoding@2.3.2, serde@1.0.230, sha1@0.11.0, sha2@0.11.3, sqlx-core@0.9.1, thiserror@2.0.21, tracing@0.1.44
+sqlx-postgres@0.9.1	atoi@2.0.0, base64@0.22.1, bitflags@2.13.2, byteorder@1.5.1, crc@3.4.0, dotenvy@0.15.7, etcetera@0.11.0, futures-channel@0.3.34, futures-core@0.3.34, futures-util@0.3.34, hex@0.4.3, hkdf@0.13.0, hmac@0.13.0, itoa@1.0.19, log@0.4.35, md-5@0.11.0, memchr@2.8.3, rand@0.10.4, serde@1.0.230, serde_json@1.0.157, sha2@0.11.3, smallvec@1.16.6, sqlx-core@0.9.1, stringprep@0.1.5, thiserror@2.0.21, tracing@0.1.44, whoami@2.1.3
+sqlx-sqlite@0.9.1	atoi@2.0.0, flume@0.12.0, form_urlencoded@1.2.3, futures-channel@0.3.34, futures-core@0.3.34, futures-executor@0.3.34, futures-intrusive@0.5.0, futures-util@0.3.34, libsqlite3-sys@0.40.0, log@0.4.35, percent-encoding@2.3.2, serde@1.0.230, sqlx-core@0.9.1, thiserror@2.0.21, tracing@0.1.44, url@2.5.9
+sqlx@0.9.1	sqlx-core@0.9.1, sqlx-macros@0.9.1, sqlx-mysql@0.9.1, sqlx-postgres@0.9.1, sqlx-sqlite@0.9.1
+stable_deref_trait@1.2.1	n/a
+stringprep@0.1.5	unicode-bidi@0.3.18, unicode-normalization@0.1.26, unicode-properties@0.1.5
+strsim@0.11.1	n/a
+strum@0.24.1	n/a
+strum@0.27.2	n/a
+strum@0.28.0	strum_macros@0.28.0
+strum_macros@0.24.3	heck@0.4.1, proc-macro2@1.0.107, quote@1.0.47, rustversion@1.0.23, syn@1.0.109
+strum_macros@0.27.2	heck@0.5.0, proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+strum_macros@0.28.0	heck@0.5.0, proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+subtle@2.6.1	n/a
+syn@1.0.109	proc-macro2@1.0.107, quote@1.0.47, unicode-ident@1.0.27
+syn@2.0.119	proc-macro2@1.0.107, quote@1.0.47, unicode-ident@1.0.27
+syn@3.0.10	proc-macro2@1.0.107, quote@1.0.47, unicode-ident@1.0.27
+sync_wrapper@1.0.2	futures-core@0.3.34
+synstructure@0.14.0	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+tar@0.4.46	filetime@0.2.30, libc@0.2.191
+tempfile@3.27.0	fastrand@2.5.0, getrandom@0.4.3, once_cell@1.21.4, rustix@1.1.6, windows-sys@0.61.2
+thiserror-impl@1.0.69	proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+thiserror-impl@2.0.21	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+thiserror@1.0.69	thiserror-impl@1.0.69
+thiserror@2.0.21	thiserror-impl@2.0.21
+time-core@0.1.9	n/a
+time-macros@0.2.32	num-conv@0.2.2, time-core@0.1.9
+time@0.3.55	deranged@0.5.9, num-conv@0.2.2, powerfmt@0.2.1, serde_core@1.0.230, time-core@0.1.9, time-macros@0.2.32
+tinystr@0.8.5	displaydoc@0.2.7, zerovec@0.11.9
+tinyvec@1.13.3	n/a
+tokio-macros@2.7.2	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+tokio-rustls@0.26.6	rustls@0.23.48, tokio@1.54.1
+tokio-stream@0.1.19	futures-core@0.3.34, pin-project-lite@0.2.19, tokio@1.54.1
+tokio@1.54.1	bytes@1.12.2, libc@0.2.191, mio@1.2.5, pin-project-lite@0.2.19, signal-hook-registry@1.4.8, socket2@0.6.5, tokio-macros@2.7.2, windows-sys@0.61.2
+toml@0.9.12+spec-1.1.0	indexmap@2.14.2, serde_core@1.0.230, serde_spanned@1.1.3, toml_datetime@0.7.5+spec-1.1.0, toml_parser@1.1.7+spec-1.1.0, toml_writer@1.2.0+spec-1.1.0, winnow@0.7.15
+toml_datetime@0.7.5+spec-1.1.0	serde_core@1.0.230
+toml_edit@0.23.10+spec-1.0.0	indexmap@2.14.2, serde_core@1.0.230, serde_spanned@1.1.3, toml_datetime@0.7.5+spec-1.1.0, toml_parser@1.1.7+spec-1.1.0, toml_writer@1.2.0+spec-1.1.0, winnow@0.7.15
+toml_parser@1.1.7+spec-1.1.0	winnow@1.0.5
+toml_writer@1.2.0+spec-1.1.0	n/a
+tower-http@0.6.11	bitflags@2.13.2, bytes@1.12.2, futures-util@0.3.34, http-body@1.1.0, http@1.6.0, pin-project-lite@0.2.19, tower-layer@0.3.3, tower-service@0.3.3, tower@0.5.3, url@2.5.9
+tower-layer@0.3.3	n/a
+tower-service@0.3.3	n/a
+tower@0.5.3	futures-core@0.3.34, futures-util@0.3.34, pin-project-lite@0.2.19, sync_wrapper@1.0.2, tokio@1.54.1, tower-layer@0.3.3, tower-service@0.3.3
+tracing-attributes@0.1.31	proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+tracing-core@0.1.36	once_cell@1.21.4
+tracing@0.1.44	log@0.4.35, pin-project-lite@0.2.19, tracing-attributes@0.1.31, tracing-core@0.1.36
+try-lock@0.2.5	n/a
+typed-path@0.13.0	n/a
+typenum@1.20.1	n/a
+unicode-bidi@0.3.18	n/a
+unicode-ident@1.0.27	n/a
+unicode-normalization@0.1.26	tinyvec@1.13.3
+unicode-properties@0.1.5	n/a
+unicode-width@0.2.3	n/a
+unicode-xid@0.2.6	n/a
+unscanny@0.1.0	n/a
+untrusted@0.9.0	n/a
+url@2.5.9	form_urlencoded@1.2.3, idna@1.1.0, percent-encoding@2.3.2, serde@1.0.230
+utf8_iter@1.1.0	utf_types@1.0.0
+utf8parse@0.2.2	n/a
+utf_types@1.0.0	n/a
+uuid@1.29.3	getrandom@0.4.3, js-sys@0.3.107, wasm-bindgen@0.2.130
+vcpkg@0.2.15	n/a
+version_check@0.9.5	n/a
+want@0.3.2	try-lock@0.2.5
+wasi@0.11.1+wasi-snapshot-preview1	n/a
+wasm-bindgen-futures@0.4.80	js-sys@0.3.107, tokio@1.54.1, wasm-bindgen@0.2.130
+wasm-bindgen-macro-support@0.2.130	bumpalo@3.20.4, proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10, wasm-bindgen-shared@0.2.130
+wasm-bindgen-macro@0.2.130	quote@1.0.47, wasm-bindgen-macro-support@0.2.130
+wasm-bindgen-shared@0.2.130	unicode-ident@1.0.27
+wasm-bindgen@0.2.130	cfg-if@1.0.5, rustversion@1.0.23, wasm-bindgen-macro@0.2.130, wasm-bindgen-shared@0.2.130
+web-sys@0.3.107	js-sys@0.3.107, wasm-bindgen@0.2.130
+web-time@1.1.0	js-sys@0.3.107, wasm-bindgen@0.2.130
+whoami@2.1.3	libc@0.2.191, libredox@0.1.25, objc2-system-configuration@0.3.2, web-sys@0.3.107
+windows-core@0.62.2	windows-implement@0.60.2, windows-interface@0.59.3, windows-link@0.2.1, windows-result@0.4.1, windows-strings@0.5.1
+windows-implement@0.60.2	proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+windows-interface@0.59.3	proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+windows-link@0.101.0	n/a
+windows-link@0.2.1	n/a
+windows-result@0.4.1	windows-link@0.2.1
+windows-strings@0.5.1	windows-link@0.2.1
+windows-sys@0.101.0	windows-link@0.101.0
+windows-sys@0.52.0	windows-targets@0.52.6
+windows-sys@0.61.2	windows-link@0.2.1
+windows-targets@0.52.6	windows_aarch64_gnullvm@0.52.6, windows_aarch64_msvc@0.52.6, windows_i686_gnu@0.52.6, windows_i686_gnullvm@0.52.6, windows_i686_msvc@0.52.6, windows_x86_64_gnu@0.52.6, windows_x86_64_gnullvm@0.52.6, windows_x86_64_msvc@0.52.6
+windows_aarch64_gnullvm@0.52.6	n/a
+windows_aarch64_msvc@0.52.6	n/a
+windows_i686_gnu@0.52.6	n/a
+windows_i686_gnullvm@0.52.6	n/a
+windows_i686_msvc@0.52.6	n/a
+windows_x86_64_gnu@0.52.6	n/a
+windows_x86_64_gnullvm@0.52.6	n/a
+windows_x86_64_msvc@0.52.6	n/a
+winnow@0.7.15	memchr@2.8.3
+winnow@1.0.5	n/a
+writeable@0.6.4	n/a
+xml-rs@0.8.29	n/a
+yoke-derive@0.8.4	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10, synstructure@0.14.0
+yoke@0.8.4	stable_deref_trait@1.2.1, yoke-derive@0.8.4, zerofrom@0.1.8
+zerofrom-derive@0.1.8	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10, synstructure@0.14.0
+zerofrom@0.1.8	zerofrom-derive@0.1.8
+zeroize@1.9.2	zeroize_derive@1.5.0
+zeroize_derive@1.5.0	proc-macro2@1.0.107, quote@1.0.47, syn@2.0.119
+zerotrie@0.2.5	displaydoc@0.2.7, yoke@0.8.4, zerofrom@0.1.8
+zerovec-derive@0.11.7	proc-macro2@1.0.107, quote@1.0.47, syn@3.0.10
+zerovec@0.11.9	yoke@0.8.4, zerofrom@0.1.8, zerovec-derive@0.11.7
+zip@9.9.0	constant_time_eq@0.6.2, crc32fast@1.5.6, flate2@1.1.11, getrandom@0.4.3, indexmap@2.14.2, libc@0.2.191, memchr@2.8.3, nix@0.32.0, typed-path@0.13.0, windows-sys@0.61.2, zeroize@1.9.2
+zlib-rs@0.6.9	n/a
+zmij@1.0.23	n/a
