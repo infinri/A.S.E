@@ -43,7 +43,10 @@ macro_rules! snapshot_columns {
 // Keep metadata-only reads from fetching the raw SBOM, which can be many megabytes.
 macro_rules! snapshot_reads {
     ($dialect:ident, $row:ty, $bind:literal, $selected_head:literal) => {
-        pub async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
+        pub(in crate::store) async fn inventory_for_snapshot(
+            &self,
+            snapshot: i64,
+        ) -> Result<Vec<u8>> {
             sqlx::query_scalar(concat!(
                 "SELECT raw FROM inventory_snapshots WHERE id = ",
                 $bind
@@ -63,7 +66,10 @@ macro_rules! snapshot_reads {
             Ok(row.try_get::<Option<i64>, _>("id")?.map(|_| row))
         }
 
-        pub async fn current_snapshot(&self, target: i64) -> Result<Option<Snapshot>> {
+        pub(in crate::store) async fn current_snapshot(
+            &self,
+            target: i64,
+        ) -> Result<Option<Snapshot>> {
             self.selected_row(
                 target,
                 concat!("SELECT ", snapshot_columns!($dialect), $selected_head),
@@ -131,7 +137,7 @@ macro_rules! record_observation {
 }
 
 pub mod advisory;
-pub mod api_audit;
+mod api_audit;
 pub(crate) mod bulk;
 pub mod exceptions;
 pub mod java_reachability;
@@ -507,7 +513,7 @@ impl Store {
         })
     }
 
-    pub async fn latest_scan(
+    async fn latest_scan(
         &self,
         target_id: i64,
         provider: Option<&str>,

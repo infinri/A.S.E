@@ -15,7 +15,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Default, ValueEnum)]
-pub enum Driver {
+enum Driver {
     #[default]
     Sqlite,
     Postgresql,

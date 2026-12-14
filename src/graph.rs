@@ -8,7 +8,7 @@ use crate::inventory::{Component, Inventory};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Traversal {
+enum Traversal {
     #[default]
     Dependencies,
     Dependents,

@@ -6,11 +6,6 @@
       .st0, .st1 {
         fill: #ded0b8;
       }
-
-      .st1 {
-        font-family: REMPONK, REMPONK;
-        font-size: 184px;
-      }
     </style>
   </defs>
   <g>

@@ -23,8 +23,14 @@ impl std::fmt::Display for Conflict {
 impl std::error::Error for Conflict {}
 
 #[derive(Subcommand)]
-pub enum ProfileCommand {
+pub(crate) enum ProfileCommand {
     Show,
+    #[command(flatten)]
+    Edit(ProfileEdit),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ProfileEdit {
     #[command(flatten)]
     Manage(Change),
     /// Bind a local executable after verifying the operator-supplied SHA-256 pin.
@@ -125,11 +131,11 @@ fn apply(document: &mut DocumentMut, config: &Config, change: Change) -> Result<
     Ok(())
 }
 
-pub fn update(
+pub(crate) fn update(
     path: &Path,
     expected: Option<&str>,
     active: Option<&Config>,
-    command: ProfileCommand,
+    edit: ProfileEdit,
 ) -> Result<Value> {
     let path = std::path::absolute(path)?;
     ensure!(
@@ -169,10 +175,9 @@ pub fn update(
     let mut document = std::str::from_utf8(&bytes)?
         .parse::<DocumentMut>()
         .map_err(|_| anyhow::anyhow!("invalid profile"))?;
-    match command {
-        ProfileCommand::Show => return Ok(describe(&config, &revision(&bytes))),
-        ProfileCommand::Manage(change) => apply(&mut document, &config, change)?,
-        ProfileCommand::Bind {
+    match edit {
+        ProfileEdit::Manage(change) => apply(&mut document, &config, change)?,
+        ProfileEdit::Bind {
             provider,
             executable,
             sha256,
@@ -241,10 +246,11 @@ fn preserve_access_rules(source: &Path, staged: &Path) -> Result<()> {
 }
 
 pub fn execute(path: &Path, command: ProfileCommand) -> Result<Value> {
-    if matches!(command, ProfileCommand::Show) {
-        let bytes = crate::input::read_limited(path, MAX_CONFIG_BYTES)?;
-        Ok(describe(&Config::parse(&bytes, path)?, &revision(&bytes)))
-    } else {
-        update(path, None, None, command)
+    match command {
+        ProfileCommand::Show => {
+            let bytes = crate::input::read_limited(path, MAX_CONFIG_BYTES)?;
+            Ok(describe(&Config::parse(&bytes, path)?, &revision(&bytes)))
+        }
+        ProfileCommand::Edit(edit) => update(path, None, None, edit),
     }
 }

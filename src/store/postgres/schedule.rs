@@ -57,7 +57,7 @@ impl PostgresInventory {
         Ok(schedule)
     }
 
-    pub async fn claim_schedule(
+    pub(in crate::store) async fn claim_schedule(
         &self,
         now: i64,
         permissions: WorkerPermissions<'_>,
@@ -93,7 +93,7 @@ impl PostgresInventory {
         .await?)
     }
 
-    pub async fn finish_evaluation(
+    pub(in crate::store) async fn finish_evaluation(
         &self,
         lease: &EvaluationLease,
         now: i64,

@@ -11,7 +11,7 @@ use crate::store::{
 impl PostgresInventory {
     crate::store::advisory::advisory_reads!("$1");
 
-    pub async fn latest_scan(
+    pub(in crate::store) async fn latest_scan(
         &self,
         target: i64,
         provider: Option<&str>,
@@ -44,7 +44,7 @@ impl PostgresInventory {
         }
     }
 
-    pub(crate) async fn record_current_scan(
+    pub(in crate::store) async fn record_current_scan(
         &self,
         snapshot: &Snapshot,
         provider: &str,
@@ -94,7 +94,7 @@ impl PostgresInventory {
         Ok(id)
     }
 
-    pub async fn record_evaluation(
+    pub(in crate::store) async fn record_evaluation(
         &self,
         target: i64,
         scan: &StoredScan,
@@ -169,7 +169,7 @@ impl PostgresInventory {
         Ok(id)
     }
 
-    pub async fn lifecycle(
+    pub(in crate::store) async fn lifecycle(
         &self,
         target: i64,
         after: i64,

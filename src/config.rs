@@ -11,7 +11,7 @@ use crate::store::notifications::{MAX_DESTINATIONS, is_destination_name};
 
 pub type NotificationRoutes = BTreeMap<String, OwnerRoute>;
 
-#[derive(Debug, Default, Deserialize, serde::Serialize)]
+#[derive(Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OwnerRoute {
     pub p1: Vec<String>,
@@ -30,7 +30,7 @@ impl OwnerRoute {
 
 pub(crate) const MAX_CONFIG_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     database: Database,
@@ -42,7 +42,7 @@ pub struct Config {
     pub remediation_sla: Option<RemediationSla>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemediationSla {
     pub version: String,
@@ -51,13 +51,13 @@ pub struct RemediationSla {
     pub owner_days: BTreeMap<String, u16>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkerConfig {
     pub trusted_local_providers: bool,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct Database {
     driver: Driver,
@@ -66,7 +66,7 @@ struct Database {
     mysql: Option<ServerDatabaseConfig>,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Driver {
     #[default]
@@ -76,7 +76,7 @@ enum Driver {
     Mariadb,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ServerDatabaseConfig {
     pub url_env: String,

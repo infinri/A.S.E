@@ -10,7 +10,10 @@ use super::{
 
 macro_rules! advisory_reads {
     ($bind:literal) => {
-        pub async fn latest_osv_scan_id(&self, observation: i64) -> Result<Option<i64>> {
+        pub(in crate::store) async fn latest_osv_scan_id(
+            &self,
+            observation: i64,
+        ) -> Result<Option<i64>> {
             Ok(sqlx::query_scalar(concat!(
                 "SELECT max(id) FROM provider_scans WHERE observation_id = ",
                 $bind,
@@ -21,7 +24,7 @@ macro_rules! advisory_reads {
             .await?)
         }
 
-        pub async fn evaluation_generation(&self, scan: i64) -> Result<i64> {
+        pub(in crate::store) async fn evaluation_generation(&self, scan: i64) -> Result<i64> {
             Ok(sqlx::query_scalar(concat!(
                 "SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = ",
                 $bind

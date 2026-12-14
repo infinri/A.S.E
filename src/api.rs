@@ -115,7 +115,7 @@ struct ProfileChange {
 
 async fn update_profile(State(app): State<Shared>, Json(input): Json<ProfileChange>) -> ApiResult {
     let path = app.profile.clone().ok_or(StatusCode::CONFLICT)?;
-    let command = crate::profile::ProfileCommand::Manage(input.change);
+    let command = crate::profile::ProfileEdit::Manage(input.change);
     let result = tokio::task::spawn_blocking(move || {
         crate::profile::update(&path, Some(&input.revision), Some(&app.config), command)
     })

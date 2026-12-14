@@ -11,7 +11,7 @@ use crate::store::{
 };
 
 impl MysqlInventory {
-    pub(crate) async fn remediation_candidate(
+    pub(in crate::store) async fn remediation_candidate(
         &self,
         target: i64,
         occurrence: i64,
@@ -24,7 +24,7 @@ impl MysqlInventory {
             .context("occurrence requires an unresolved provider match on a deployed inventory")
     }
 
-    pub(crate) async fn record_remediation(
+    pub(in crate::store) async fn record_remediation(
         &self,
         candidate: &RemediationCandidate,
         scan: &StoredScan,

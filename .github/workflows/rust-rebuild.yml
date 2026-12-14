@@ -135,7 +135,6 @@ jobs:
         shell: bash
         run: python3 qualification/release.py build "$RUNNER_TEMP/ase-candidate"
       - name: Resolve exact candidate executable
-        id: candidate
         run: |
           executable="target/debug/ase"
           if [ "$ASE_QUALIFICATION_TIER" = full ]; then
@@ -145,40 +144,32 @@ jobs:
           echo "ASE_QUALIFICATION_BINARY=$executable" >> "$GITHUB_ENV"
       - name: Dependency graph
         if: needs.scope.outputs.tier == 'full'
-        id: graph
         run: python3 qualification/graph.py "$ASE_QUALIFICATION_BINARY"
       - name: Inventory policy
         if: needs.scope.outputs.tier == 'full'
-        id: inventory_policy
         run: python3 qualification/inventory_policy.py "$ASE_QUALIFICATION_BINARY"
       - name: Exposure and SLA
         if: needs.scope.outputs.tier == 'full'
-        id: exposure
         run: python3 qualification/exposure.py "$ASE_QUALIFICATION_BINARY"
       - name: Renovate integration
         if: needs.scope.outputs.tier == 'full'
-        id: renovate
         run: python3 qualification/renovate.py "$ASE_QUALIFICATION_BINARY"
       - name: API authorization and audit
-        id: api_audit
         run: python3 qualification/api_audit.py "$ASE_QUALIFICATION_BINARY"
       - name: Ticket route compatibility
         if: matrix.os == 'ubuntu-24.04'
         run: python3 qualification/ticket_sync_test.py "$ASE_QUALIFICATION_BINARY"
       - name: Evidence export
         if: needs.scope.outputs.tier == 'full'
-        id: evidence_export
         run: python3 qualification/evidence_export.py "$ASE_QUALIFICATION_BINARY"
       - name: Organization isolation
         id: organizations
         run: python3 qualification/organizations.py "$ASE_QUALIFICATION_BINARY"
       - name: Package behavior
         if: needs.scope.outputs.tier == 'full'
-        id: package_behavior
         run: python3 qualification/package_behavior.py "$ASE_QUALIFICATION_BINARY"
       - name: Database transfer
         if: needs.scope.outputs.tier == 'full'
-        id: database_transfer
         run: python3 tests/fixtures/database_transfer.py "$ASE_QUALIFICATION_BINARY"
       - name: Native installation, scheduled monitoring and service restart
         if: needs.scope.outputs.tier == 'full'

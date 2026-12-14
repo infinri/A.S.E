@@ -19,7 +19,7 @@ const PROPERTY: &str = "ase:binary-identification:v1";
 const MAX_CANDIDATES: usize = 4096;
 const MAX_SIGNATURE_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     CandidatesReported,

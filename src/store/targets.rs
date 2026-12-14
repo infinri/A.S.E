@@ -13,7 +13,7 @@ macro_rules! target_operations {
                 .await
         }
 
-        pub async fn register_target(
+        pub(in crate::store) async fn register_target(
             &self,
             name: &str,
             source: &str,
@@ -54,7 +54,11 @@ macro_rules! target_operations {
             Ok(target)
         }
 
-        pub async fn assign_owner(&self, target: i64, owner: &str) -> Result<bool> {
+        pub(in crate::store) async fn assign_owner(
+            &self,
+            target: i64,
+            owner: &str,
+        ) -> Result<bool> {
             let result = sqlx::QueryBuilder::new("UPDATE targets SET owner = ")
                 .push_bind(owner)
                 .push(" WHERE id = ")
@@ -65,7 +69,7 @@ macro_rules! target_operations {
             Ok(result.rows_affected() == 1)
         }
 
-        pub async fn list_targets(&self) -> Result<Vec<Target>> {
+        pub(in crate::store) async fn list_targets(&self) -> Result<Vec<Target>> {
             sqlx::query_as::<_, Target>(concat!(
                 "SELECT id, name, source, owner, ",
                 $created_at,
@@ -76,7 +80,7 @@ macro_rules! target_operations {
             .context("could not list targets")
         }
 
-        pub async fn target_source(&self, target: i64) -> Result<String> {
+        pub(in crate::store) async fn target_source(&self, target: i64) -> Result<String> {
             sqlx::QueryBuilder::new("SELECT source FROM targets WHERE id = ")
                 .push_bind(target)
                 .build_query_scalar()
