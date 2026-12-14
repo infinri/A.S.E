@@ -195,14 +195,13 @@ pub struct Attempt {
     error: Option<String>,
 }
 
-pub async fn run_due<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn run_due(
+    store: AdvisoryStore<'_>,
     limit: u8,
     permissions: &WorkerPermissions<'_>,
     provider: &impl AdvisoryProvider,
     config: &Config,
 ) -> Result<RunSummary> {
-    let store = store.into();
     let mut attempts = Vec::new();
     for _ in 0..limit {
         let Some(lease) = store
