@@ -4,7 +4,7 @@ use sqlx::{FromRow, Row};
 use super::{PostgresInventory, lock_target};
 use crate::store::{
     Snapshot, StoredScan,
-    lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence},
+    lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence, validate_page},
     schedule::EvaluationLease,
 };
 
@@ -198,10 +198,7 @@ impl PostgresInventory {
         limit: u16,
         include_report: bool,
     ) -> Result<(Option<EvaluationRecord>, Vec<Occurrence>)> {
-        ensure!(
-            after >= 0 && (1..=500).contains(&limit),
-            "invalid lifecycle page"
-        );
+        validate_page(after, limit)?;
         let mut transaction = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
@@ -211,20 +208,16 @@ impl PostgresInventory {
             .fetch_optional(&mut *transaction)
             .await?
             .with_context(|| format!("target {target} does not exist"))?;
-        let evaluation = sqlx::query_as(
+        let evaluation = sqlx::query_as(concat!(
             "SELECT evaluation.id, evaluation.scan_id, evaluation.evaluated_at,
-                    CASE WHEN $2 THEN evaluation.report ELSE NULL END AS report,
-                    (head.snapshot_id = scan.snapshot_id AND head.observation_id = scan.observation_id
-                     AND NOT EXISTS (
-                         SELECT 1 FROM provider_scans AS newer WHERE newer.observation_id = scan.observation_id
-                           AND newer.provider = scan.provider AND newer.id > scan.id
-                     )) AS current
-             FROM advisory_evaluations AS evaluation
-             JOIN provider_scans AS scan ON scan.id = evaluation.scan_id
-             JOIN inventory_snapshots AS snapshot ON snapshot.id = scan.snapshot_id
-             JOIN inventory_heads AS head ON head.target_id = snapshot.target_id
-             WHERE snapshot.target_id = $1 ORDER BY evaluation.id DESC LIMIT 1",
-        ).bind(target).bind(include_report).fetch_optional(&mut *transaction).await?;
+                    CASE WHEN $2 THEN evaluation.report ELSE NULL END AS report, ",
+            include_str!("../server_current_evaluation.sql"),
+            "WHERE snapshot.target_id = $1 ORDER BY evaluation.id DESC LIMIT 1"
+        ))
+        .bind(target)
+        .bind(include_report)
+        .fetch_optional(&mut *transaction)
+        .await?;
         let occurrences = sqlx::query_as(concat!(
             "SELECT ",
             include_str!("../postgres_occurrences.sql"),
