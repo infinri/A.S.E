@@ -8,6 +8,14 @@ use sqlx::{QueryBuilder, Sqlite};
 
 use super::{Store, StoredScan, schedule::EvaluationLease};
 
+pub(super) fn validate_page(after: i64, limit: u16) -> Result<()> {
+    ensure!(
+        after >= 0 && (1..=500).contains(&limit),
+        "invalid lifecycle page"
+    );
+    Ok(())
+}
+
 pub struct OccurrenceUpdate<'a> {
     pub purl: &'a str,
     pub advisory_id: &'a str,
@@ -202,10 +210,7 @@ impl Store {
         limit: u16,
         include_report: bool,
     ) -> Result<(Option<EvaluationRecord>, Vec<Occurrence>)> {
-        ensure!(
-            after >= 0 && (1..=500).contains(&limit),
-            "invalid lifecycle page"
-        );
+        validate_page(after, limit)?;
         let mut transaction = self.pool.begin().await?;
         sqlx::query_scalar::<_, i64>("SELECT id FROM targets WHERE id = ?")
             .bind(target)

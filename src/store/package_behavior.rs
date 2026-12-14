@@ -307,8 +307,27 @@ type DigestPair = ([u8; 32], [u8; 32]);
 pub(crate) struct MatchCache(Mutex<HashMap<DigestPair, bool>>);
 
 impl MatchCache {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<DigestPair, bool>> {
+        // Independent immutable entries remain valid if another request panicked.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // Pin a bounded set of positive and negative answers for this statement.
+    // Concurrent eviction cannot invalidate rows whose raw bytes we omit.
+    fn known(&self, release: [u8; 32]) -> HashMap<[u8; 32], bool> {
+        self.entries()
+            .iter()
+            .filter_map(|(&(package, digest), &found)| {
+                (package == release).then_some((digest, found))
+            })
+            .take(128)
+            .collect()
+    }
+
     fn contains(&self, id: DigestPair, key: &(String, String, String), raw: &[u8]) -> Result<bool> {
-        if let Some(found) = self.0.lock().unwrap().get(&id).copied() {
+        if let Some(found) = self.entries().get(&id).copied() {
             return Ok(found);
         }
         let inventory = crate::parse_inventory(raw)?;
@@ -319,7 +338,7 @@ impl MatchCache {
             .filter_map(|component| component.purl.as_deref())
             .filter_map(|purl| exact_release(purl).ok())
             .any(|package| registry_key(&package) == *key);
-        let mut cache = self.0.lock().unwrap();
+        let mut cache = self.entries();
         if cache.len() >= 8192 {
             cache.clear();
         }
@@ -336,6 +355,7 @@ async fn correlate(
 ) -> Result<Exposure> {
     let key = registry_key(&exact_release(purl)?);
     let release = Sha256::digest(purl.as_bytes()).into();
+    let known = cache.known(release);
     let mut out = Exposure {
         selected_inventories: 0,
         matched: 0,
@@ -356,8 +376,18 @@ async fn correlate(
                 "i.id = h.snapshot_id AND i.target_id = h.target_id"
             };
             let mut query = QueryBuilder::new(
-                "SELECT t.id AS target_id,t.owner,i.id AS snapshot_id,o.id AS observation_id,i.digest,i.raw,",
+                "SELECT t.id AS target_id,t.owner,i.id AS snapshot_id,o.id AS observation_id,i.digest,",
             );
+            if known.is_empty() {
+                query.push("i.raw,");
+            } else {
+                query.push("CASE WHEN i.digest IN (");
+                let mut digests = query.separated(",");
+                for digest in known.keys() {
+                    digests.push_bind(digest.as_slice());
+                }
+                query.push(") THEN NULL ELSE i.raw END AS raw,");
+            }
             query.push(context).push(" FROM inventory_heads h JOIN targets t ON t.id = h.target_id
                 JOIN inventory_snapshots i ON ").push(join)
                 .push(" JOIN inventory_observations o ON o.id = h.observation_id AND o.snapshot_id = i.id ORDER BY t.id");
@@ -367,10 +397,13 @@ async fn correlate(
                 // All importers persist SHA-256 alongside the immutable snapshot bytes.
                 let digest: &[u8] = row.try_get("digest")?;
                 let digest = digest.try_into().context("invalid inventory digest")?;
-                let raw: &[u8] = row.try_get("raw")?;
+                let found = match known.get(&digest) {
+                    Some(&found) => found,
+                    None => cache.contains((release, digest), &key, row.try_get("raw")?)?,
+                };
                 let selection = Selection::from_row(&row)?;
                 out.selected_inventories += 1;
-                if cache.contains((release, digest), &key, raw)? {
+                if found {
                     out.matched += 1;
                     out.deployed += u64::from(selection.context == "deployed");
                     if selection.target_id > after_target {
