@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::deployed_reachability::{
-    Artifact, Selector, digest_valid, read_signed, selected, show_selected, verify_inventory,
+    Artifact, Selector, read_signed, selected, show_selected, verify_inventory,
 };
 use crate::inventory::usable_purl;
 use crate::store::{advisory::AdvisoryStore, java_reachability as storage};
@@ -389,8 +389,8 @@ impl IndependentAttribution {
             affected.purl != patched.purl
                 && affected.purl.rsplit_once('@').map(|(package, _)| package)
                     == patched.purl.rsplit_once('@').map(|(package, _)| package)
-                && digest_valid(&affected.sha256)
-                && digest_valid(&patched.sha256)
+                && crate::input::is_sha256_hex(&affected.sha256)
+                && crate::input::is_sha256_hex(&patched.sha256)
                 && !affected.sha256.eq_ignore_ascii_case(&patched.sha256),
             "independent attribution requires two distinct releases of the same Maven package"
         );
@@ -597,7 +597,7 @@ async fn record(
     ensure!(
         (1..=64).contains(&mapping.methods.len())
             && mapping.methods.iter().all(method_valid)
-            && digest_valid(&mapping.library_sha256)
+            && crate::input::is_sha256_hex(&mapping.library_sha256)
             && (1..=1024).contains(&mapping.advisory_reference.len())
             && !mapping.advisory_reference.chars().any(char::is_control),
         "invalid Maven advisory-to-method attribution"
@@ -627,7 +627,7 @@ async fn record(
     for artifact in std::iter::once(&build.application).chain(&build.libraries) {
         exact_maven(&artifact.purl)?;
         ensure!(
-            digest_valid(&artifact.sha256) && coordinates.insert(&artifact.purl),
+            crate::input::is_sha256_hex(&artifact.sha256) && coordinates.insert(&artifact.purl),
             "ambiguous or invalid signed Java artifact identity"
         );
     }

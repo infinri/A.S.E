@@ -46,6 +46,10 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(input)
 }
 
+pub(crate) fn is_sha256_hex(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(bytes))
 }

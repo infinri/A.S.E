@@ -317,7 +317,7 @@ fn copy_verified_provider(
         "{name} executable path must be absolute"
     );
     ensure!(
-        expected_sha256.len() == 64 && expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        crate::input::is_sha256_hex(expected_sha256),
         "{name} SHA-256 must be exactly 64 hexadecimal characters"
     );
     let (_, digest) = crate::input::copy_and_hash(provider, PROVIDER_LIMIT, destination)
