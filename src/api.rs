@@ -704,15 +704,13 @@ pub async fn serve(
     let token = std::env::var("ASE_API_TOKEN")
         .context("set ASE_API_TOKEN to a random bearer token of at least 32 ASCII characters")?;
     ensure!(
-        (32..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
+        crate::input::is_api_token(&token),
         "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
     );
     let auditor_hash = match std::env::var("ASE_AUDITOR_TOKEN") {
         Ok(auditor) => {
             ensure!(
-                (32..=1024).contains(&auditor.len())
-                    && auditor.bytes().all(|b| b.is_ascii_graphic())
-                    && auditor != token,
+                crate::input::is_api_token(&auditor) && auditor != token,
                 "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
             );
             Some(Sha256::digest(auditor.as_bytes()).into())

@@ -57,7 +57,7 @@ impl OperatorGateway {
         let token = std::env::var("ASE_OPERATOR_GATEWAY_TOKEN")
             .context("operator gateway token unavailable")?;
         ensure!(
-            (32..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
+            crate::input::is_api_token(&token),
             "operator gateway token requires 32 to 1024 visible ASCII characters"
         );
         let digest = Sha256::digest(token.as_bytes()).into();

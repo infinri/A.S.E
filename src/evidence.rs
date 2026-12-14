@@ -67,7 +67,7 @@ impl Api {
         );
         let token = std::env::var("ASE_EVIDENCE_TOKEN").unwrap_or_default();
         ensure!(
-            (32..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
+            crate::input::is_api_token(&token),
             "set ASE_EVIDENCE_TOKEN to the selected API credential"
         );
         Ok(Self {
