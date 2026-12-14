@@ -51,7 +51,7 @@ impl MysqlInventory {
         Ok(schedule)
     }
 
-    pub async fn claim_schedule(
+    pub(in crate::store) async fn claim_schedule(
         &self,
         now: i64,
         permissions: WorkerPermissions<'_>,
@@ -105,7 +105,7 @@ impl MysqlInventory {
         Ok(Some(lease))
     }
 
-    pub async fn finish_evaluation(
+    pub(in crate::store) async fn finish_evaluation(
         &self,
         lease: &EvaluationLease,
         now: i64,

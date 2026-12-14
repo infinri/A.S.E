@@ -15,10 +15,10 @@ pub struct ScheduledActions {
     pub refresh_inventory: bool,
 }
 
-pub(crate) const LOCAL_MONITOR_INTERVAL: u32 = 3600;
+pub(super) const LOCAL_MONITOR_INTERVAL: u32 = 3600;
 
 impl ScheduledActions {
-    pub(crate) const LOCAL_MONITOR: Self = Self {
+    pub(super) const LOCAL_MONITOR: Self = Self {
         evaluate_osv: false,
         scan_grype: true,
         refresh_inventory: true,
@@ -71,17 +71,15 @@ pub struct EvaluationSchedule {
     pub actions: ScheduledActions,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct EvaluationLease {
     #[sqlx(skip)]
-    #[serde(skip)]
     pub grype_selection_generation: Option<i64>,
     pub target_id: i64,
     pub generation: i64,
     pub expires_at: i64,
     pub rematch_observation_id: Option<i64>,
     #[sqlx(flatten)]
-    #[serde(flatten)]
     pub actions: ScheduledActions,
 }
 
@@ -98,7 +96,10 @@ impl EvaluationLease {
 
 macro_rules! schedule_operations {
     ($bind:literal) => {
-        pub(crate) async fn selection_generation(&self, target: i64) -> Result<Option<i64>> {
+        pub(in crate::store) async fn selection_generation(
+            &self,
+            target: i64,
+        ) -> Result<Option<i64>> {
             Ok(sqlx::query_scalar(concat!(
                 "SELECT selection_generation FROM inventory_heads WHERE target_id = ",
                 $bind
@@ -108,7 +109,10 @@ macro_rules! schedule_operations {
             .await?)
         }
 
-        pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
+        pub(in crate::store) async fn pause_evaluation_schedule(
+            &self,
+            target: i64,
+        ) -> Result<bool> {
             let changed = sqlx::query(concat!(
                 "UPDATE evaluation_schedules SET enabled = false, lease_expires_at = NULL,
                      generation = generation + 1 WHERE target_id = ",
@@ -140,7 +144,7 @@ macro_rules! server_schedule {
     ($bind:literal) => {
         crate::store::schedule::schedule_operations!($bind);
 
-        pub async fn set_schedule(
+        pub(in crate::store) async fn set_schedule(
             &self,
             target: i64,
             interval_seconds: u32,
@@ -162,7 +166,7 @@ macro_rules! server_schedule {
             Ok(schedule)
         }
 
-        pub(crate) async fn publish_refresh(
+        pub(in crate::store) async fn publish_refresh(
             &self,
             lease: &EvaluationLease,
             expected: Option<i64>,
@@ -221,7 +225,7 @@ impl Store {
         .await
     }
 
-    pub async fn set_schedule(
+    pub(super) async fn set_schedule(
         &self,
         target: i64,
         interval_seconds: u32,
@@ -286,7 +290,7 @@ impl Store {
         })
     }
 
-    pub(crate) async fn publish_refresh(
+    pub(super) async fn publish_refresh(
         &self,
         lease: &EvaluationLease,
         expected: Option<i64>,
@@ -339,7 +343,7 @@ impl Store {
             .await
     }
 
-    pub async fn claim_schedule(
+    pub(super) async fn claim_schedule(
         &self,
         now: i64,
         permissions: WorkerPermissions<'_>,
@@ -378,7 +382,7 @@ impl Store {
 
     /// Publish a completed OSV scan only if the selection and last OSV scan
     /// still agree with what the worker read before calling OSV.
-    pub async fn record_osv_scan(
+    pub(super) async fn record_osv_scan(
         &self,
         snapshot: &Snapshot,
         previous_scan_id: Option<i64>,
@@ -396,7 +400,7 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn record_current_scan(
+    pub(super) async fn record_current_scan(
         &self,
         snapshot: &Snapshot,
         provider: &str,
@@ -442,7 +446,7 @@ impl Store {
         .context("inventory selection, provider scan or schedule changed during matching")
     }
 
-    pub async fn finish_evaluation(
+    pub(super) async fn finish_evaluation(
         &self,
         lease: &EvaluationLease,
         now: i64,

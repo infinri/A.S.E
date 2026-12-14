@@ -21,7 +21,7 @@ pub(crate) enum NotificationKind {
     PackageBehavior,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, sqlx::FromRow)]
 pub struct DeliveryLease {
     pub id: i64,
     pub destination: String,
@@ -30,7 +30,6 @@ pub struct DeliveryLease {
     pub attempt: i32,
     pub expires_at: i64,
     pub idempotency_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub urgent_priority: Option<i64>,
 }
 
@@ -90,7 +89,7 @@ pub(super) fn delivery_ids(
 }
 
 impl Store {
-    pub async fn enqueue_notification(
+    pub(super) async fn enqueue_notification(
         &self,
         evaluation_id: i64,
         destinations: &[String],
@@ -123,7 +122,7 @@ impl Store {
         Ok(ids)
     }
 
-    pub async fn claim_notification(
+    pub(super) async fn claim_notification(
         &self,
         now: i64,
         enabled_destinations: &[String],
@@ -185,7 +184,10 @@ impl Store {
         Ok(lease)
     }
 
-    pub async fn notification_deliveries(&self, evaluation_id: i64) -> Result<Vec<DeliveryStatus>> {
+    pub(super) async fn notification_deliveries(
+        &self,
+        evaluation_id: i64,
+    ) -> Result<Vec<DeliveryStatus>> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query_scalar::<_, i64>("SELECT id FROM advisory_evaluations WHERE id = ?")
             .bind(evaluation_id)

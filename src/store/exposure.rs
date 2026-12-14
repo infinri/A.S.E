@@ -11,7 +11,7 @@ use super::advisory::AdvisoryStore;
 #[derive(clap::Args, Deserialize)]
 pub struct Query {
     #[arg(long)]
-    pub advisory: String,
+    advisory: String,
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     after: i64,

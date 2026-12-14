@@ -11,7 +11,7 @@ use crate::store::{
 };
 
 impl PostgresInventory {
-    pub async fn enqueue_notification(
+    pub(in crate::store) async fn enqueue_notification(
         &self,
         evaluation: i64,
         destinations: &[String],
@@ -53,7 +53,7 @@ impl PostgresInventory {
         Ok(ids)
     }
 
-    pub async fn claim_notification(
+    pub(in crate::store) async fn claim_notification(
         &self,
         now: i64,
         destinations: &[String],
@@ -108,7 +108,10 @@ impl PostgresInventory {
         Ok(lease)
     }
 
-    pub async fn notification_deliveries(&self, evaluation: i64) -> Result<Vec<DeliveryStatus>> {
+    pub(in crate::store) async fn notification_deliveries(
+        &self,
+        evaluation: i64,
+    ) -> Result<Vec<DeliveryStatus>> {
         sqlx::query_scalar::<_, i64>("SELECT id FROM advisory_evaluations WHERE id = $1")
             .bind(evaluation)
             .fetch_optional(&self.pool)

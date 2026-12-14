@@ -184,7 +184,6 @@ fn insert(table: &str, columns: &[&str], driver: Driver) -> String {
     )
 }
 
-#[derive(Debug)]
 enum Value {
     Number(Option<i64>),
     Text(Option<String>),
@@ -244,7 +243,7 @@ async fn write(tx: &mut Tx<'_>, statement: &SqlStr, values: &[Value]) -> Result<
     Ok(())
 }
 
-#[derive(Default, PartialEq, Eq, serde::Serialize)]
+#[derive(PartialEq, Eq, serde::Serialize)]
 pub struct Evidence {
     rows: u64,
     sha256: String,

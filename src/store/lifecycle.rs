@@ -224,7 +224,7 @@ impl Store {
         Ok(id)
     }
 
-    pub async fn lifecycle(
+    pub(super) async fn lifecycle(
         &self,
         target: i64,
         after: i64,

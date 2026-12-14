@@ -20,7 +20,7 @@ impl MysqlInventory {
 
     crate::store::advisory::advisory_reads!("?");
 
-    pub async fn latest_scan(
+    pub(in crate::store) async fn latest_scan(
         &self,
         target: i64,
         provider: Option<&str>,
@@ -54,7 +54,7 @@ impl MysqlInventory {
         }
     }
 
-    pub(crate) async fn record_current_scan(
+    pub(in crate::store) async fn record_current_scan(
         &self,
         snapshot: &Snapshot,
         provider: &str,
@@ -108,7 +108,7 @@ impl MysqlInventory {
         Ok(id)
     }
 
-    pub async fn record_evaluation(
+    pub(in crate::store) async fn record_evaluation(
         &self,
         target: i64,
         scan: &StoredScan,
@@ -153,7 +153,7 @@ impl MysqlInventory {
         Ok(id)
     }
 
-    pub async fn lifecycle(
+    pub(in crate::store) async fn lifecycle(
         &self,
         target: i64,
         after: i64,

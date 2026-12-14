@@ -83,7 +83,7 @@ macro_rules! remediation_insert_sql {
 pub(super) use remediation_insert_sql;
 
 impl Store {
-    pub async fn remediation_candidate(
+    pub(super) async fn remediation_candidate(
         &self,
         target: i64,
         occurrence: i64,
@@ -96,7 +96,7 @@ impl Store {
             .context("occurrence requires an unresolved provider match on a deployed inventory")
     }
 
-    pub async fn record_remediation(
+    pub(super) async fn record_remediation(
         &self,
         candidate: &RemediationCandidate,
         scan: &StoredScan,
