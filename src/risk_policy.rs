@@ -366,9 +366,9 @@ pub(crate) struct Activation {
     pub advisory: String,
     pub package_purl: Option<String>,
     evidence: Option<PinnedEvidence>,
-    pub java_reachability_evidence: Option<i64>,
+    java_reachability_evidence: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub function_reachability_evidence: Option<i64>,
+    function_reachability_evidence: Option<i64>,
     approved_by: String,
     evidence_reference: String,
     expires_at: String,
@@ -412,51 +412,82 @@ pub(crate) struct DeploymentEvidence<'a> {
 }
 
 impl Activation {
-    pub(crate) fn uses_portfolio(&self) -> bool {
-        serde_json::from_str::<Policy>(&self.policy).is_ok_and(|p| p.uses_portfolio())
+    pub(crate) fn review(&self) -> DeploymentReview<'_> {
+        DeploymentReview {
+            activation: self,
+            policy: None,
+        }
     }
 
-    pub fn apply(
-        &self,
+    fn parse_policy(&self) -> serde_json::Result<Policy> {
+        serde_json::from_str(&self.policy)
+    }
+}
+
+pub(crate) struct DeploymentReview<'a> {
+    activation: &'a Activation,
+    policy: Option<serde_json::Result<Policy>>,
+}
+
+impl DeploymentReview<'_> {
+    pub(crate) fn reachability_evidence_ids(&self) -> (Option<i64>, Option<i64>) {
+        (
+            self.activation.java_reachability_evidence,
+            self.activation.function_reachability_evidence,
+        )
+    }
+
+    pub(crate) fn uses_portfolio(&mut self) -> bool {
+        self.policy
+            .get_or_insert_with(|| self.activation.parse_policy())
+            .as_ref()
+            .is_ok_and(Policy::uses_portfolio)
+    }
+
+    pub(crate) fn apply(
+        self,
         scan: &StoredScan,
         now: i64,
         advisory: &crate::providers::Advisory,
         evidence: DeploymentEvidence<'_>,
         baseline: &mut Assessment,
     ) -> Value {
+        let Self { activation, policy } = self;
         let DeploymentEvidence {
             inventory,
             portfolio,
             reachability,
         } = evidence;
-        let digest = crate::input::sha256_hex(self.policy.as_bytes());
-        let mut review = json!({"target":self.target,"observation":self.observation,"advisory":self.advisory,
-            "approved_by":self.approved_by,"evidence_reference":self.evidence_reference,"expires_at":self.expires_at,
-            "context":self.context,"policy_sha256":digest,"package_purl":self.package_purl,
-            "evidence_sha256":self.evidence.as_ref().map(|p| &p.sha256)});
-        if let Some(id) = self.java_reachability_evidence {
+        let digest = crate::input::sha256_hex(activation.policy.as_bytes());
+        let mut review = json!({"target":activation.target,"observation":activation.observation,"advisory":activation.advisory,
+            "approved_by":activation.approved_by,"evidence_reference":activation.evidence_reference,"expires_at":activation.expires_at,
+            "context":activation.context,"policy_sha256":digest,"package_purl":activation.package_purl,
+            "evidence_sha256":activation.evidence.as_ref().map(|p| &p.sha256)});
+        if let Some(id) = activation.java_reachability_evidence {
             review["java_reachability_evidence"] = json!(id);
         }
-        if let Some(id) = self.function_reachability_evidence {
+        if let Some(id) = activation.function_reachability_evidence {
             review["function_reachability_evidence"] = json!(id);
         }
         review["binding_sha256"] = json!(crate::input::sha256_hex(review.to_string()));
         let checked = || -> Result<Value> {
             ensure!(
-                !self.approved_by.trim().is_empty() && !self.evidence_reference.trim().is_empty(),
+                !activation.approved_by.trim().is_empty()
+                    && !activation.evidence_reference.trim().is_empty(),
                 "deployment review is incomplete"
             );
-            let expires = chrono::DateTime::parse_from_rfc3339(&self.expires_at)
+            let expires = chrono::DateTime::parse_from_rfc3339(&activation.expires_at)
                 .context("invalid review expiry")?;
             ensure!(expires.timestamp() > now, "deployment review expired");
             ensure!(
-                self.observation == scan.provenance.id && scan.provenance.context == "deployed",
+                activation.observation == scan.provenance.id
+                    && scan.provenance.context == "deployed",
                 "deployed observation does not match review"
             );
             ensure!(
-                self.package_purl.is_some()
-                    || (self.context.compensating_control_verified.is_none()
-                        && self.context.remediation_available.is_none()),
+                activation.package_purl.is_some()
+                    || (activation.context.compensating_control_verified.is_none()
+                        && activation.context.remediation_available.is_none()),
                 "reviewed control and remediation facts require an exact package URL"
             );
             let selected = || {
@@ -465,7 +496,7 @@ impl Activation {
                     .as_ref()
                     .map_err(|error| anyhow::anyhow!("{error}"))
             };
-            if let Some(purl) = &self.package_purl {
+            if let Some(purl) = &activation.package_purl {
                 let selected = &selected()?.inventory;
                 ensure!(
                     selected
@@ -475,27 +506,27 @@ impl Activation {
                 );
             }
             let mut context = Evidence {
-                business_criticality: self.context.business_criticality,
-                deployment: self.context.deployment,
-                internet_exposed: self.context.internet_exposed,
-                compensating_control_verified: self.context.compensating_control_verified,
-                remediation_available: self.context.remediation_available,
+                business_criticality: activation.context.business_criticality,
+                deployment: activation.context.deployment,
+                internet_exposed: activation.context.internet_exposed,
+                compensating_control_verified: activation.context.compensating_control_verified,
+                remediation_available: activation.context.remediation_available,
                 ..Evidence::default()
             };
-            let policy: Policy = serde_json::from_str(&self.policy)?;
+            let policy = policy.unwrap_or_else(|| activation.parse_policy())?;
             if policy.uses_portfolio() {
                 context.portfolio = portfolio.cloned();
             }
             ensure!(
-                self.java_reachability_evidence.is_none()
-                    || self.function_reachability_evidence.is_none(),
+                activation.java_reachability_evidence.is_none()
+                    || activation.function_reachability_evidence.is_none(),
                 "a package can select one reachability provider"
             );
-            if let Some(id) = self
+            if let Some(id) = activation
                 .java_reachability_evidence
-                .or(self.function_reachability_evidence)
+                .or(activation.function_reachability_evidence)
             {
-                let purl = self
+                let purl = activation
                     .package_purl
                     .as_deref()
                     .context("Function evidence requires an exact package URL")?;
@@ -505,9 +536,9 @@ impl Activation {
                 let report = &reachability["report"];
                 ensure!(
                     reachability["evidence_id"] == id
-                        && report["target"] == self.target
+                        && report["target"] == activation.target
                         && report["snapshot"] == scan.snapshot_id
-                        && report["observation"] == self.observation
+                        && report["observation"] == activation.observation
                         && report["purl"] == purl
                         && report["advisory"]
                             .as_str()
@@ -518,10 +549,10 @@ impl Activation {
                     context.reachable = Some(true);
                 }
             }
-            let Some(pinned) = &self.evidence else {
+            let Some(pinned) = &activation.evidence else {
                 return evaluate(&policy, &context, baseline, &Value::Null, &Value::Null);
             };
-            let purl = self
+            let purl = activation
                 .package_purl
                 .as_deref()
                 .context("provider evidence needs an exact package URL")?;
@@ -549,8 +580,8 @@ impl Activation {
             context.mission = bundle.mission;
             if bundle.govulncheck.is_some() {
                 ensure!(
-                    self.java_reachability_evidence.is_none()
-                        && self.function_reachability_evidence.is_none(),
+                    activation.java_reachability_evidence.is_none()
+                        && activation.function_reachability_evidence.is_none(),
                     "a package can select one reachability provider"
                 );
                 let id = bundle
@@ -600,7 +631,7 @@ impl Activation {
         match checked() {
             Ok(mut decision) => {
                 if let Some(reachability) = reachability {
-                    let key = if self.function_reachability_evidence.is_some() {
+                    let key = if activation.function_reachability_evidence.is_some() {
                         "function_reachability"
                     } else {
                         "java_reachability"
@@ -791,6 +822,67 @@ mod tests {
     }
 
     #[test]
+    fn deployment_policy_preflight_preserves_validation_order() -> Result<()> {
+        let package = "pkg:cargo/dep@1";
+        let raw_policy = "{ invalid json }";
+        let activation: Activation = serde_json::from_value(json!({
+            "target":12,"observation":32,"advisory":"OSV-1","package_purl":package,
+            "approved_by":"team","evidence_reference":"review/45","expires_at":"1970-01-01T00:00:02Z",
+            "java_reachability_evidence":7,"policy":raw_policy,"context":{}
+        }))?;
+        let advisory = Advisory {
+            id: "OSV-1".into(),
+            aliases: vec![],
+            modified: "".into(),
+            withdrawn: None,
+            severity: vec![],
+            published_fixes: Default::default(),
+        };
+        let scan = deployed_scan();
+        let inventory = ReviewedInventory::parse(&serde_json::to_vec(&json!({
+            "bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+            "components":[{"type":"library","name":"dep","purl":package}]
+        }))?);
+        let parse_error = serde_json::from_str::<Policy>(raw_policy)
+            .err()
+            .expect("fixture policy should fail to parse")
+            .to_string();
+        for (now, inventory, reason) in [
+            (2, None, "deployment review expired"),
+            (1, None, "missing deployed inventory"),
+            (1, Some(&inventory), parse_error.as_str()),
+        ] {
+            let run = |review: DeploymentReview<'_>| -> Result<_> {
+                let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
+                let result = review.apply(
+                    &scan,
+                    now,
+                    &advisory,
+                    DeploymentEvidence {
+                        inventory,
+                        portfolio: None,
+                        reachability: None,
+                    },
+                    &mut baseline,
+                );
+                assert_eq!(baseline.urgent_rank(), None);
+                Ok(result)
+            };
+            let mut checked = activation.review();
+            assert!(!checked.uses_portfolio());
+            let result = run(checked)?;
+            assert_eq!(result, run(activation.review())?);
+            assert_eq!(result["status"], "unapplied");
+            assert_eq!(result["reason"], reason);
+            assert_eq!(
+                result["review"]["policy_sha256"],
+                crate::input::sha256_hex(raw_policy)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn deployment_requires_provider_confirmed_cve_and_signed_product_for_ssvc_and_vex() -> Result<()>
     {
         let directory = tempfile::tempdir()?;
@@ -833,7 +925,7 @@ mod tests {
         };
         let run = |a: &Advisory, i: &Value| -> Result<_> {
             let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
-            let decision = activation.apply(
+            let decision = activation.review().apply(
                 &scan,
                 1,
                 a,
@@ -897,7 +989,7 @@ mod tests {
         };
         let assess = |reachability: Option<&Value>| -> Result<_> {
             let mut baseline = crate::priority::assess(serde_json::from_value(json!({}))?)?;
-            let decision = activation.apply(
+            let decision = activation.review().apply(
                 &scan,
                 1,
                 &advisory,
