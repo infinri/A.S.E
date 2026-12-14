@@ -175,7 +175,7 @@ fn verify_vex(
     let advisory = ctx
         .cve
         .as_deref()
-        .filter(|id| crate::intelligence::is_cve(id))
+        .filter(|id| crate::providers::is_cve(id))
         .context("VEX policy requires an exact CVE")?;
     let mut decoded_signature = [0; 64];
     hex::decode_to_slice(signature, &mut decoded_signature)
@@ -469,9 +469,7 @@ impl Activation {
                 let selected = &selected()?.inventory;
                 ensure!(
                     selected
-                        .subject
-                        .iter()
-                        .chain(&selected.components)
+                        .components_including_subject()
                         .any(|c| c.purl.as_ref() == Some(purl)),
                     "package is absent from this deployed snapshot"
                 );
@@ -511,9 +509,9 @@ impl Activation {
                         && report["snapshot"] == scan.snapshot_id
                         && report["observation"] == self.observation
                         && report["purl"] == purl
-                        && report["advisory"].as_str().is_some_and(|id| {
-                            advisory.id == id || advisory.aliases.iter().any(|alias| alias == id)
-                        }),
+                        && report["advisory"]
+                            .as_str()
+                            .is_some_and(|id| advisory.identifies(id)),
                     "approved function evidence does not match the selected package and advisory"
                 );
                 if report["function_reachability"]["status"] == "reachable" {
@@ -541,11 +539,9 @@ impl Activation {
                 "reviewed evidence digest mismatch"
             );
             let bundle: ProviderEvidence = serde_json::from_slice(&bytes)?;
-            let identifies =
-                |id: &str| advisory.id == id || advisory.aliases.iter().any(|alias| alias == id);
             if let Some(cve) = &bundle.cve {
                 ensure!(
-                    crate::intelligence::is_cve(cve) && identifies(cve),
+                    crate::providers::is_cve(cve) && advisory.identifies(cve),
                     "provider CVE does not match this OSV advisory"
                 );
                 context.cve = Some(cve.clone());
@@ -563,7 +559,7 @@ impl Activation {
                     .context("govulncheck requires the reviewed Go advisory")?;
                 ensure!(
                     package.ty() == "golang"
-                        && identifies(id)
+                        && advisory.identifies(id)
                         && package.qualifiers().is_empty()
                         && package.subpath().is_none(),
                     "Go report does not identify this OSV advisory and Go package"

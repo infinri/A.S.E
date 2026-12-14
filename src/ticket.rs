@@ -155,7 +155,7 @@ fn client(repo: &str) -> Result<Client> {
     );
     let token = std::env::var("ASE_TICKET_TOKEN").context("supply a dedicated ASE_TICKET_TOKEN")?;
     ensure!(
-        !token.is_empty() && token.len() <= 16384 && token.bytes().all(|b| b.is_ascii_graphic()),
+        input::is_visible_ascii(&token, 1..=16384),
         "invalid ticket credential"
     );
     let mut value = header::HeaderValue::from_str(&format!("Bearer {token}"))

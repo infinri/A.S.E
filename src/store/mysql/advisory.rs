@@ -1,14 +1,23 @@
 use anyhow::{Context, Result, ensure};
-use sqlx::{FromRow, MySql, QueryBuilder, Row};
+use sqlx::{FromRow, MySql, Row};
 
 use super::{MysqlInventory, lock_target};
 use crate::store::{
     Snapshot, StoredScan,
-    lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence, validate_page},
+    lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence, validate_page, validate_report},
     schedule::EvaluationLease,
 };
 
 impl MysqlInventory {
+    crate::store::lifecycle::occurrence_updates!(
+        MySql,
+        sqlx::MySqlConnection,
+        str::as_bytes,
+        " ON DUPLICATE KEY UPDATE state = VALUES(state),
+            last_match_evaluation_id = VALUES(last_match_evaluation_id),
+            state_evaluation_id = VALUES(state_evaluation_id)"
+    );
+
     crate::store::advisory::advisory_reads!("?");
 
     pub async fn latest_scan(
@@ -108,10 +117,7 @@ impl MysqlInventory {
         evidence: EvaluationEvidence<'_>,
         lease: Option<&EvaluationLease>,
     ) -> Result<i64> {
-        ensure!(
-            report.len() <= 16 * 1024 * 1024,
-            "evaluation report exceeds 16 MiB"
-        );
+        validate_report(report)?;
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, target).await?;
         if let Some(lease) = lease {
@@ -138,56 +144,9 @@ impl MysqlInventory {
         );
         let id = i64::try_from(result.last_insert_id())
             .context("evaluation ID exceeds database range")?;
-        for chunk in evidence.matches.chunks(500) {
-            let mut query = QueryBuilder::<MySql>::new(
-                "INSERT INTO advisory_occurrences
-                   (target_id, provider, purl, advisory_id, state, first_evaluation_id,
-                    last_match_evaluation_id, state_evaluation_id) ",
-            );
-            query.push_values(chunk, |mut row, entry| {
-                row.push_bind(target)
-                    .push_bind(scan.provider.as_bytes())
-                    .push_bind(entry.purl.as_bytes())
-                    .push_bind(entry.advisory_id.as_bytes())
-                    .push_bind(entry.state())
-                    .push_bind(id)
-                    .push_bind(id)
-                    .push_bind(id);
-            });
-            query.push(
-                " ON DUPLICATE KEY UPDATE state = VALUES(state),
-                     last_match_evaluation_id = VALUES(last_match_evaluation_id),
-                     state_evaluation_id = VALUES(state_evaluation_id)",
-            );
-            query.build().execute(&mut *transaction).await?;
-        }
-        if let Some(selectors) = evidence.queried_purls {
-            for chunk in selectors.chunks(500) {
-                let mut query = QueryBuilder::<MySql>::new(
-                    "UPDATE advisory_occurrences SET state = 'not_observed', state_evaluation_id = ",
-                );
-                query
-                    .push_bind(id)
-                    .push(" WHERE target_id = ")
-                    .push_bind(target)
-                    .push(" AND provider = ")
-                    .push_bind(scan.provider.as_bytes())
-                    .push(" AND state = 'observed' AND last_match_evaluation_id <> ")
-                    .push_bind(id)
-                    .push(" AND purl IN (");
-                let mut values = query.separated(", ");
-                for entry in chunk {
-                    values.push_bind(entry.as_bytes());
-                }
-                values.push_unseparated(")");
-                query.build().execute(&mut *transaction).await?;
-            }
-        }
+        Self::update_occurrences(&mut transaction, target, &scan.provider, id, &evidence).await?;
         super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
-        if let Some(routing) = evidence.routing
-            && !routing.priorities.is_empty()
-            && !routing.routes.is_empty()
-        {
+        if let Some(routing) = evidence.routing() {
             super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
         }
         transaction.commit().await?;

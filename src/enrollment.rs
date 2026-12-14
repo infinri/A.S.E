@@ -154,10 +154,14 @@ pub(crate) async fn refresh_organization(
     let mut page = 1;
     let mut receipts = Vec::new();
     loop {
-        let data = discovery_sources::catalog(organization, page, None, include_subgroups).await?;
-        let sources = serde_json::from_value(data["sources"].clone())?;
+        let discovery_sources::CatalogPage::Numbered {
+            sources, next_page, ..
+        } = discovery_sources::catalog(organization, page, None, include_subgroups).await?
+        else {
+            unreachable!("hosted organizations use numbered catalog pages");
+        };
         receipts.push(bulk::register_page(db.advisory(), sources, owner).await?);
-        if data["next_page"].is_null() {
+        if next_page.is_none() {
             break;
         }
         page += 1;

@@ -8,7 +8,7 @@ import re
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from artifact_integrity import digest, evidence_digests
+from artifact_integrity import digest, write_evidence
 
 
 def options(strip=False):
@@ -36,14 +36,6 @@ def archive(path, files):
         for name, data in sorted(files.items()):
             info = ZipInfo(name, (2000, 1, 1, 0, 0, 0))
             target.writestr(info, data, compress_type=ZIP_DEFLATED)
-
-
-def evidence(out, provider, version, invocation, purl, entrypoint, symbol, path, scope, *, unsupported=False):
-    record = dict(provider=provider, provider_version=version, invocation=list(map(str, invocation)),
-                  entrypoint=entrypoint, symbol=symbol, path=path,
-                  status="unsupported" if unsupported else ("observed" if path else "unknown"), scope=scope, purl=purl,
-                  **evidence_digests(out / "application.bin", out / "library.bin", out / "report.raw"))
-    (out / "analysis.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
 def callgrind_path(report, executable, entrypoint, symbol):
@@ -84,7 +76,9 @@ def collect_profile(out, purl, entrypoint, symbol, arguments):
     scope = ("Stripped ELF lacks the symbol table required for this adapter." if unsupported else
              "Observed user-mode instructions on this invocation, exact executable and source package. "
              "Up to eight caller contexts. Missing paths remain unknown.")
-    evidence(out, "callgrind", version, command, purl, entrypoint, symbol, path, scope, unsupported=unsupported)
+    write_evidence(out, executable, out / "library.bin", provider="callgrind", version=version,
+                   invocation=command, purl=purl, entrypoint=entrypoint, symbol=symbol, path=path,
+                   scope=scope, status="unsupported" if unsupported else None)
     return path
 
 

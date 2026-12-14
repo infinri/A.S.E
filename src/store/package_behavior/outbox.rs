@@ -20,17 +20,14 @@ pub(super) struct Delivery {
 }
 
 pub(super) async fn delivery_status(store: AdvisoryStore<'_>, id: i64) -> Result<Vec<Delivery>> {
-    macro_rules! read {
-        ($pool:expr, $driver:ident) => {{
-            let mut query = QueryBuilder::new(
-                "SELECT id,target_id,observation_id,destination,state,attempts,last_outcome
+    Ok(with_store!(store, db, {
+        let mut query = QueryBuilder::new(
+            "SELECT id,target_id,observation_id,destination,state,attempts,last_outcome
                  FROM package_behavior_deliveries WHERE evidence_id = ",
-            );
-            query.push_bind(id).push(" ORDER BY id DESC LIMIT 100");
-            query.build_query_as().fetch_all($pool).await?
-        }};
-    }
-    Ok(on_database!(store, read))
+        );
+        query.push_bind(id).push(" ORDER BY id DESC LIMIT 100");
+        query.build_query_as().fetch_all(&db.pool).await?
+    }))
 }
 
 pub async fn queue(
@@ -54,9 +51,9 @@ pub async fn queue(
             }
         }
     }
-    macro_rules! enqueue {
-        ($pool:expr, $driver:ident) => {{
-            let mut tx = $pool.begin().await?;
+    if !jobs.is_empty() {
+        with_store!(store, db, {
+            let mut tx = db.pool.begin().await?;
             for &(target, observation, destination) in &jobs {
                 let mut insert = QueryBuilder::new(
                     "INSERT INTO package_behavior_deliveries
@@ -66,30 +63,44 @@ pub async fn queue(
                     .push(",").push_bind(requires_review).push(",").push_bind(destination).push(",").push_bind(at)
                     .push(",").push_bind(at).push(" FROM inventory_heads WHERE target_id = ")
                     .push_bind(target).push(" AND observation_id = ").push_bind(observation)
-                    .push(if stringify!($driver) == "MySql" {
+                    .push(if matches!(store, AdvisoryStore::Mysql(_)) {
                         " ON DUPLICATE KEY UPDATE idempotency_key = package_behavior_deliveries.idempotency_key"
                     } else {
                         " ON CONFLICT (evidence_id,target_id,observation_id,destination) DO NOTHING"
                     });
-                if stringify!($driver) == "MySql" {
-                    let mut lock = QueryBuilder::new("SELECT target_id FROM inventory_heads WHERE target_id = ");
+                if matches!(store, AdvisoryStore::Mysql(_)) {
+                    let mut lock = QueryBuilder::new(
+                        "SELECT target_id FROM inventory_heads WHERE target_id = ",
+                    );
                     lock.push_bind(target).push(" FOR UPDATE");
-                    lock.build_query_scalar::<i64>().fetch_optional(&mut *tx).await?;
-                    let mut existing = QueryBuilder::new("SELECT id FROM package_behavior_deliveries WHERE evidence_id = ");
-                    existing.push_bind(id).push(" AND target_id = ").push_bind(target)
-                        .push(" AND observation_id = ").push_bind(observation)
-                        .push(" AND destination = ").push_bind(destination).push(" FOR UPDATE");
-                    if existing.build_query_scalar::<i64>().fetch_optional(&mut *tx).await?.is_some() {
+                    lock.build_query_scalar::<i64>()
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    let mut existing = QueryBuilder::new(
+                        "SELECT id FROM package_behavior_deliveries WHERE evidence_id = ",
+                    );
+                    existing
+                        .push_bind(id)
+                        .push(" AND target_id = ")
+                        .push_bind(target)
+                        .push(" AND observation_id = ")
+                        .push_bind(observation)
+                        .push(" AND destination = ")
+                        .push_bind(destination)
+                        .push(" FOR UPDATE");
+                    if existing
+                        .build_query_scalar::<i64>()
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .is_some()
+                    {
                         continue;
                     }
                 }
                 inserted += insert.build().execute(&mut *tx).await?.rows_affected();
             }
             tx.commit().await?;
-        }};
-    }
-    if !jobs.is_empty() {
-        on_database!(store, enqueue);
+        });
     }
     Ok(json!({"evidence_id":id,"queued":inserted,"next_after_target":assessment.exposure.next}))
 }
@@ -211,38 +222,56 @@ pub(crate) async fn claim(
     validate_timestamp(at)?;
 
     // Recheck the current inventory, route and review state at the lease boundary.
-    macro_rules! claim {
-        ($pool:expr, $driver:ident) => {{
-            let mut terminal = QueryBuilder::new(
+    Ok(with_store!(store, db, {
+        let mut terminal = QueryBuilder::new(
                 "UPDATE package_behavior_deliveries SET state = 'failed', finished_at = lease_expires_at,
                  lease_expires_at = NULL, last_outcome = 'lease_expired'
                  WHERE state = 'leased' AND attempts = ",
             );
-            terminal.push_bind(MAX_ATTEMPTS).push(" AND lease_expires_at <= ").push_bind(at);
-            terminal.build().execute($pool).await?;
-            if authorized_routes.is_empty() {
-                return Ok(None);
-            }
-            let binary_owner = stringify!($driver) == "MySql";
-            let mut select = QueryBuilder::new(
-                "SELECT id,evidence_id,target_id,destination,idempotency_key,attempts
+        terminal
+            .push_bind(MAX_ATTEMPTS)
+            .push(" AND lease_expires_at <= ")
+            .push_bind(at);
+        terminal.build().execute(&db.pool).await?;
+        if authorized_routes.is_empty() {
+            return Ok(None);
+        }
+        let binary_owner = matches!(store, AdvisoryStore::Mysql(_));
+        let mut select = QueryBuilder::new(
+            "SELECT id,evidence_id,target_id,destination,idempotency_key,attempts
                  FROM package_behavior_deliveries WHERE ",
-            );
-            push_claim_filter(&mut select, authorized_routes, at, binary_owner);
-            select.push(" ORDER BY COALESCE(next_attempt_at,lease_expires_at),id LIMIT 1");
-            let Some(candidate) = select.build_query_as::<Candidate>().fetch_optional($pool).await? else {
-                return Ok(None);
-            };
-            let changed = claim_update(candidate.id, candidate.attempts, authorized_routes, at, binary_owner)
-                .build().execute($pool).await?.rows_affected();
-            (changed == 1).then(|| DeliveryLease {
-                id: candidate.id, destination: candidate.destination, evaluation_id: candidate.evidence_id,
-                target_id: candidate.target_id, attempt: candidate.attempts + 1, expires_at: at + LEASE_SECONDS,
-                idempotency_key: candidate.idempotency_key, urgent_priority: Some(1),
-            })
-        }};
-    }
-    Ok(on_database!(store, claim))
+        );
+        push_claim_filter(&mut select, authorized_routes, at, binary_owner);
+        select.push(" ORDER BY COALESCE(next_attempt_at,lease_expires_at),id LIMIT 1");
+        let Some(candidate) = select
+            .build_query_as::<Candidate>()
+            .fetch_optional(&db.pool)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let changed = claim_update(
+            candidate.id,
+            candidate.attempts,
+            authorized_routes,
+            at,
+            binary_owner,
+        )
+        .build()
+        .execute(&db.pool)
+        .await?
+        .rows_affected();
+        (changed == 1).then(|| DeliveryLease {
+            id: candidate.id,
+            destination: candidate.destination,
+            evaluation_id: candidate.evidence_id,
+            target_id: candidate.target_id,
+            attempt: candidate.attempts + 1,
+            expires_at: at + LEASE_SECONDS,
+            idempotency_key: candidate.idempotency_key,
+            urgent_priority: Some(1),
+        })
+    }))
 }
 
 #[cfg(test)]

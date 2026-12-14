@@ -12,9 +12,9 @@ import tarfile
 from urllib.parse import quote
 from zipfile import ZipFile
 
-from artifact_integrity import digest, equal_streams
+from artifact_integrity import digest, equal_streams, write_evidence
 from runtime_npm import observed_path as v8_path
-from runtime_npm_php import finish, new_output, verify_file_set
+from runtime_npm_php import new_output, verify_file_set
 from runtime_php import observed_path as php_path
 
 
@@ -156,8 +156,9 @@ def observe(args):
                                                        "entrypoint": app.name, "member": str(member)}))
         provider = "node-v8-cpu-profiler" if args.provider == "npm" else "phpdbg"
         symbol = f"{member}#{args.function}" if args.provider == "npm" else args.method
-        return finish(output, provider, version, command, reason + index_scope, purl, app.name, symbol, [], app, archive,
-                      status="unsupported")
+        return write_evidence(output, app, archive, provider=provider, version=version, invocation=command,
+                              purl=purl, entrypoint=app.name, symbol=symbol, path=[], scope=reason + index_scope,
+                              status="unsupported")
     if args.provider == "npm":
         entry = coordinate(args.entry_function)
         target = coordinate(args.function)
@@ -189,7 +190,8 @@ def observe(args):
         provider, scope = "phpdbg", "method breakpoint and synchronous backtrace in one trusted Composer application invocation"
     if verify() != purl or original != (digest(app), digest(archive)):
         raise ValueError("deployment changed during observation")
-    return finish(output, provider, version, argv, scope + index_scope, purl, entrypoint, symbol, path, app, archive)
+    return write_evidence(output, app, archive, provider=provider, version=version, invocation=argv,
+                          purl=purl, entrypoint=entrypoint, symbol=symbol, path=path, scope=scope + index_scope)
 
 
 if __name__ == "__main__":

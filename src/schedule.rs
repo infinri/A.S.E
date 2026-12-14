@@ -153,11 +153,10 @@ pub(crate) async fn pause(store: AdvisoryStore<'_>, target: i64) -> Result<serde
     }))
 }
 
-pub async fn configure<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn configure(
+    store: AdvisoryStore<'_>,
     command: ScheduleCommand,
 ) -> Result<serde_json::Value> {
-    let store = store.into();
     match command {
         ScheduleCommand::Set { target, settings } => {
             Ok(serde_json::to_value(settings.apply(store, target).await?)?)
@@ -359,7 +358,7 @@ async fn scan_grype(
     let previous = store
         .latest_scan(target, Some(grype::NAME))
         .await?
-        .filter(|scan| scan.current_inventory && scan.current_provenance);
+        .filter(|scan| scan.is_current());
     let mut reusable = None;
     if let Some(previous) = &previous {
         // Ignore the findings until the cache key matches. Legacy reports may lack either field.

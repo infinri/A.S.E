@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Write};
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -47,7 +48,11 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn is_api_token(token: &str) -> bool {
-    (32..=1024).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
+    is_visible_ascii(token, 32..=1024)
+}
+
+pub(crate) fn is_visible_ascii(value: &str, length: RangeInclusive<usize>) -> bool {
+    length.contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 pub(crate) fn is_sha256_hex(digest: &str) -> bool {

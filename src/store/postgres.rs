@@ -38,6 +38,15 @@ impl PostgresInventory {
             .map_err(|_| anyhow!("could not connect to PostgreSQL over verified TLS"))
     }
 
+    pub(crate) async fn open_without_migrations(
+        url_env: &str,
+        tls_ca: Option<&Path>,
+    ) -> Result<Self> {
+        Ok(Self {
+            pool: Self::connect(url_env, tls_ca).await?,
+        })
+    }
+
     pub async fn open(url_env: &str, tls_ca: Option<&Path>) -> Result<Self> {
         let pool = Self::connect(url_env, tls_ca).await?;
         MIGRATOR
@@ -102,28 +111,7 @@ impl PostgresInventory {
         .fetch_one(&mut *connection)
         .await?;
 
-        sqlx::query(
-            "INSERT INTO inventory_observations (snapshot_id, origin, context)
-             VALUES ($1, $2, $3) ON CONFLICT (snapshot_id, origin, context) DO NOTHING",
-        )
-        .bind(snapshot_id)
-        .bind(origin.as_str())
-        .bind(context.as_str())
-        .execute(&mut *connection)
-        .await?;
-        let snapshot: Snapshot = sqlx::query_as(
-            "SELECT snapshot.id, snapshot.target_id, encode(snapshot.digest, 'hex') AS digest,
-                    snapshot.component_count, snapshot.created_at, observation.id AS observation_id,
-                    observation.origin, observation.context, observation.first_recorded_at
-             FROM inventory_snapshots AS snapshot
-             JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
-             WHERE snapshot.id = $1 AND observation.origin = $2 AND observation.context = $3",
-        )
-        .bind(snapshot_id)
-        .bind(origin.as_str())
-        .bind(context.as_str())
-        .fetch_one(&mut *connection)
-        .await?;
+        let snapshot = Self::record_observation(connection, snapshot_id, origin, context).await?;
 
         sqlx::query(
             "INSERT INTO inventory_heads (target_id, snapshot_id, observation_id, refreshed_at) VALUES ($1, $2, $3, FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::BIGINT)
@@ -140,14 +128,18 @@ impl PostgresInventory {
         Ok(snapshot)
     }
 
+    record_observation!(
+        postgres,
+        PgConnection,
+        ("$1", "$2", "$3"),
+        "ON CONFLICT (snapshot_id, origin, context) DO NOTHING"
+    );
+
     snapshot_reads!(
+        postgres,
         sqlx::postgres::PgRow,
         "$1",
-        "snapshot.raw",
-        "snapshot.id, snapshot.target_id, encode(snapshot.digest, 'hex') AS digest,
-                    snapshot.component_count, snapshot.created_at, observation.id AS observation_id,
-                    observation.origin, observation.context, observation.first_recorded_at
-             FROM targets
+        "FROM targets
              LEFT JOIN inventory_heads AS head ON head.target_id = targets.id
              LEFT JOIN inventory_snapshots AS snapshot
                ON snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id

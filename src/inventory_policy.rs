@@ -251,7 +251,7 @@ pub(crate) fn evaluate(
             "duplicate lifecycle evidence for a package selector"
         );
     }
-    let components = inventory.subject.iter().chain(&inventory.components).map(|component| {
+    let components = inventory.components_including_subject().map(|component| {
         let record = component.purl.as_ref().and_then(|purl| lifecycle.get(purl));
         let status = match record {
             None => "unknown",

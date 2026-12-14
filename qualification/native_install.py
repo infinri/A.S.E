@@ -195,7 +195,7 @@ if __name__ == "__main__":
             archive = args.candidate_dir / candidate["archive"]
             assert hashlib.sha256(archive.read_bytes()).hexdigest() == candidate["sha256"][archive.name]
         else:
-            archive = prepare(args.binary.resolve(), root / "package")
+            archive, _ = prepare(args.binary.resolve(), root / "package")
         digest = archive.with_suffix(archive.suffix + ".sha256").read_text().split()[0]
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
         shutil.unpack_archive(archive, root / "install")

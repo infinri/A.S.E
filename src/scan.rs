@@ -69,12 +69,8 @@ pub fn osv_eligibility(inventory: Inventory) -> Value {
     })
 }
 
-pub async fn require_snapshot<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
-    target: i64,
-) -> Result<Snapshot> {
+pub(crate) async fn require_snapshot(store: AdvisoryStore<'_>, target: i64) -> Result<Snapshot> {
     store
-        .into()
         .current_snapshot(target)
         .await?
         .with_context(|| missing_inventory(target))
@@ -101,7 +97,7 @@ pub async fn grype_report(
     digest: &str,
     cache: &std::path::Path,
 ) -> Result<Value> {
-    let output = crate::grype::scan_cyclonedx(&inventory, executable, digest, cache).await?;
+    let output = crate::grype::scan_cyclonedx(inventory, executable, digest, cache).await?;
     Ok(json!({
         "target": snapshot.target_id, "snapshot_id": snapshot.id,
         "inventory_provenance": snapshot.provenance, "status": "provider_report",
@@ -114,13 +110,12 @@ pub struct MatchOutcome {
     pub report: Value,
 }
 
-pub async fn match_osv<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn match_osv(
+    store: AdvisoryStore<'_>,
     target: i64,
     provider: &impl AdvisoryProvider,
     lease: Option<&EvaluationLease>,
 ) -> Result<MatchOutcome> {
-    let store = store.into();
     let (snapshot, raw) = require_inventory(store, target).await?;
     if let Some(lease) = lease {
         ensure!(

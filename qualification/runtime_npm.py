@@ -7,7 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from runtime_npm_php import artifact, finish, new_output, verify_file_set
+from artifact_integrity import write_evidence
+from runtime_npm_php import artifact, new_output, verify_file_set
 
 
 PACKAGE = "ase-runtime-fixture"
@@ -90,9 +91,10 @@ def exercise(output, language, unrelated):
         path = []
         if frames:
             path = [entrypoint, *[f"{url}:{line+1}:{col+1}#{name}" for url, name, line, col in frames[1:-1]], symbol]
-        result = finish(output, "node-v8-cpu-profiler", f"Node {versions['node']} / V8 {versions['v8']}",
-                        command, "sampled synchronous stack in one controlled Node.js main-thread run",
-                        PURL, entrypoint, symbol, path)
+        result = write_evidence(output, output / "application.zip", output / "library.zip",
+                                provider="node-v8-cpu-profiler", version=f"Node {versions['node']} / V8 {versions['v8']}",
+                                invocation=command, purl=PURL, entrypoint=entrypoint, symbol=symbol, path=path,
+                                scope="sampled synchronous stack in one controlled Node.js main-thread run")
         expected = "unknown" if unrelated else "observed"
         if result["status"] != expected:
             raise AssertionError(f"expected {expected}, got {result['status']}")

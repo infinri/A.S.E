@@ -8,8 +8,8 @@ import shutil
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from artifact_integrity import digest, equal_streams
-from runtime_native_support import archive, evidence, options, run
+from artifact_integrity import digest, equal_streams, write_evidence
+from runtime_native_support import archive, options, run
 
 
 PACKAGE = "ase.fixture"
@@ -79,9 +79,10 @@ def collect(out, application, package, member, dll, purl, entrypoint, symbol, sy
         invocation = ["unzip", "-Z1", str(package)]
         (out / "report.raw").write_bytes(run(invocation, out))
         version = run([mono, "--version"], out).decode().splitlines()[0]
-        evidence(out, "mono-trace", version, invocation, purl, entrypoint, symbol_id, [],
-                 f"Selected member {member} is outside the collector's net45 runtime assembly scope.",
-                 unsupported=True)
+        write_evidence(out, out / "application.bin", out / "library.bin", provider="mono-trace",
+                       version=version, invocation=invocation, purl=purl, entrypoint=entrypoint,
+                       symbol=symbol_id, path=[], status="unsupported",
+                       scope=f"Selected member {member} is outside the collector's net45 runtime assembly scope.")
         return []
     stage = out / "managed-runtime"
     stage.mkdir(mode=0o700)
@@ -112,9 +113,10 @@ def collect(out, application, package, member, dll, purl, entrypoint, symbol, sy
             or initial[0] != digest(out / "application.bin")):
         raise RuntimeError("deployment artifacts changed during collection")
     version = run([mono, "--version"], out).decode().splitlines()[0]
-    evidence(out, "mono-trace", version, command, purl, entrypoint, symbol_id, path,
-             "Observed method signature and contiguous thread-local Mono ENTER events for this "
-             "exact managed application and installed package assembly. Missing paths remain unknown.")
+    write_evidence(out, out / "application.bin", out / "library.bin", provider="mono-trace",
+                   version=version, invocation=command, purl=purl, entrypoint=entrypoint, symbol=symbol_id,
+                   path=path, scope="Observed method signature and contiguous thread-local Mono ENTER events for this "
+                   "exact managed application and installed package assembly. Missing paths remain unknown.")
     return path
 
 

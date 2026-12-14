@@ -1,6 +1,7 @@
 """Compare artifact bytes and bind runtime evidence to SHA-256 digests."""
 
 import hashlib
+import json
 
 
 def equal_streams(left, right):
@@ -20,9 +21,21 @@ def digest(path):
     return value.hexdigest()
 
 
-def evidence_digests(application, library, report):
-    return {
+def write_evidence(output, application, library, *, provider, version, invocation, purl,
+                   entrypoint, symbol, path, scope, status=None):
+    record = {
+        "provider": provider,
+        "provider_version": version,
+        "invocation": list(map(str, invocation)),
+        "scope": scope,
+        "purl": purl,
+        "entrypoint": entrypoint,
+        "symbol": symbol,
+        "path": path,
+        "status": status or ("observed" if path else "unknown"),
         "application_sha256": digest(application),
         "library_sha256": digest(library),
-        "report_sha256": digest(report),
+        "report_sha256": digest(output / "report.raw"),
     }
+    (output / "analysis.json").write_text(json.dumps(record, indent=2) + "\n")
+    return record

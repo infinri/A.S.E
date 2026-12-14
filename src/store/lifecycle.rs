@@ -4,7 +4,6 @@ use crate::config::NotificationRoutes;
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{QueryBuilder, Sqlite};
 
 use super::{Store, StoredScan, schedule::EvaluationLease};
 
@@ -40,10 +39,84 @@ pub struct EvaluationEvidence<'a> {
     pub routing: Option<RoutingEvidence<'a>>,
 }
 
+#[derive(Clone, Copy)]
 pub struct RoutingEvidence<'a> {
     pub routes: &'a NotificationRoutes,
     pub priorities: &'a BTreeMap<&'a str, BTreeMap<&'a str, i64>>,
 }
+
+impl<'a> EvaluationEvidence<'a> {
+    pub(super) fn routing(&self) -> Option<RoutingEvidence<'a>> {
+        self.routing
+            .filter(|routing| !routing.priorities.is_empty() && !routing.routes.is_empty())
+    }
+}
+
+pub(super) fn validate_report(report: &[u8]) -> Result<()> {
+    ensure!(
+        report.len() <= 16 * 1024 * 1024,
+        "evaluation report exceeds 16 MiB"
+    );
+    Ok(())
+}
+
+// PostgreSQL binds arrays directly. The other adapters use bounded VALUES and IN lists.
+macro_rules! occurrence_updates {
+    ($driver:ty, $connection:ty, $text:path, $upsert:literal) => {
+        async fn update_occurrences(
+            connection: &mut $connection,
+            target: i64,
+            provider: &str,
+            evaluation: i64,
+            evidence: &EvaluationEvidence<'_>,
+        ) -> Result<()> {
+            for chunk in evidence.matches.chunks(500) {
+                let mut upsert = sqlx::QueryBuilder::<$driver>::new(
+                    "INSERT INTO advisory_occurrences
+                        (target_id, provider, purl, advisory_id, state, first_evaluation_id,
+                         last_match_evaluation_id, state_evaluation_id) ",
+                );
+                upsert.push_values(chunk, |mut row, entry| {
+                    row.push_bind(target)
+                        .push_bind($text(provider))
+                        .push_bind($text(entry.purl))
+                        .push_bind($text(entry.advisory_id))
+                        .push_bind(entry.state())
+                        .push_bind(evaluation)
+                        .push_bind(evaluation)
+                        .push_bind(evaluation);
+                });
+                upsert.push($upsert).build().execute(&mut *connection).await?;
+            }
+            // Only exact packages queried by the selected scan provide evidence
+            // of absence. This observation does not establish remediation.
+            if let Some(selectors) = evidence.queried_purls {
+                for chunk in selectors.chunks(500) {
+                    let mut update = sqlx::QueryBuilder::<$driver>::new(
+                        "UPDATE advisory_occurrences SET state = 'not_observed', state_evaluation_id = ",
+                    );
+                    update
+                        .push_bind(evaluation)
+                        .push(" WHERE target_id = ")
+                        .push_bind(target)
+                        .push(" AND provider = ")
+                        .push_bind($text(provider))
+                        .push(" AND state = 'observed' AND last_match_evaluation_id <> ")
+                        .push_bind(evaluation)
+                        .push(" AND purl IN (");
+                    let mut purls = update.separated(", ");
+                    for purl in chunk {
+                        purls.push_bind($text(purl.as_str()));
+                    }
+                    purls.push_unseparated(")");
+                    update.build().execute(&mut *connection).await?;
+                }
+            }
+            Ok(())
+        }
+    };
+}
+pub(super) use occurrence_updates;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Occurrence {
@@ -75,6 +148,16 @@ pub struct EvaluationRecord {
 }
 
 impl Store {
+    occurrence_updates!(
+        sqlx::Sqlite,
+        sqlx::SqliteConnection,
+        std::convert::identity,
+        " ON CONFLICT(target_id, provider, purl, advisory_id) DO UPDATE SET
+            state = excluded.state,
+            last_match_evaluation_id = excluded.last_match_evaluation_id,
+            state_evaluation_id = excluded.state_evaluation_id"
+    );
+
     pub async fn record_evaluation(
         &self,
         target: i64,
@@ -84,10 +167,7 @@ impl Store {
         evidence: EvaluationEvidence<'_>,
         lease: Option<&EvaluationLease>,
     ) -> Result<i64> {
-        ensure!(
-            report.len() <= 16 * 1024 * 1024,
-            "evaluation report exceeds 16 MiB"
-        );
+        validate_report(report)?;
         ensure!(
             lease.is_none_or(|lease| lease.target_id == target),
             "evaluation lease belongs to another target"
@@ -135,59 +215,9 @@ impl Store {
         .await?
         .context("inventory, scan, evaluation or schedule changed during lookup; run evaluate again")?;
 
-        for chunk in evidence.matches.chunks(500) {
-            let mut upsert = QueryBuilder::<Sqlite>::new(
-                "INSERT INTO advisory_occurrences
-                    (target_id, provider, purl, advisory_id, state, first_evaluation_id,
-                     last_match_evaluation_id, state_evaluation_id) ",
-            );
-            upsert.push_values(chunk, |mut row, evidence| {
-                row.push_bind(target)
-                    .push_bind(&scan.provider)
-                    .push_bind(evidence.purl)
-                    .push_bind(evidence.advisory_id)
-                    .push_bind(evidence.state())
-                    .push_bind(id)
-                    .push_bind(id)
-                    .push_bind(id);
-            });
-            upsert.push(
-                " ON CONFLICT(target_id, provider, purl, advisory_id) DO UPDATE SET
-                    state = excluded.state,
-                    last_match_evaluation_id = excluded.last_match_evaluation_id,
-                    state_evaluation_id = excluded.state_evaluation_id",
-            );
-            upsert.build().execute(&mut *transaction).await?;
-        }
-        // Only exact packages queried by the selected scan provide evidence
-        // of absence. This observation does not establish remediation.
-        if let Some(queried_purls) = evidence.queried_purls {
-            for chunk in queried_purls.chunks(500) {
-                let mut update = QueryBuilder::<Sqlite>::new(
-                    "UPDATE advisory_occurrences SET state = 'not_observed', state_evaluation_id = ",
-                );
-                update
-                    .push_bind(id)
-                    .push(" WHERE target_id = ")
-                    .push_bind(target)
-                    .push(" AND provider = ")
-                    .push_bind(&scan.provider)
-                    .push(" AND state = 'observed' AND last_match_evaluation_id <> ")
-                    .push_bind(id)
-                    .push(" AND purl IN (");
-                let mut purls = update.separated(", ");
-                for purl in chunk {
-                    purls.push_bind(purl);
-                }
-                purls.push_unseparated(")");
-                update.build().execute(&mut *transaction).await?;
-            }
-        }
+        Self::update_occurrences(&mut transaction, target, &scan.provider, id, &evidence).await?;
         super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
-        if let Some(routing) = evidence.routing
-            && !routing.priorities.is_empty()
-            && !routing.routes.is_empty()
-        {
+        if let Some(routing) = evidence.routing() {
             super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
         }
         transaction.commit().await?;

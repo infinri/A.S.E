@@ -5,11 +5,9 @@ use packageurl::PackageUrl;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::evaluation::is_ghsa;
 use crate::grype;
-use crate::intelligence::is_cve;
 use crate::osv::Osv;
-use crate::providers::{AdvisoryProvider, Finding};
+use crate::providers::{AdvisoryProvider, Finding, is_cross_provider_id};
 use crate::store::{Snapshot, StoredScan, advisory::AdvisoryStore};
 
 #[derive(Deserialize)]
@@ -156,8 +154,7 @@ pub async fn correlate(store: AdvisoryStore<'_>, target: i64) -> Result<Value> {
 }
 
 fn is_current(scan: &StoredScan, snapshot: Option<&Snapshot>) -> bool {
-    scan.current_inventory
-        && scan.current_provenance
+    scan.is_current()
         && snapshot.is_some_and(|snapshot| {
             scan.snapshot_id == snapshot.id && scan.provenance.id == snapshot.provenance.id
         })
@@ -265,7 +262,7 @@ fn compare(
 
 fn grype_identity(finding: &Value) -> Option<(String, &str)> {
     let id = finding["vulnerability"]["id"].as_str()?;
-    if !is_cve(id) && !is_ghsa(id) {
+    if !is_cross_provider_id(id) {
         return None;
     }
     let artifact = &finding["artifact"];

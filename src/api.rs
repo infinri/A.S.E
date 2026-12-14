@@ -95,10 +95,8 @@ async fn current_config(app: &Shared) -> Result<RequestConfig, StatusCode> {
 async fn health(
     State(app): State<Shared>,
     Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
-) -> Result<Json<doctor::Report>, StatusCode> {
-    Ok(Json(
-        doctor::inspect(&config, app.database_path.as_deref()).await,
-    ))
+) -> Json<doctor::Report> {
+    Json(doctor::inspect(&config, app.database_path.as_deref()).await)
 }
 
 async fn profile(Extension(current): Extension<RequestConfig>) -> Json<Value> {

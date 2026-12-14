@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     grype, grype_remediation,
-    inventory::{parse_cyclonedx, registry_name},
+    inventory::{comparison_version, parse_cyclonedx, registry_name},
     store::advisory::AdvisoryStore,
 };
 
@@ -27,7 +27,7 @@ pub async fn build(store: AdvisoryStore<'_>, target: i64, query: &Selection) -> 
     };
     plan["scan_id"] = json!(scan.id);
     plan["snapshot_id"] = json!(scan.snapshot_id);
-    if !(scan.current_inventory && scan.current_provenance) {
+    if !scan.is_current() {
         plan["reason"] = json!("inventory_selection_changed");
         return Ok(plan);
     }
@@ -50,9 +50,7 @@ pub async fn build(store: AdvisoryStore<'_>, target: i64, query: &Selection) -> 
     {
         let selected = store.latest_scan(target, Some(grype::NAME)).await?;
         ensure!(
-            selected.is_some_and(|latest| latest.id == scan.id
-                && latest.current_inventory
-                && latest.current_provenance),
+            selected.is_some_and(|latest| latest.id == scan.id && latest.is_current()),
             "Grype evidence changed while preparing the plan; rerun remediation-plan"
         );
         plan["status"] = json!("candidate_for_review");
@@ -186,15 +184,9 @@ pub(crate) fn renovate_rule(finding: &grype::Finding) -> Option<(&str, Value)> {
         return Some((fixed, rule));
     }
     let reported_fix = fixed;
-    let (current, fixed, prefix) = if purl.ty() == "golang" {
-        (
-            current.strip_prefix('v').unwrap_or(current),
-            fixed.strip_prefix('v').unwrap_or(fixed),
-            "v?",
-        )
-    } else {
-        (current, fixed.as_str(), "")
-    };
+    let current = comparison_version(purl.ty(), current);
+    let fixed = comparison_version(purl.ty(), fixed);
+    let prefix = if purl.ty() == "golang" { "v?" } else { "" };
     // Stable dotted numeric releases share the same ordering across these managers.
     let release = |s: &str| {
         if !s.split('.').all(|part| {

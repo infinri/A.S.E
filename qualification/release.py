@@ -88,7 +88,7 @@ def build(destination):
         raise FileExistsError(destination)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         staging = Path(tmp) / "release"
-        archive = prepare(binary, staging, root, notices, revision=revision)
+        archive, archive_digest = prepare(binary, staging, root, notices, revision=revision)
         inventory = staging / "build.cdx.json"
         inventory.write_bytes((json.dumps(sbom, indent=2) + "\n").encode())
         if clean_revision() != revision:
@@ -98,7 +98,7 @@ def build(destination):
                      "cargo": output(*cargo, "--version"), "command": [*cargo, *build_args],
                      "cargo_lock_sha256": digest(root / "Cargo.lock"), "archive": archive.name,
                      "components_without_notice_files": missing_notices,
-                     "sha256": {archive.name: digest(archive), inventory.name: digest(inventory)}}
+                     "sha256": {archive.name: archive_digest, inventory.name: digest(inventory)}}
         (staging / STATEMENT).write_bytes((json.dumps(statement, indent=2) + "\n").encode())
         staging.rename(destination)
     print(destination / STATEMENT)

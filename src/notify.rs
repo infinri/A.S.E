@@ -220,8 +220,8 @@ pub enum NotifyCommand {
     },
 }
 
-pub async fn enqueue<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn enqueue(
+    store: AdvisoryStore<'_>,
     configured: &BTreeMap<String, Destination>,
     evaluation: i64,
     names: Vec<String>,
@@ -233,7 +233,6 @@ pub async fn enqueue<'a>(
         );
     }
     let ids = store
-        .into()
         .enqueue_notification(evaluation, &names, crate::runtime::unix_seconds()?)
         .await?;
     Ok(json!({ "evaluation_id": evaluation, "delivery_ids": ids }))
@@ -269,10 +268,10 @@ struct DeliveryAttempt {
     status: &'static str,
 }
 
-pub async fn deliver<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn deliver(
+    store: AdvisoryStore<'_>,
     config: &crate::Config,
-    names: Vec<String>,
+    names: &[String],
     limit: u8,
 ) -> Result<DeliverySummary> {
     ensure!(
@@ -284,23 +283,25 @@ pub async fn deliver<'a>(
     let mut endpoints = BTreeMap::new();
     for name in names {
         ensure!(
-            is_destination_name(&name),
+            is_destination_name(name),
             "invalid notification destination name"
         );
-        if endpoints.contains_key(&name) || blocked_destinations.contains(&name) {
+        if endpoints.contains_key(name.as_str()) || blocked_destinations.contains(name) {
             continue;
         }
-        let destination = config.notifications.get(&name);
+        let destination = config.notifications.get(name);
         match destination.and_then(|destination| destination.prepare(&mut http_client).ok()) {
             Some(endpoint) => {
-                endpoints.insert(name, endpoint);
+                endpoints.insert(name.as_str(), endpoint);
             }
-            None => blocked_destinations.push(name),
+            None => blocked_destinations.push(name.clone()),
         }
     }
 
-    let allowed = endpoints.keys().cloned().collect::<Vec<_>>();
-    let store = store.into();
+    let allowed = endpoints
+        .keys()
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
     let routes =
         crate::store::package_behavior::authorized_routes(&allowed, &config.notification_routes);
     let mut sample = FindingSample::default();
@@ -325,7 +326,7 @@ pub async fn deliver<'a>(
         let Some(lease) = lease else { continue };
         queues.push_back(kind);
         let destination = endpoints
-            .get(&lease.destination)
+            .get(lease.destination.as_str())
             .context("claimed notification destination is unavailable")?;
         let outcome = match destination {
             PreparedDestination::Http(client, provider, endpoint, include_findings) => {

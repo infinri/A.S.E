@@ -187,7 +187,7 @@ struct DatabaseStatus {
 /// cache. This process uses the caller's OS permissions. Grype is configured
 /// for local operation and validates database integrity and freshness.
 pub async fn scan_cyclonedx(
-    raw: &[u8],
+    raw: Vec<u8>,
     provider: &Path,
     sha256: &str,
     db_cache: &Path,
@@ -196,7 +196,6 @@ pub async fn scan_cyclonedx(
         raw.len() <= INPUT_LIMIT,
         "CycloneDX input exceeds the Grype scan size limit"
     );
-    let raw = raw.to_vec();
     let provider = provider.to_path_buf();
     let sha256 = sha256.to_owned();
     let db_cache = db_cache.to_path_buf();
@@ -597,7 +596,7 @@ mod tests {
         let cache = std::env::var("ASE_TEST_GRYPE_CACHE")?;
         let fixture = std::env::var("ASE_TEST_GRYPE_SBOM")?;
         let report = scan_cyclonedx(
-            &fs::read(fixture)?,
+            fs::read(fixture)?,
             Path::new(&executable),
             &sha,
             Path::new(&cache),
@@ -616,7 +615,8 @@ mod tests {
                 && finding.match_types.contains("exact-direct-match")
         }));
         let clean = scan_cyclonedx(
-            br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[]}"#,
+            br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[]}"#
+                .to_vec(),
             Path::new(&executable),
             &sha,
             Path::new(&cache),

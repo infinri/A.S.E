@@ -6,6 +6,7 @@ use git2::{Oid, Repository};
 use serde_json::{Value, json};
 
 use crate::grype::{Finding, GrypeReport};
+use crate::inventory::{comparison_version, registry_name};
 use crate::provider_setup::{LocalProvider, LocalProviders};
 
 #[derive(clap::Args)]
@@ -60,7 +61,8 @@ async fn scan(path: &Path, revision: Oid, providers: &LocalProviders) -> Result<
     .await?;
     let (grype, digest) = providers.executable(LocalProvider::Grype, None, None)?;
     let report =
-        crate::grype::scan_cyclonedx(&raw, grype, digest, providers.grype_cache(None)?).await?;
+        crate::grype::scan_cyclonedx(raw.clone(), grype, digest, providers.grype_cache(None)?)
+            .await?;
     ensure!(
         report.coverage.inventory_components > 0,
         "unknown coverage: commit {revision} has no inventoried dependencies"
@@ -185,13 +187,6 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
         "expected a reviewable remediation plan"
     );
     let affected: packageurl::PackageUrl = plan.purl.parse()?;
-    let canonical_version = |version: &str| {
-        if affected.ty() == "golang" {
-            version.strip_prefix('v').unwrap_or(version).to_owned()
-        } else {
-            version.to_owned()
-        }
-    };
     let finding = base
         .report
         .unique_finding(&plan.advisory, &plan.purl)
@@ -203,10 +198,9 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
         "baseline fix evidence differs from the reviewed plan"
     );
     let inventory = crate::inventory::parse_cyclonedx(&head.inventory)?;
-    let registry_name =
-        |name: &str| crate::inventory::registry_name(affected.ty(), name).into_owned();
-    let package_name = registry_name(affected.name());
-    let artifact_name = registry_name(&finding.artifact.name);
+    let ecosystem = affected.ty();
+    let package_name = registry_name(ecosystem, affected.name());
+    let artifact_name = registry_name(ecosystem, &finding.artifact.name);
     let mut versions = BTreeSet::new();
     let mut ambiguous = false;
     for component in &inventory.components {
@@ -215,8 +209,8 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
             .as_deref()
             .and_then(|s| s.parse::<packageurl::PackageUrl>().ok());
         if let Some(purl) = parsed {
-            if purl.ty() == affected.ty()
-                && registry_name(purl.name()) == package_name
+            if purl.ty() == ecosystem
+                && registry_name(ecosystem, purl.name()) == package_name
                 && purl.namespace() == affected.namespace()
             {
                 if purl.qualifiers() != affected.qualifiers()
@@ -226,23 +220,24 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
                 }
                 versions.insert(purl.version().unwrap_or_default().to_owned());
             }
-        } else if [artifact_name.as_str(), package_name.as_str()]
-            .contains(&registry_name(&component.name).as_str())
+        } else if [artifact_name.as_ref(), package_name.as_ref()]
+            .contains(&registry_name(ecosystem, &component.name).as_ref())
         {
             ambiguous = true;
         }
     }
     let still_reported = head.report.findings.iter().any(|f| {
         f.vulnerability.id == plan.advisory
-            && registry_name(&f.artifact.name) == artifact_name
+            && registry_name(ecosystem, &f.artifact.name) == artifact_name
             && f.artifact.package_type == finding.artifact.package_type
     });
+    let expected = comparison_version(ecosystem, &plan.fixed_version);
     let passed = !ambiguous
         && !still_reported
         && !versions.is_empty()
         && versions
             .iter()
-            .all(|v| canonical_version(v) == canonical_version(&plan.fixed_version));
+            .all(|v| comparison_version(ecosystem, v) == expected);
     Ok(
         json!({"advisory":plan.advisory,"affectedPurl":plan.purl,"expectedFix":plan.fixed_version,
         "observedVersions":versions,"ambiguousIdentity":ambiguous,"advisoryStillReported":still_reported,

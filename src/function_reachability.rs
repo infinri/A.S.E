@@ -91,38 +91,51 @@ struct Mapping {
     symbol: String,
 }
 
-const ECOSYSTEMS: &[&str] = &["golang", "cargo", "npm", "pypi", "composer", "nuget", "gem"];
+fn provider_for(ecosystem: &str) -> Option<&'static str> {
+    match ecosystem {
+        "golang" | "cargo" => Some("callgrind"),
+        "nuget" => Some("mono-trace"),
+        "npm" => Some("node-v8-cpu-profiler"),
+        "pypi" => Some("cpython-sys.setprofile"),
+        "composer" => Some("phpdbg"),
+        "gem" => Some("ruby-tracepoint"),
+        _ => None,
+    }
+}
 
-fn canonical_purl(value: &str, library: bool) -> Result<packageurl::PackageUrl<'static>> {
+fn canonical_purl(value: &str) -> Result<packageurl::PackageUrl<'static>> {
     let parsed =
         crate::inventory::usable_purl(Some(value), None, false).map_err(anyhow::Error::msg)?;
     ensure!(
         value.len() <= 2048
             && parsed.to_string() == value
             && parsed.qualifiers().is_empty()
-            && parsed.subpath().is_none()
-            && (!library || ECOSYSTEMS.contains(&parsed.ty())),
+            && parsed.subpath().is_none(),
         "expected an exact canonical package URL in the supported scope"
     );
-    if library {
-        let version = parsed.version().context("missing release version")?;
-        let exact = match parsed.ty() {
-            "cargo" | "npm" => semver::Version::parse(version).is_ok(),
-            "golang" => version
-                .strip_prefix('v')
-                .is_some_and(|v| semver::Version::parse(v).is_ok()),
-            "pypi" => version.parse::<pep440_rs::Version>().is_ok(),
-            _ => {
-                let v = version.strip_prefix('v').unwrap_or(version);
-                v.as_bytes().first().is_some_and(u8::is_ascii_digit)
-                    && v.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
-                    && !v.split('.').any(|part| part.eq_ignore_ascii_case("x"))
-            }
-        };
-        ensure!(exact, "expected an exact released library version");
-    }
     Ok(parsed)
+}
+
+fn validate_library(package: &packageurl::PackageUrl<'_>) -> Result<&'static str> {
+    let provider = provider_for(package.ty())
+        .context("expected an exact canonical package URL in the supported scope")?;
+    let version = package.version().context("missing release version")?;
+    let exact = match package.ty() {
+        "cargo" | "npm" => semver::Version::parse(version).is_ok(),
+        "golang" => version
+            .strip_prefix('v')
+            .is_some_and(|v| semver::Version::parse(v).is_ok()),
+        "pypi" => version.parse::<pep440_rs::Version>().is_ok(),
+        _ => {
+            let v = version.strip_prefix('v').unwrap_or(version);
+            v.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
+                && !v.split('.').any(|part| part.eq_ignore_ascii_case("x"))
+        }
+    };
+    ensure!(exact, "expected an exact released library version");
+    Ok(provider)
 }
 
 fn label(value: &str) -> bool {
@@ -140,16 +153,8 @@ fn verify_bytes(path: &Path, expected: &str) -> Result<()> {
 
 impl Analysis {
     fn validate(&self) -> Result<&'static str> {
-        let package = canonical_purl(&self.purl, true)?;
-        let expected_provider = match package.ty() {
-            "golang" | "cargo" => "callgrind",
-            "nuget" => "mono-trace",
-            "npm" => "node-v8-cpu-profiler",
-            "pypi" => "cpython-sys.setprofile",
-            "composer" => "phpdbg",
-            "gem" => "ruby-tracepoint",
-            _ => anyhow::bail!("unsupported function analysis ecosystem"),
-        };
+        let package = canonical_purl(&self.purl)?;
+        let expected_provider = validate_library(&package)?;
         ensure!(
             self.provider == expected_provider,
             "provider does not analyze this ecosystem"
@@ -223,7 +228,7 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
         purl: mapping.purl,
     };
     selector.validate_advisory()?;
-    canonical_purl(&att.application_purl, false)?;
+    canonical_purl(&att.application_purl)?;
     ensure!(
         att.schema == "ase.function-observation.v1"
             && att.target == input.target
@@ -288,18 +293,18 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
 
 pub async fn show(store: AdvisoryStore<'_>, target: i64, selector: &Selector) -> Result<Value> {
     selector.validate_advisory()?;
-    let package = canonical_purl(&selector.purl, false)?;
+    let package = canonical_purl(&selector.purl)?;
     if package.ty() == "maven" {
         return crate::java_reachability::show(store, target, selector).await;
     }
-    if !ECOSYSTEMS.contains(&package.ty()) {
+    if provider_for(package.ty()).is_none() {
         ensure!(target > 0, "expected a positive target ID");
         return Ok(
             json!({"target":target,"advisory":selector.advisory,"purl":selector.purl,
             "function_reachability":{"status":"unsupported","reason":"no_function_provider_for_ecosystem"}}),
         );
     }
-    canonical_purl(&selector.purl, true)?;
+    validate_library(&package)?;
     show_selected(store, target, selector).await
 }
 
@@ -310,7 +315,10 @@ pub(crate) async fn for_policy<'a>(
     advisory_ids: impl IntoIterator<Item = &'a str>,
     purl: &str,
 ) -> Result<Option<Value>> {
-    if canonical_purl(purl, true).is_err() {
+    if canonical_purl(purl)
+        .and_then(|package| validate_library(&package))
+        .is_err()
+    {
         return Ok(None);
     }
     Ok(storage::pinned(store, observation, id, advisory_ids, purl)
@@ -370,8 +378,16 @@ mod tests {
             "pkg:npm/lib",
             "pkg:golang/example.org/lib@main",
         ] {
-            assert!(canonical_purl(purl, true).is_err());
+            assert!(
+                canonical_purl(purl)
+                    .and_then(|purl| validate_library(&purl))
+                    .is_err()
+            );
         }
-        assert!(canonical_purl("pkg:pypi/lib@1.0rc1", true).is_ok());
+        assert!(
+            canonical_purl("pkg:pypi/lib@1.0rc1")
+                .and_then(|purl| validate_library(&purl))
+                .is_ok()
+        );
     }
 }

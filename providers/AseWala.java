@@ -16,6 +16,7 @@ import com.ibm.wala.util.graph.traverse.BFSPathFinder;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -70,19 +71,18 @@ class AseWala {
         }
     }
 
-    private static void visitManifestClasspath(int index,
-                                               List<List<Integer>> references,
-                                               List<Integer> ordered) throws IOException {
-        if (ordered.contains(index)) {
-            return;
+    private static int visitManifestClasspath(int index, List<List<Integer>> references, int next) throws IOException {
+        if (index < next) {
+            return next;
         }
-        if (ordered.size() != index) {
+        if (index != next) {
             throw new UnsupportedArchive("manifest_classpath_order_mismatch");
         }
-        ordered.add(index);
+        next++;
         for (int dependency : references.get(index)) {
-            visitManifestClasspath(dependency, references, ordered);
+            next = visitManifestClasspath(dependency, references, next);
         }
+        return next;
     }
 
     private static Manifest readManifest(JarFile jar) throws IOException {
@@ -233,6 +233,7 @@ class AseWala {
             .sorted(Comparator.comparing(JarEntry::getName)).toList();
         try (var output = new JarOutputStream(Files.newOutputStream(path))) {
             var buffer = new byte[8192];
+            var header = ByteBuffer.allocate(Integer.BYTES + Long.BYTES);
             for (var entry : entries) {
                 String name = entry.getName().substring(prefix.length());
                 if (classOwners.putIfAbsent(name, owner) != null) {
@@ -242,8 +243,9 @@ class AseWala {
                     throw new UnsupportedArchive("class_bytes_limit");
                 }
                 var nameBytes = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                digest.update(java.nio.ByteBuffer.allocate(12).putInt(nameBytes.length)
-                    .putLong(entry.getSize()).array());
+                header.clear();
+                header.putInt(nameBytes.length).putLong(entry.getSize());
+                digest.update(header.array());
                 digest.update(nameBytes);
                 output.putNextEntry(new JarEntry(name));
                 try (var input = jar.getInputStream(entry)) {
@@ -328,9 +330,9 @@ class AseWala {
                 modules.add(module);
                 scope.addToScope(ClassLoaderReference.Application, module);
             }
-            var ordered = new ArrayList<Integer>();
-            for (int i = 0; i < jars.size(); i++) {
-                visitManifestClasspath(i, references, ordered);
+            int next = 0;
+            while (next < references.size()) {
+                next = visitManifestClasspath(next, references, next);
             }
             String layout = boot ? "spring_boot_jar" :
                 references.stream().anyMatch(dependencies -> !dependencies.isEmpty())

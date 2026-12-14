@@ -54,6 +54,6 @@ if __name__ == "__main__":
             binary = directory / ("ase.exe" if system == "Windows" else "ase")
             binary.write_bytes(b"packaging fixture")
             with patch("package.platform.system", return_value=system):
-                archive = prepare(binary, directory / system, root, revision=revision)
+                archive, _ = prepare(binary, directory / system, root, revision=revision)
             check(archive, root, revision)
             print(f"{system}: bundled Markdown destinations and archive checksum verified")

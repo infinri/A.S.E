@@ -10,6 +10,7 @@ use cvss::Cvss;
 use packageurl::PackageUrl;
 use serde::{Deserialize, Serialize};
 
+use crate::input::is_visible_ascii;
 use crate::providers::{Advisory, AdvisoryProvider, AdvisorySeverity, Finding, ScanReport};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
@@ -220,10 +221,6 @@ fn valid_timestamp(text: &str) -> bool {
     text.len() <= 128 && text.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(text).is_ok()
 }
 
-fn bounded_text(text: &str, max_bytes: usize) -> bool {
-    !text.is_empty() && text.len() <= max_bytes && text.bytes().all(|byte| byte.is_ascii_graphic())
-}
-
 async fn fetch_advisory(client: &reqwest::Client, id: &str) -> Result<Advisory> {
     let body = fetch_advisory_document(client, id).await?;
     enriched_advisory(id, &body)
@@ -275,11 +272,7 @@ impl PackageVersion {
     fn parse(ecosystem: &str, version: &str) -> Option<Self> {
         match ecosystem {
             "cargo" | "npm" | "golang" => {
-                let version = if ecosystem == "golang" {
-                    version.strip_prefix('v').unwrap_or(version)
-                } else {
-                    version
-                };
+                let version = crate::inventory::comparison_version(ecosystem, version);
                 let mut parsed = semver::Version::parse(version).ok()?;
                 parsed.build = semver::BuildMetadata::EMPTY;
                 Some(Self::Semver(parsed))
@@ -433,7 +426,7 @@ fn fix_evidence(metadata: &Advisory, raw: &[u8]) -> Result<FixedAdvisory> {
             .package
             .as_ref()
             .and_then(|package| package.purl.as_ref())
-            .filter(|purl| bounded_text(purl, MAX_PURL_BYTES))
+            .filter(|purl| is_visible_ascii(purl, 1..=MAX_PURL_BYTES))
             .and_then(|purl| purl.parse::<PackageUrl>().ok())
             .filter(|base| {
                 base.version().is_none() && base.qualifiers().is_empty() && base.subpath().is_none()
@@ -487,7 +480,7 @@ fn fix_evidence(metadata: &Advisory, raw: &[u8]) -> Result<FixedAdvisory> {
             for event in range.events {
                 if event.len() == 1
                     && let Some(version) = event.get("fixed")
-                    && bounded_text(version, MAX_PURL_BYTES)
+                    && is_visible_ascii(version, 1..=MAX_PURL_BYTES)
                 {
                     versions.insert(version.clone());
                 }
@@ -530,7 +523,8 @@ fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<Advisory> {
             && document
                 .severity
                 .iter()
-                .all(|entry| bounded_text(&entry.kind, 32) && bounded_text(&entry.vector, 512)),
+                .all(|entry| is_visible_ascii(&entry.kind, 1..=32)
+                    && is_visible_ascii(&entry.vector, 1..=512)),
         "OSV returned invalid advisory severity data"
     );
     let mut aliases = document.aliases;
