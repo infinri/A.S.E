@@ -339,3 +339,18 @@ by the emitted binding marker and adopt it with
 project or team and exact binding before adopting it. If the tracker
 never created an issue, an operator must first confirm that in the
 tracker and reconcile the reservation in the private state database.
+
+### Diagnosing delivery failures
+
+Each worker attempt includes its queue (`kind`), target ID, delivery ID,
+destination name and attempt number. IDs are local to each queue.
+`retryable_failure` means a retry was scheduled. `attempts_exhausted`
+means the last retry failed. `lease_lost` means the worker could no longer
+record a result. Check the receiver before replaying a delivery.
+
+In `ase doctor`, the counters under `operations.notifications` describe
+advisory deliveries. The separate `package_behavior_issues` list shows up
+to 20 package deliveries by descending ID with failed state, scheduled retry
+or expired lease. Any of these degrades health. Inspect the evidence using
+`ase package-behavior-review show --evidence ID`. A delivery worker can
+retire an expired fifth attempt even after the route has been removed.

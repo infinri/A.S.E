@@ -18,6 +18,14 @@ MARKDOWN_DESTINATION = re.compile(r"(\]\()([^\s)]+)(\))")
 SOURCE = "https://github.com/infinri/A.S.E"
 
 
+def digest(path):
+    with path.open("rb") as stream:
+        value = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(block)
+        return value.hexdigest()
+
+
 def packaged_guide(path, member, members, root, revision):
     def rewrite(match):
         target = urlsplit(match[2])
@@ -71,7 +79,7 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
               root / "integrations/oauth2-proxy.yaml", root / "integrations/oauth2-proxy-operator.yaml"]
     if system == "linux":
         extras.extend(sorted((root / "integrations/systemd").glob("*.service")))
-    files.extend((p, p.relative_to(root).as_posix()) for p in extras if p.is_file())
+    files.extend((p, p.relative_to(root).as_posix()) for p in extras)
     files.extend(notices)
     revision = revision or subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=root, text=True
@@ -107,8 +115,8 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
                     source, entry.size = member_contents(path, member, markdown)
                     with source:
                         package.addfile(entry, source)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n")
+    checksum = digest(archive)
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{checksum}  {archive.name}\n")
     return archive
 
 

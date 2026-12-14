@@ -1,4 +1,5 @@
 use std::{
+    io::Write,
     net::Ipv4Addr,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -135,12 +136,22 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let store = app.db.advisory();
+    // Keep only the registered route template and an allowlisted verb for diagnostics.
+    let matched = request.extensions().get::<MatchedPath>().cloned();
+    let route = matched
+        .as_ref()
+        .map(MatchedPath::as_str)
+        .unwrap_or("unknown");
+    let method = match request.method().as_str() {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        _ => "OTHER",
+    };
     let intent = if write {
-        let route = request
-            .extensions()
-            .get::<MatchedPath>()
-            .map(MatchedPath::as_str)
-            .unwrap_or("unknown");
         let ids = route
             .split('/')
             .rev()
@@ -151,19 +162,18 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
                 Some((field, id))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
-        let method = match request.method().as_str() {
-            "POST" => "POST",
-            "PUT" => "PUT",
-            "PATCH" => "PATCH",
-            "DELETE" => "DELETE",
-            _ => "OTHER",
-        };
         match store
             .audit_intent(&principal, method, route, &json!(ids).to_string())
             .await
         {
             Ok(id) => Some(id),
-            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            Err(_) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "A.S.E. API audit intent failed method={method} route={route} status=503"
+                );
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
         }
     } else {
         None
@@ -181,13 +191,23 @@ async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) 
             Err(status) => status.into_response(),
         }
     };
+    if result.status().is_server_error() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "A.S.E. API failure method={method} route={route} status={} intent={intent:?}",
+            result.status().as_u16()
+        );
+    }
     if let Some(id) = intent
         && store
             .audit_outcome(id, result.status().as_u16())
             .await
             .is_err()
     {
-        eprintln!("A.S.E. could not record HTTP outcome for API audit intent {id}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "A.S.E. could not record HTTP outcome for API audit intent {id}"
+        );
     }
     result
 }
@@ -983,7 +1003,10 @@ pub async fn serve(
             h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
             response
         }));
-    eprintln!("A.S.E. dashboard listening at http://{address}");
+    let _ = writeln!(
+        std::io::stderr(),
+        "A.S.E. dashboard listening at http://{address}"
+    );
     axum::serve(listener, router).await?;
     Ok(())
 }

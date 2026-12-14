@@ -267,6 +267,9 @@ impl DeliverySummary {
 
 #[derive(Serialize)]
 struct DeliveryAttempt {
+    kind: NotificationKind,
+    target_id: i64,
+    attempt: i32,
     id: i64,
     destination: String,
     status: &'static str,
@@ -347,13 +350,15 @@ pub async fn deliver<'a>(
         let applied = store
             .complete_notification(kind, &lease, at, outcome)
             .await?;
-        let status = match (applied, outcome) {
-            (true, DeliveryOutcome::Delivered) => "delivered",
-            (true, DeliveryOutcome::Retry { .. }) => "retryable_failure",
-            (true, DeliveryOutcome::PermanentFailure) => "permanent_failure",
-            (false, _) => "lease_lost",
+        let status = match applied {
+            Some("retry_requested") => "retryable_failure",
+            Some(reason) => reason,
+            None => "lease_lost",
         };
         attempts.push(DeliveryAttempt {
+            kind,
+            target_id: lease.target_id,
+            attempt: lease.attempt,
             id: lease.id,
             destination: lease.destination,
             status,

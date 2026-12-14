@@ -14,7 +14,8 @@ pub(super) const LEASE_SECONDS: i64 = 120;
 const RETRY_START_SECONDS: u32 = 30;
 pub(crate) const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum NotificationKind {
     Advisory,
     PackageBehavior,
@@ -164,14 +165,10 @@ impl Store {
             .push_bind(now + LEASE_SECONDS)
             .push(
                 ", next_attempt_at = NULL WHERE id = (
-                SELECT id FROM notification_deliveries WHERE attempts < ",
-            )
-            .push_bind(MAX_ATTEMPTS)
-            .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
-            .push_bind(now)
-            .push(") OR (state = 'leased' AND lease_expires_at <= ")
-            .push_bind(now)
-            .push(")) AND destination IN (");
+                SELECT id FROM notification_deliveries WHERE ",
+            );
+        push_due_filter(&mut claim, now);
+        claim.push(" AND destination IN (");
         let mut names = claim.separated(", ");
         for destination in enabled {
             names.push_bind(destination);
@@ -213,6 +210,22 @@ impl Store {
         transaction.commit().await?;
         Ok(rows)
     }
+}
+
+// Use the same due predicate for candidate selection and the final lease check.
+pub(super) fn push_due_filter<DB: sqlx::Database>(query: &mut QueryBuilder<DB>, now: i64)
+where
+    i32: sqlx::Encode<'static, DB> + sqlx::Type<DB>,
+    i64: sqlx::Encode<'static, DB> + sqlx::Type<DB>,
+{
+    query
+        .push("attempts < ")
+        .push_bind(MAX_ATTEMPTS)
+        .push(" AND ((state IN ('pending', 'retry_wait') AND next_attempt_at <= ")
+        .push_bind(now)
+        .push(") OR (state = 'leased' AND lease_expires_at <= ")
+        .push_bind(now)
+        .push("))");
 }
 
 fn delivery_transition(
@@ -270,12 +283,12 @@ impl AdvisoryStore<'_> {
         lease: &DeliveryLease,
         now: i64,
         outcome: DeliveryOutcome,
-    ) -> Result<bool> {
+    ) -> Result<Option<&'static str>> {
         validate_timestamp(now)?;
         if matches!(kind, NotificationKind::PackageBehavior)
             && now < lease.expires_at.saturating_sub(LEASE_SECONDS)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let (state, next, reason) = delivery_transition(lease.attempt, now, outcome);
         let update = match kind {
@@ -315,7 +328,7 @@ impl AdvisoryStore<'_> {
             Self::Postgres(store) => finish!(store, &lease.idempotency_key),
             Self::Mysql(store) => finish!(store, lease.idempotency_key.as_bytes()),
         };
-        Ok(changed == 1)
+        Ok((changed == 1).then_some(reason))
     }
 
     pub async fn notification_deliveries(self, evaluation: i64) -> Result<Vec<DeliveryStatus>> {
@@ -440,7 +453,7 @@ pub(super) async fn claim_and_schedule_retry(
     // A mismatched key must leave the real lease available for its retry.
     let key = std::mem::replace(&mut claim.idempotency_key, "wrong-key".into());
     assert!(
-        !store
+        store
             .complete_notification(
                 NotificationKind::Advisory,
                 &claim,
@@ -448,6 +461,7 @@ pub(super) async fn claim_and_schedule_retry(
                 DeliveryOutcome::Delivered
             )
             .await?
+            .is_none()
     );
     claim.idempotency_key = key;
     assert!(
@@ -461,6 +475,7 @@ pub(super) async fn claim_and_schedule_retry(
                 }
             )
             .await?
+            .is_some()
     );
     Ok((now, claim))
 }
@@ -485,7 +500,7 @@ pub(super) async fn verify_reopened_retry(
     assert_eq!(retry.idempotency_key, claim.idempotency_key);
     assert_eq!(retry.attempt, 2);
     assert!(
-        !store
+        store
             .complete_notification(
                 NotificationKind::Advisory,
                 claim,
@@ -493,6 +508,7 @@ pub(super) async fn verify_reopened_retry(
                 DeliveryOutcome::Delivered
             )
             .await?
+            .is_none()
     );
     assert!(
         store
@@ -503,6 +519,7 @@ pub(super) async fn verify_reopened_retry(
                 DeliveryOutcome::Delivered
             )
             .await?
+            .is_some()
     );
     assert_eq!(
         store.notification_deliveries(claim.evaluation_id).await?[0].state,
@@ -703,6 +720,7 @@ mod tests {
                     DeliveryOutcome::Delivered
                 )
                 .await?
+                .is_some()
         );
         assert_eq!(
             store
@@ -769,6 +787,7 @@ mod tests {
                     DeliveryOutcome::Delivered
                 )
                 .await?
+                .is_some()
         );
         assert!(
             AdvisoryStore::from(&store)
@@ -781,6 +800,7 @@ mod tests {
                     }
                 )
                 .await?
+                .is_some()
         );
         store.pool.close().await;
 
@@ -791,7 +811,7 @@ mod tests {
         assert_eq!(retry.attempt, 2);
         assert_eq!(retry.idempotency_key, b.idempotency_key);
         assert!(
-            !AdvisoryStore::from(&reopened)
+            AdvisoryStore::from(&reopened)
                 .complete_notification(
                     NotificationKind::Advisory,
                     &b,
@@ -799,6 +819,7 @@ mod tests {
                     DeliveryOutcome::Delivered
                 )
                 .await?
+                .is_none()
         );
         assert!(
             AdvisoryStore::from(&reopened)
@@ -809,6 +830,7 @@ mod tests {
                     DeliveryOutcome::PermanentFailure
                 )
                 .await?
+                .is_some()
         );
         let rows = reopened.notification_deliveries(evaluation).await?;
         assert_eq!(rows[0].last_outcome.as_deref(), Some("delivered"));
@@ -838,7 +860,7 @@ mod tests {
             let now = lease.expires_at;
             let replacement = right.claim_notification(now, &destinations).await?.unwrap();
             assert!(
-                !AdvisoryStore::from(&left)
+                AdvisoryStore::from(&left)
                     .complete_notification(
                         NotificationKind::Advisory,
                         &lease,
@@ -846,6 +868,7 @@ mod tests {
                         DeliveryOutcome::Delivered
                     )
                     .await?
+                    .is_none()
             );
             assert_eq!(replacement.attempt, lease.attempt + 1);
             assert_eq!(replacement.idempotency_key, lease.idempotency_key);

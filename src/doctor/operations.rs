@@ -102,6 +102,16 @@ impl Target {
 }
 
 #[derive(sqlx::FromRow, Serialize)]
+struct PackageIssue {
+    delivery_id: i64,
+    evidence_id: i64,
+    target_id: i64,
+    destination: String,
+    state: String,
+    outcome: Option<String>,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
 struct Failure {
     delivery_id: i64,
     evaluation_id: i64,
@@ -121,6 +131,7 @@ struct DeliveryCounts {
 pub(super) struct DeliverySummary {
     counts: Vec<DeliveryCounts>,
     recent_failures: Vec<Failure>,
+    package_issues: Vec<PackageIssue>,
 }
 
 type Checks = HashMap<i64, (Value, bool)>;
@@ -172,8 +183,14 @@ macro_rules! reader {
                            FROM notification_deliveries GROUP BY state");
                 let counts = query.build_query_as::<DeliveryCounts>().fetch_all(&mut *self).await?;
                 let recent_failures = sqlx::query_as(concat!("SELECT id AS delivery_id, evaluation_id, ", $destination, " AS destination, ", $outcome, " AS outcome FROM notification_deliveries WHERE state='failed' ORDER BY id DESC LIMIT 20"))
-                    .fetch_all(self).await?;
-                Ok(DeliverySummary { counts, recent_failures })
+                    .fetch_all(&mut *self).await?;
+                let mut package = QueryBuilder::<$driver>::new(concat!(
+                    "SELECT id AS delivery_id,evidence_id,target_id,", $destination, " AS destination,",
+                    $state, " AS state,", $outcome, " AS outcome FROM package_behavior_deliveries
+                    WHERE state IN ('failed','retry_wait') OR (state='leased' AND lease_expires_at <= "));
+                package.push_bind(now).push(") ORDER BY id DESC LIMIT 20");
+                let package_issues = package.build_query_as().fetch_all(&mut *self).await?;
+                Ok(DeliverySummary { counts, recent_failures, package_issues })
             }
         }
     };
@@ -284,10 +301,17 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
     notifications["oldest_due_at"] = json!(oldest_due);
     notifications["expired_leases"] = json!(expired_leases);
     notifications["recent_failures"] = json!(delivery.recent_failures);
-    let degraded = !delivery.recent_failures.is_empty()
+    notifications["package_behavior_issues"] = json!(delivery.package_issues);
+    let advisory_degraded = !delivery.recent_failures.is_empty()
         || expired_leases > 0
         || oldest_due.is_some_and(|t| t < now.timestamp() - 3600)
         || notifications["retry_wait"].as_i64().unwrap_or_default() > 0;
+    let degraded = advisory_degraded || !delivery.package_issues.is_empty();
+    if !delivery.package_issues.is_empty() {
+        notifications["package_behavior_action"] = json!(
+            "Use package-behavior-review show --evidence ID to inspect delivery history and current routing."
+        );
+    }
     notifications["status"] = json!(if degraded {
         "degraded"
     } else if due > 0 {
@@ -295,7 +319,7 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
     } else {
         "idle"
     });
-    if due > 0 || degraded {
+    if due > 0 || advisory_degraded {
         notifications["action"] = json!(
             "Use notify status --evaluation ID to inspect a failed destination. Verify its configuration and run the authorized delivery worker for due work."
         );
