@@ -26,6 +26,12 @@ fn single<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 
+fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value.bytes().all(|b| b.is_ascii_graphic() && b != b',')
+}
+
 impl OperatorGateway {
     pub(crate) fn load(path: &Path, reserved: &[[u8; 32]]) -> Result<Self> {
         let settings: Settings = serde_json::from_slice(&crate::input::read_limited(path, 8192)?)?;
@@ -46,12 +52,7 @@ impl OperatorGateway {
             "operator gateway requires an exact HTTPS origin without a path"
         );
         ensure!(
-            !settings.group.is_empty()
-                && settings.group.len() <= 255
-                && settings
-                    .group
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() && b != b','),
+            valid_identifier(&settings.group),
             "operator gateway group requires one printable group identifier"
         );
         let token = std::env::var("ASE_OPERATOR_GATEWAY_TOKEN")
@@ -79,10 +80,7 @@ impl OperatorGateway {
             return None;
         }
         let subject = single(headers, "x-ase-oidc-subject")?;
-        if subject.is_empty()
-            || subject.len() > 255
-            || !subject.bytes().all(|b| b.is_ascii_graphic() && b != b',')
-        {
+        if !valid_identifier(subject) {
             return None;
         }
         Some(format!("oidc:{}#{subject}", self.settings.issuer))
