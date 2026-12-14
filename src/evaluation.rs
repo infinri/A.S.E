@@ -381,9 +381,7 @@ pub async fn lifecycle<'a>(
         .into()
         .lifecycle(target, after, limit, include_report)
         .await?;
-    let has_next = rows.len() > usize::from(limit);
-    rows.truncate(usize::from(limit));
-    let next_after = rows.last().filter(|_| has_next).map(|row| row.id);
+    let next_after = crate::store::page_cursor(&mut rows, usize::from(limit), |row| row.id);
     let evaluation = match evaluation {
         Some(record) => {
             let report = record

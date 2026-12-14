@@ -41,6 +41,16 @@ pub struct GrypeReport {
     pub findings: Vec<Finding>,
 }
 
+impl GrypeReport {
+    pub(crate) fn unique_finding(&self, advisory: &str, purl: &str) -> Option<&Finding> {
+        let mut matches = self.findings.iter().filter(|finding| {
+            finding.vulnerability.id == advisory && finding.artifact.purl.as_deref() == Some(purl)
+        });
+        let finding = matches.next()?;
+        matches.next().is_none().then_some(finding)
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Database {
     pub schema_version: String,

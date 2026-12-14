@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::evaluation::is_ghsa;
 use crate::grype;
 use crate::intelligence::is_cve;
-use crate::providers::{AdvisoryProvider, Finding, Osv};
+use crate::osv::Osv;
+use crate::providers::{AdvisoryProvider, Finding};
 use crate::store::{Snapshot, StoredScan, advisory::AdvisoryStore};
 
 #[derive(Deserialize)]

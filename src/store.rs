@@ -2,9 +2,9 @@
 macro_rules! with_store {
     ($backend:expr, $store:ident, $operation:expr $(,)?) => {
         match $backend {
-            Self::Sqlite($store) => $operation,
-            Self::Postgres($store) => $operation,
-            Self::Mysql($store) => $operation,
+            $crate::store::advisory::AdvisoryStore::Sqlite($store) => $operation,
+            $crate::store::advisory::AdvisoryStore::Postgres($store) => $operation,
+            $crate::store::advisory::AdvisoryStore::Mysql($store) => $operation,
         }
     };
 }
@@ -12,7 +12,18 @@ macro_rules! with_store {
 // Keep both projections on the same head and observation joins. Metadata-only
 // callers must never fetch the SBOM, which can be many megabytes.
 macro_rules! snapshot_reads {
-    ($row:ty, $raw:literal, $fields:literal) => {
+    ($row:ty, $bind:literal, $raw:literal, $fields:literal) => {
+        pub async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
+            sqlx::query_scalar(concat!(
+                "SELECT raw FROM inventory_snapshots WHERE id = ",
+                $bind
+            ))
+            .bind(snapshot)
+            .fetch_optional(&self.pool)
+            .await?
+            .with_context(|| format!("inventory snapshot {snapshot} does not exist"))
+        }
+
         async fn selected_row(&self, target: i64, sql: &'static str) -> Result<Option<$row>> {
             let row = sqlx::query(sql)
                 .bind(target)
@@ -162,6 +173,18 @@ pub struct StoredScan {
 
 pub struct Store {
     pool: SqlitePool,
+}
+
+pub(crate) fn page_cursor<T>(
+    rows: &mut Vec<T>,
+    limit: usize,
+    id: impl FnOnce(&T) -> i64,
+) -> Option<i64> {
+    if rows.len() <= limit {
+        return None;
+    }
+    rows.truncate(limit);
+    rows.last().map(id)
 }
 
 pub(crate) async fn read_inventory(
@@ -397,7 +420,7 @@ impl Store {
         Ok(snapshot)
     }
 
-    snapshot_reads!(sqlx::sqlite::SqliteRow, "snapshots.raw", "snapshots.id, snapshots.target_id, lower(hex(snapshots.digest)) AS digest,
+    snapshot_reads!(sqlx::sqlite::SqliteRow, "?", "snapshots.raw", "snapshots.id, snapshots.target_id, lower(hex(snapshots.digest)) AS digest,
                     snapshots.component_count, snapshots.created_at, observation.id AS observation_id,
                     observation.origin, observation.context, observation.first_recorded_at
              FROM targets
@@ -407,14 +430,6 @@ impl Store {
              LEFT JOIN inventory_observations AS observation
                  ON observation.id = heads.observation_id AND observation.snapshot_id = snapshots.id
              WHERE targets.id = ?");
-
-    pub async fn inventory_for_snapshot(&self, snapshot_id: i64) -> Result<Vec<u8>> {
-        sqlx::query_scalar::<_, Vec<u8>>("SELECT raw FROM inventory_snapshots WHERE id = ?")
-            .bind(snapshot_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .with_context(|| format!("inventory snapshot {snapshot_id} does not exist"))
-    }
 
     pub async fn record_scan(
         &self,

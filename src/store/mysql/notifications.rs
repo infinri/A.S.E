@@ -1,12 +1,12 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sqlx::{MySql, MySqlConnection, QueryBuilder};
 
 use super::MysqlInventory;
 use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
-        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids, push_due_filter,
-        validate_destinations, validate_timestamp,
+        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
+        enqueue_destinations, push_due_filter, validate_destinations, validate_timestamp,
     },
 };
 
@@ -17,12 +17,7 @@ impl MysqlInventory {
         destinations: &[String],
         now: i64,
     ) -> Result<Vec<i64>> {
-        validate_timestamp(now)?;
-        let destinations = validate_destinations(destinations)?;
-        ensure!(
-            !destinations.is_empty(),
-            "at least one notification destination is required"
-        );
+        let destinations = enqueue_destinations(destinations, now)?;
         let mut transaction = self.pool.begin().await?;
         // Concurrent manual enqueues must see previously committed additions
         // before applying the per-evaluation destination limit.

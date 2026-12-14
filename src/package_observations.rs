@@ -137,15 +137,9 @@ pub(crate) fn inspect(raw: &[u8], selected: &str) -> Result<Value> {
         "rubygems" => "gem",
         _ => anyhow::bail!("unsupported OpenSSF Package Analysis ecosystem"),
     };
-    let expected_name = match purl.namespace() {
-        Some(namespace) => format!("{namespace}/{}", purl.name()),
-        None => purl.name().to_owned(),
-    };
-    let normalized =
-        |name: &str| crate::remediation_plan::registry_name(expected_type, name).into_owned();
     ensure!(
         purl.ty() == expected_type
-            && normalized(&record.package.name) == normalized(&expected_name)
+            && crate::inventory::matches_registry_name(&purl, &record.package.name)
             && purl.version() == Some(record.package.version.as_str()),
         "the report package and version differ from the selected package URL"
     );

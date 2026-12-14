@@ -153,7 +153,7 @@ fn registry_key(purl: &packageurl::PackageUrl<'_>) -> (String, String, String) {
     );
     (
         purl.ty().to_owned(),
-        crate::remediation_plan::registry_name(purl.ty(), &name).into_owned(),
+        crate::inventory::registry_name(purl.ty(), &name).into_owned(),
         purl.version().unwrap_or_default().to_owned(),
     )
 }
@@ -240,8 +240,7 @@ pub async fn list(store: AdvisoryStore<'_>, after: i64) -> Result<Value> {
         }};
     }
     let mut rows = on_database!(store, read);
-    let next = (rows.len() > 50).then(|| rows[49].id);
-    rows.truncate(50);
+    let next = super::page_cursor(&mut rows, 50, |row| row.id);
     Ok(json!({"scope":"selected_database", "evidence":rows, "next_after":next}))
 }
 
@@ -580,8 +579,7 @@ pub async fn show(
         }};
     }
     let (mut events, related) = on_database!(store, history);
-    let next_event = (events.len() > 50).then(|| events[49].id);
-    events.truncate(50);
+    let next_event = super::page_cursor(&mut events, 50, |row| row.id);
     let routes = assessment.exposure.targets.iter().map(|target| {
         json!({"target_id":target.target_id,"eligible_destinations":assessment.destinations(config, target)})
     }).collect::<Vec<_>>();

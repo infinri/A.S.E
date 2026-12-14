@@ -64,14 +64,8 @@ impl Destination {
         };
         let secret = read_env(&destination.endpoint_env)?;
         let endpoint = destination.validate(&provider, &secret)?;
-        let client = http_client.get_or_insert_with(|| {
-            Client::builder()
-                .https_only(true)
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30))
-                .build()
-        });
+        let client = http_client
+            .get_or_insert_with(|| crate::input::https_client(Duration::from_secs(30)).build());
         let client = client
             .as_ref()
             .map_err(|_| anyhow::anyhow!("could not initialize the notification HTTPS client"))?;

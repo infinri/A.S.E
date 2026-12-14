@@ -100,7 +100,9 @@ fn direct_match(finding: &Finding, (distro, release): (&str, &str)) -> Option<Pa
     .then_some(purl)
 }
 
-pub(crate) fn direct_application_selector(finding: &Finding) -> Option<String> {
+pub(crate) fn direct_application_selector(
+    finding: &Finding,
+) -> Option<(PackageUrl<'static>, String)> {
     let artifact = &finding.artifact;
     let advisory = &finding.vulnerability;
     let purl = artifact.purl.as_deref()?.parse::<PackageUrl>().ok()?;
@@ -116,7 +118,7 @@ pub(crate) fn direct_application_selector(finding: &Finding) -> Option<String> {
     };
     (finding.match_types.len() == 1
         && finding.match_types.contains("exact-direct-match")
-        && crate::osv::supports_purl(&canonical)
+        && crate::osv::supports_package(&purl, canonical.len())
         && matches!(
             (
                 purl.ty(),
@@ -135,11 +137,7 @@ pub(crate) fn direct_application_selector(finding: &Finding) -> Option<String> {
         && same_name
         && purl.version() == Some(artifact.version.as_str())
         && (is_cve(&advisory.id) || crate::evaluation::is_ghsa(&advisory.id)))
-    .then_some(canonical)
-}
-
-pub(crate) async fn evaluate(store: AdvisoryStore<'_>, target: i64) -> Result<Value> {
-    evaluate_scan(store, target, None).await
+    .then_some((purl, canonical))
 }
 
 pub(crate) async fn evaluate_scan(
@@ -174,7 +172,7 @@ pub(crate) async fn evaluate_scan(
         .findings
         .iter()
         .filter_map(|finding| {
-            let canonical = direct_application_selector(finding)?;
+            let (_, canonical) = direct_application_selector(finding)?;
             Some((
                 *selectors.get(canonical.as_str())?,
                 finding.vulnerability.id.as_str(),

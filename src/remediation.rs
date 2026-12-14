@@ -12,7 +12,7 @@ use crate::grype;
 use crate::grype_remediation::{read_report, require_current_catalog};
 use crate::intelligence::is_cve;
 use crate::osv::{self, FixedAdvisory};
-use crate::providers::Finding;
+use crate::providers::{AdvisoryProvider, Finding};
 use crate::store::{StoredScan, advisory::AdvisoryStore, remediation::RemediationCandidate};
 
 #[derive(Deserialize)]
@@ -190,7 +190,7 @@ fn prove<'a>(
         .parse::<PackageUrl>()
         .context("invalid affected Package URL")?;
     ensure!(
-        osv::supports_purl(&candidate.purl),
+        osv::Osv.supports(&candidate.purl),
         "affected selector lacks OSV coverage"
     );
     let key = package_key(&affected);
@@ -203,7 +203,7 @@ fn prove<'a>(
             continue;
         }
         ensure!(
-            osv::supports_purl(selector)
+            osv::Osv.supports(selector)
                 && package
                     .version()
                     .is_some_and(|version| Some(version) != affected.version()

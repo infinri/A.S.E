@@ -198,7 +198,7 @@ impl MysqlInventory {
         Ok(snapshot)
     }
 
-    snapshot_reads!(sqlx::mysql::MySqlRow, "snapshot.raw", "snapshot.id, snapshot.target_id,
+    snapshot_reads!(sqlx::mysql::MySqlRow, "?", "snapshot.raw", "snapshot.id, snapshot.target_id,
                     CAST(LOWER(HEX(snapshot.digest)) AS CHAR CHARACTER SET utf8mb4) AS digest,
                     snapshot.component_count,
                     CONCAT(LEFT(DATE_FORMAT(snapshot.created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at,
@@ -213,14 +213,6 @@ impl MysqlInventory {
              LEFT JOIN inventory_observations AS observation
                ON observation.id = head.observation_id AND observation.snapshot_id = snapshot.id
              WHERE targets.id = ?");
-
-    pub async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
-        sqlx::query_scalar("SELECT raw FROM inventory_snapshots WHERE id = ?")
-            .bind(snapshot)
-            .fetch_optional(&self.pool)
-            .await?
-            .with_context(|| format!("inventory snapshot {snapshot} does not exist"))
-    }
 }
 
 async fn lock_target(connection: &mut MySqlConnection, target: i64) -> Result<()> {

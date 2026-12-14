@@ -108,36 +108,29 @@ async fn fetch(
     observation: i64,
     lookup: Lookup,
 ) -> Result<Option<Receipt>> {
-    macro_rules! get {
-        ($pool:expr) => {{
-            let mut query = QueryBuilder::new(
-                "SELECT r.id,r.recorded_at,r.selector_digest,r.report FROM java_reachability r
-                 JOIN inventory_heads h ON h.observation_id = r.observation_id
-                 WHERE r.observation_id = ",
-            );
-            query.push_bind(observation);
-            match lookup {
-                Lookup::Latest(digest) => {
-                    query
-                        .push(" AND r.selector_digest = ")
-                        .push_bind(digest.to_vec());
-                }
-                Lookup::Pinned(id) => {
-                    query.push(" AND r.id = ").push_bind(id);
-                }
+    Ok(with_store!(store, db, {
+        let mut query = QueryBuilder::new(
+            "SELECT r.id,r.recorded_at,r.selector_digest,r.report FROM java_reachability r
+             JOIN inventory_heads h ON h.observation_id = r.observation_id
+             WHERE r.observation_id = ",
+        );
+        query.push_bind(observation);
+        match lookup {
+            Lookup::Latest(digest) => {
+                query
+                    .push(" AND r.selector_digest = ")
+                    .push_bind(digest.to_vec());
             }
-            query.push(" ORDER BY r.id DESC LIMIT 1");
-            query
-                .build_query_as::<Receipt>()
-                .fetch_optional($pool)
-                .await?
-        }};
-    }
-    Ok(match store {
-        AdvisoryStore::Sqlite(db) => get!(&db.pool),
-        AdvisoryStore::Postgres(db) => get!(&db.pool),
-        AdvisoryStore::Mysql(db) => get!(&db.pool),
-    })
+            Lookup::Pinned(id) => {
+                query.push(" AND r.id = ").push_bind(id);
+            }
+        }
+        query.push(" ORDER BY r.id DESC LIMIT 1");
+        query
+            .build_query_as::<Receipt>()
+            .fetch_optional(&db.pool)
+            .await?
+    }))
 }
 
 #[cfg(test)]

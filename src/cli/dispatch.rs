@@ -17,10 +17,10 @@ use crate::{
     correlation, discovery, discovery_sources, doctor, enrollment, evaluation, evidence,
     function_reachability, graph, grype, grype_remediation, input,
     inventory::{Inventory, parse_inventory},
-    inventory_policy, java_reachability, notify, onboarding, package_observations, priority,
-    profile,
+    inventory_policy, java_reachability, notify, onboarding,
+    osv::Osv,
+    package_observations, priority, profile,
     provider_setup::{self, LocalProvider},
-    providers::Osv,
     reachability, reachability_osv, reachability_semgrep, remediation, remediation_plan, renovate,
     risk_policy, runtime, scan,
     schedule::{self, ScheduleCommand},
@@ -320,7 +320,7 @@ async fn run_with_config(
         verify_only,
     } = command
     {
-        if config.mysql().is_none() && config.postgres().is_none() {
+        if config.is_sqlite() {
             ensure!(
                 database
                     .as_deref()
@@ -330,7 +330,7 @@ async fn run_with_config(
             );
         }
         let destination = Config::load(Some(&to_config))?;
-        if verify_only && destination.mysql().is_none() && destination.postgres().is_none() {
+        if verify_only && destination.is_sqlite() {
             ensure!(
                 destination.database_path().is_file(),
                 "verification requires an existing destination SQLite database"
@@ -379,6 +379,7 @@ async fn run_with_database(
     database: Option<&Path>,
     command: Command,
 ) -> Result<()> {
+    let store = db.advisory();
     if let Command::Discover(DiscoverArgs {
         path,
         source_kind,
@@ -389,7 +390,6 @@ async fn run_with_database(
         trusted_source,
     }) = command
     {
-        let store = db.advisory();
         let registered_source = store.target_source(target).await?;
         if allow_source_lookup {
             let (raw, origin) = discovery_sources::repository_inventory(
@@ -474,14 +474,53 @@ async fn run_with_database(
                 print_json(&serde_json::json!({ "driver": driver, "profile": "inventory" }))
             }
         }
-        Command::Add(AddArgs { .. })
-        | Command::AddBatch { .. }
-        | Command::AssignOwner { .. }
-        | Command::Targets
-        | Command::Import { .. }
-        | Command::Inventory { .. }
-        | Command::Coverage { .. } => run_inventory(command, db.advisory()).await,
-        command => run_advisory(command, db.advisory(), config).await,
+        Command::Add(args) => print_json(
+            &args
+                .registration
+                .register(store, args.source_kind, args.monitor_local)
+                .await?,
+        ),
+        Command::AddBatch { file, owner } => {
+            print_json(&store::bulk::register(store, &file, owner.as_deref()).await?)
+        }
+        Command::AssignOwner { target, owner } => {
+            ensure!(
+                store.assign_owner(target, &owner).await?,
+                "target does not exist"
+            );
+            print_json(&serde_json::json!({"target":target, "owner":owner}))
+        }
+        Command::Targets => print_json(&store.list_targets().await?),
+        Command::Import {
+            file,
+            target,
+            context,
+        } => {
+            let raw = input::read_limited(&file, MAX_SBOM_BYTES)?;
+            save_inventory(store, target, &raw, InventoryOrigin::Import, context).await
+        }
+        Command::Inventory { target, raw } => {
+            let (snapshot, input) = scan::require_inventory(store, target).await?;
+            print_inventory(snapshot, &input, raw)
+        }
+        Command::Coverage { target } => {
+            let source = store.target_source(target).await?;
+            let source_kind = discovery::registered_source(&source).map(|(kind, _)| kind.name());
+            let (snapshot, osv) = match store.current_inventory(target).await? {
+                Some((snapshot, raw)) => (
+                    Some(snapshot),
+                    scan::osv_eligibility(parse_inventory(&raw)?),
+                ),
+                None => (None, serde_json::json!({"status": "no_inventory"})),
+            };
+            print_json(&serde_json::json!({
+                "target": target,
+                "registered_local_source_kind": source_kind,
+                "inventory": snapshot,
+                "osv_eligibility": osv,
+            }))
+        }
+        command => run_advisory(command, store, config).await,
     }
 }
 
@@ -605,7 +644,7 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             target,
             provider: ScanProvider::Grype,
             ..
-        }) => print_json(&grype_remediation::evaluate(store, target).await?),
+        }) => print_json(&grype_remediation::evaluate_scan(store, target, None).await?),
         Command::Evaluate(EvaluateArgs { target, .. }) => print_json(
             &evaluation::evaluate(store, target, &Osv, None, &config.business_risk, None).await?,
         ),
@@ -666,56 +705,4 @@ fn print_inventory(snapshot: Snapshot, input: &[u8], raw: bool) -> Result<()> {
         inventory: parse_inventory(input)?,
         snapshot,
     })
-}
-
-async fn run_inventory(command: Command, store: AdvisoryStore<'_>) -> Result<()> {
-    match command {
-        Command::Add(args) => print_json(
-            &args
-                .registration
-                .register(store, args.source_kind, args.monitor_local)
-                .await?,
-        ),
-        Command::AddBatch { file, owner } => {
-            print_json(&store::bulk::register(store, &file, owner.as_deref()).await?)
-        }
-        Command::AssignOwner { target, owner } => {
-            ensure!(
-                store.assign_owner(target, &owner).await?,
-                "target does not exist"
-            );
-            print_json(&serde_json::json!({"target":target, "owner":owner}))
-        }
-        Command::Targets => print_json(&store.list_targets().await?),
-        Command::Import {
-            file,
-            target,
-            context,
-        } => {
-            let raw = input::read_limited(&file, MAX_SBOM_BYTES)?;
-            save_inventory(store, target, &raw, InventoryOrigin::Import, context).await
-        }
-        Command::Inventory { target, raw } => {
-            let (snapshot, input) = scan::require_inventory(store, target).await?;
-            print_inventory(snapshot, &input, raw)
-        }
-        Command::Coverage { target } => {
-            let source = store.target_source(target).await?;
-            let source_kind = discovery::registered_source(&source).map(|(kind, _)| kind.name());
-            let (snapshot, osv) = match store.current_inventory(target).await? {
-                Some((snapshot, raw)) => (
-                    Some(snapshot),
-                    scan::osv_eligibility(parse_inventory(&raw)?),
-                ),
-                None => (None, serde_json::json!({"status": "no_inventory"})),
-            };
-            print_json(&serde_json::json!({
-                "target": target,
-                "registered_local_source_kind": source_kind,
-                "inventory": snapshot,
-                "osv_eligibility": osv,
-            }))
-        }
-        _ => unreachable!("only inventory commands enter this dispatcher"),
-    }
 }

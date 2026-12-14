@@ -142,6 +142,7 @@ impl PostgresInventory {
 
     snapshot_reads!(
         sqlx::postgres::PgRow,
+        "$1",
         "snapshot.raw",
         "snapshot.id, snapshot.target_id, encode(snapshot.digest, 'hex') AS digest,
                     snapshot.component_count, snapshot.created_at, observation.id AS observation_id,
@@ -154,14 +155,6 @@ impl PostgresInventory {
                ON observation.id = head.observation_id AND observation.snapshot_id = snapshot.id
              WHERE targets.id = $1"
     );
-
-    pub async fn inventory_for_snapshot(&self, snapshot_id: i64) -> Result<Vec<u8>> {
-        sqlx::query_scalar("SELECT raw FROM inventory_snapshots WHERE id = $1")
-            .bind(snapshot_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .with_context(|| format!("inventory snapshot {snapshot_id} does not exist"))
-    }
 }
 
 async fn lock_target(connection: &mut PgConnection, target: i64) -> Result<()> {

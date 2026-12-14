@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::deployed_reachability::{
-    Artifact, Selector, read_signed, selected, show_selected, verify_inventory,
+    Artifact, Selector, is_git_revision, read_signed, selected, show_selected, verify_inventory,
 };
 use crate::store::{advisory::AdvisoryStore, java_reachability as storage};
 
@@ -255,8 +255,7 @@ async fn record(store: AdvisoryStore<'_>, input: Record) -> Result<Value> {
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none())
-            && [40, 64].contains(&att.source_revision.len())
-            && att.source_revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            && is_git_revision(&att.source_revision),
         "invalid source lineage"
     );
     let app = Artifact {

@@ -56,45 +56,14 @@ impl PostgresInventory {
     }
 }
 
-pub(in crate::store::postgres) async fn reopen(
-    transaction: &mut Transaction<'_, Postgres>,
-    target: i64,
-    scan: &StoredScan,
-    evaluation: i64,
-    evidence: &crate::store::lifecycle::EvaluationEvidence<'_>,
-) -> Result<()> {
-    crate::store::remediation::reopen_guarded!(
-        transaction,
-        target,
-        scan,
-        evaluation,
-        evidence.grype_rollbacks,
-        "history.package_key, occurrence.advisory_id",
-        "$2",
-        "$1",
-        "$1"
-    );
-    let matches = evidence.matches;
-    if !can_reopen(scan, matches) {
-        return Ok(());
-    }
-    let active = sqlx::query_as::<_, (i64, String, String)>(ACTIVE_SQL)
-        .bind(target)
-        .bind(scan.id)
-        .bind(&scan.provider)
-        .fetch_all(&mut **transaction)
-        .await?;
-    if active.is_empty() {
-        return Ok(());
-    }
-    let regressed = regressed_matches(&scan.provider, matches);
-    for (id, key, advisory) in active {
-        if let Some(purls) = regressed.get(&(key, advisory.as_str())) {
-            reopen_episode(transaction, id, evaluation, purls).await?;
-        }
-    }
-    Ok(())
-}
+crate::store::remediation::reopen_episodes!(
+    Postgres,
+    ACTIVE_SQL,
+    as_str,
+    "history.package_key, occurrence.advisory_id",
+    "$2",
+    "$1"
+);
 
 async fn reopen_episode(
     connection: &mut PgConnection,

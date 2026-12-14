@@ -159,12 +159,8 @@ fn source_client(source: &str) -> Result<Client> {
         headers.insert(AUTHORIZATION, value);
     }
 
-    Ok(Client::builder()
+    Ok(crate::input::https_client(Duration::from_secs(30))
         .default_headers(headers)
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
         .user_agent(concat!(
             "ase/",
             env!("CARGO_PKG_VERSION"),

@@ -66,26 +66,23 @@ pub(crate) async fn confirmed(
     target: i64,
     scan: &super::StoredScan,
 ) -> ConfirmedExposure {
-    macro_rules! count {
-        ($db:expr) => {{
-            let mut sql = QueryBuilder::new("SELECT COUNT(*) FROM (SELECT DISTINCT o.target_id ");
-            sql.push(OCCURRENCES).push_bind(advisory).push(" AND (").push(CLASSIFICATION)
-                .push(") = 'observed_on_selection' AND EXISTS (SELECT 1 FROM inventory_observations p WHERE p.id=s.observation_id AND p.context='deployed')");
-            if scan.provenance.context == "deployed" {
-                sql.push(" UNION SELECT t.id FROM targets t WHERE t.id=").push_bind(target)
-                    .push(" AND NOT EXISTS (SELECT 1 ").push(OCCURRENCES).push_bind(advisory)
-                    .push(" AND o.target_id=").push_bind(target)
-                    .push(" AND r.id IS NOT NULL AND r.reopened_evaluation_id IS NULL)");
-            }
-            sql.push(") AS confirmed_projects");
-            sql.build_query_scalar::<i64>().fetch_one(&$db.pool).await
-        }};
-    }
-    let count = match store {
-        AdvisoryStore::Sqlite(db) => count!(db),
-        AdvisoryStore::Postgres(db) => count!(db),
-        AdvisoryStore::Mysql(db) => count!(db),
-    };
+    let count = with_store!(store, db, {
+        let mut sql = QueryBuilder::new("SELECT COUNT(*) FROM (SELECT DISTINCT o.target_id ");
+        sql.push(OCCURRENCES).push_bind(advisory).push(" AND (").push(CLASSIFICATION)
+            .push(") = 'observed_on_selection' AND EXISTS (SELECT 1 FROM inventory_observations p WHERE p.id=s.observation_id AND p.context='deployed')");
+        if scan.provenance.context == "deployed" {
+            sql.push(" UNION SELECT t.id FROM targets t WHERE t.id=")
+                .push_bind(target)
+                .push(" AND NOT EXISTS (SELECT 1 ")
+                .push(OCCURRENCES)
+                .push_bind(advisory)
+                .push(" AND o.target_id=")
+                .push_bind(target)
+                .push(" AND r.id IS NOT NULL AND r.reopened_evaluation_id IS NULL)");
+        }
+        sql.push(") AS confirmed_projects");
+        sql.build_query_scalar::<i64>().fetch_one(&db.pool).await
+    });
     let minimum = count.ok().and_then(|n| u64::try_from(n).ok());
     ConfirmedExposure {
         minimum,
@@ -139,9 +136,7 @@ pub async fn report(
         AdvisoryStore::Mysql(db) => read!(db, "CONVERT(o.purl USING utf8mb4) AS purl, CONVERT(o.provider USING utf8mb4) AS provider,
             DATE_FORMAT(COALESCE(reopened.evaluated_at, initial_eval.evaluated_at), '%Y-%m-%dT%H:%i:%s.%fZ') AS started"),
     };
-    let more = rows.len() > 100;
-    rows.truncate(100);
-    let next = rows.last().filter(|_| more).map(|r| r.id);
+    let next = super::page_cursor(&mut rows, 100, |row| row.id);
     let now: DateTime<Utc> = SystemTime::now().into();
     let mut findings = Vec::new();
     for row in rows {

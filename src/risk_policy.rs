@@ -177,15 +177,14 @@ fn verify_vex(
         .as_deref()
         .filter(|id| crate::intelligence::is_cve(id))
         .context("VEX policy requires an exact CVE")?;
-    ensure!(
-        signature.len() == 128 && signature.bytes().all(|b| b.is_ascii_hexdigit()),
-        "supply a 64-byte hexadecimal VEX signature"
-    );
-    let signature = (0..128)
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&signature[i..i + 2], 16))
-        .collect::<Result<Vec<_>, _>>()?;
-    let signer = crate::vex::authenticate(document.as_bytes(), &publisher.public_key, &signature)?;
+    let mut decoded_signature = [0; 64];
+    hex::decode_to_slice(signature, &mut decoded_signature)
+        .map_err(|_| anyhow::anyhow!("supply a 64-byte hexadecimal VEX signature"))?;
+    let signer = crate::vex::authenticate(
+        document.as_bytes(),
+        &publisher.public_key,
+        &decoded_signature,
+    )?;
     let evidence = crate::vex::evaluate(&inventory.inventory, document.as_bytes(), advisory)?;
     let product: packageurl::PackageUrl<'_> = publisher.product_purl.parse()?;
     let package: packageurl::PackageUrl<'_> = package_purl.parse()?;
@@ -196,12 +195,8 @@ fn verify_vex(
     let package_id = package.to_string();
     let product_id = product.to_string();
     let go_matches = ctx.go_component.as_ref().is_none_or(|g| {
-        let module = match package.namespace() {
-            Some(ns) => format!("{ns}/{}", package.name()),
-            None => package.name().to_owned(),
-        };
         package.ty() == "golang"
-            && module == g.module
+            && crate::inventory::qualified_name(&package) == g.module
             && package.version() == Some(g.version.as_str())
     });
     let mut states = std::collections::BTreeSet::new();
@@ -573,13 +568,9 @@ impl Activation {
                         && package.subpath().is_none(),
                     "Go report does not identify this OSV advisory and Go package"
                 );
-                let module = package.namespace().map_or_else(
-                    || package.name().to_owned(),
-                    |ns| format!("{ns}/{}", package.name()),
-                );
                 context.go_component = Some(GoComponent {
                     advisory: id.to_owned(),
-                    module,
+                    module: crate::inventory::qualified_name(&package).into_owned(),
                     version: version.to_owned(),
                 });
             }

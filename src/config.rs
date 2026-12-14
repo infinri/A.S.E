@@ -57,7 +57,7 @@ pub struct WorkerConfig {
     pub trusted_local_providers: bool,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct Database {
     driver: Driver,
@@ -66,24 +66,14 @@ struct Database {
     mysql: Option<ServerDatabaseConfig>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Driver {
+    #[default]
     Sqlite,
     Postgresql,
     Mysql,
     Mariadb,
-}
-
-impl Default for Database {
-    fn default() -> Self {
-        Self {
-            driver: Driver::Sqlite,
-            path: None,
-            postgresql: None,
-            mysql: None,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -203,6 +193,10 @@ impl Config {
             );
         }
         Ok(config)
+    }
+
+    pub fn is_sqlite(&self) -> bool {
+        self.database.driver == Driver::Sqlite
     }
 
     pub fn database_path(&self) -> &Path {

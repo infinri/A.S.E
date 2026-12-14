@@ -54,7 +54,7 @@ fn provider_inputs(
 }
 
 pub fn osv_eligibility(inventory: Inventory) -> Value {
-    let (_, coverage) = provider_inputs(inventory, &crate::providers::Osv);
+    let (_, coverage) = provider_inputs(inventory, &crate::osv::Osv);
     let eligible = coverage.package_queries;
     json!({
         "status": if eligible == 0 {

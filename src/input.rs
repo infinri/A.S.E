@@ -101,6 +101,14 @@ fn hash_stream(
     Ok((total, hex::encode(hash.finalize())))
 }
 
+pub(crate) fn https_client(timeout: std::time::Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(timeout)
+}
+
 pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
     limit: usize,

@@ -81,9 +81,7 @@ pub async fn execute<'a>(
             let mut rows = store
                 .exception_history(target, occurrence, after, limit)
                 .await?;
-            let has_next = rows.len() > usize::from(limit);
-            rows.truncate(usize::from(limit));
-            let next_after = rows.last().filter(|_| has_next).map(|row| row.id);
+            let next_after = super::page_cursor(&mut rows, usize::from(limit), |row| row.id);
             Ok(
                 json!({ "target": target, "occurrence": occurrence, "exceptions": rows, "next_after": next_after }),
             )
