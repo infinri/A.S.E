@@ -393,19 +393,14 @@ pub(crate) enum CatalogPage<'a> {
     },
 }
 
-pub(crate) async fn catalog<'a>(
-    source: &'a str,
+pub(crate) async fn organization_catalog(
+    source: &str,
     page: u32,
-    after_tag: Option<&'a str>,
     include_subgroups: bool,
-) -> Result<CatalogPage<'a>> {
+) -> Result<(Vec<String>, Option<u32>)> {
     ensure!(
         !include_subgroups || source.starts_with("gitlab:"),
         "--include-subgroups requires a GitLab group"
-    );
-    ensure!(
-        after_tag.is_none() || source.starts_with("container:"),
-        "--after-tag requires an OCI registry"
     );
     let client = source_client(source)?;
     let authenticated = std::env::var_os("ASE_SOURCE_BEARER_TOKEN").is_some();
@@ -490,7 +485,26 @@ pub(crate) async fn catalog<'a>(
             sources.push(format!("gitlab:{namespace}/{project}"));
         }
         (sources, next_page)
-    } else if let Some(image) = source.strip_prefix("container:") {
+    } else {
+        bail!(
+            "use github:ORGANIZATION, gitlab:GROUP, bitbucket:WORKSPACE, azure:ORGANIZATION[/PROJECT], or container:docker.io/NAMESPACE/REPOSITORY"
+        )
+    };
+    Ok((sources, next_page))
+}
+
+pub(crate) async fn catalog<'a>(
+    source: &'a str,
+    page: u32,
+    after_tag: Option<&'a str>,
+) -> Result<CatalogPage<'a>> {
+    ensure!(
+        after_tag.is_none() || source.starts_with("container:"),
+        "--after-tag requires an OCI registry"
+    );
+    let (sources, next_page) = if let Some(image) = source.strip_prefix("container:") {
+        let client = source_client(source)?;
+        let authenticated = std::env::var_os("ASE_SOURCE_BEARER_TOKEN").is_some();
         let reference: Reference = image.parse().context("invalid OCI repository")?;
         if reference.registry() != "docker.io" || authenticated || after_tag.is_some() {
             ensure!(page == 1, "use --after-tag for OCI registry continuation");
@@ -541,9 +555,7 @@ pub(crate) async fn catalog<'a>(
         }
         (images, tags.next.map(|_| page + 1))
     } else {
-        bail!(
-            "use github:ORGANIZATION, gitlab:GROUP, bitbucket:WORKSPACE, azure:ORGANIZATION[/PROJECT], or container:docker.io/NAMESPACE/REPOSITORY"
-        )
+        organization_catalog(source, page, false).await?
     };
     Ok(CatalogPage::Numbered {
         next_page,

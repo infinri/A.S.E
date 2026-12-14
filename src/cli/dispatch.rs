@@ -174,9 +174,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
             if resolve_digest {
                 return print_json(&discovery_sources::resolve_image(&source).await?);
             }
-            print_json(
-                &discovery_sources::catalog(&source, page, after_tag.as_deref(), false).await?,
-            )
+            print_json(&discovery_sources::catalog(&source, page, after_tag.as_deref()).await?)
         }
         Command::Prioritize(PrioritizeArgs {
             cvss,
