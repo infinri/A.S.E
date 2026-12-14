@@ -30,7 +30,7 @@ pub struct CveSignals {
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SourceState {
+enum SourceState {
     #[default]
     NotRequested,
     Available,
@@ -39,22 +39,22 @@ pub enum SourceState {
 }
 
 #[derive(Debug, Default, Serialize)]
-pub struct SourceStatus {
-    pub state: SourceState,
-    pub endpoint: Option<&'static str>,
-    pub requested_cves: usize,
-    pub covered_cves: usize,
-    pub matched_cves: usize,
-    pub checked_at_unix_seconds: Option<u64>,
-    pub published_dates: Vec<String>,
-    pub dataset_version: Option<String>,
-    pub issues: Vec<String>,
+struct SourceStatus {
+    state: SourceState,
+    endpoint: Option<&'static str>,
+    requested_cves: usize,
+    covered_cves: usize,
+    matched_cves: usize,
+    checked_at_unix_seconds: Option<u64>,
+    published_dates: Vec<String>,
+    dataset_version: Option<String>,
+    issues: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct Intelligence {
-    pub cisa_kev: SourceStatus,
-    pub first_epss: SourceStatus,
+    cisa_kev: SourceStatus,
+    first_epss: SourceStatus,
     signals: BTreeMap<String, CveSignals>,
 }
 

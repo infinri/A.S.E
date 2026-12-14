@@ -15,7 +15,6 @@ const EXECUTABLE_LIMIT: u64 = 128 * 1024 * 1024;
 const TAR_LIMIT: u64 = 160 * 1024 * 1024;
 const COPY_LIMIT: Duration = Duration::from_secs(180);
 
-#[derive(Clone, Copy)]
 enum ArchiveKind {
     TarGz,
     Zip,
@@ -153,16 +152,18 @@ pub async fn install(
         "choose a local archive or authorize download"
     );
     let release = release(provider, std::env::consts::OS, std::env::consts::ARCH)?;
-    let downloaded = if archive.is_none() {
-        Some(download(&release).await?)
-    } else {
-        None
+    enum ArchiveSource {
+        Local(PathBuf),
+        Downloaded(File),
+    }
+    let source = match archive {
+        Some(path) => ArchiveSource::Local(path),
+        None => ArchiveSource::Downloaded(download(&release).await?),
     };
     tokio::task::spawn_blocking(move || {
-        let file = match (archive, downloaded) {
-            (Some(path), None) => stage_local_archive(&path)?,
-            (None, Some(file)) => file,
-            _ => unreachable!("installation selects one archive source"),
+        let file = match source {
+            ArchiveSource::Local(path) => stage_local_archive(&path)?,
+            ArchiveSource::Downloaded(file) => file,
         };
         publish(&release, &directory, file)
     })
