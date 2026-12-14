@@ -1,6 +1,84 @@
 /* Verify the authenticated local deployment receipt through the dashboard controls. */
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+async function receiptNavigation() {
+  const nodes = new Map(), pending = new Map();
+  function element() {
+    return {
+      children: [],
+      handlers: {},
+      addEventListener(type, handler) { this.handlers[type] = handler; },
+      append(value) { this.children.push(value); },
+      replaceChildren() { this.children.length = 0; },
+      elements: {owner: {addEventListener() {}}, remove: {addEventListener() {}}},
+    };
+  }
+  function getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  }
+  const document = {getElementById, createDocumentFragment: element};
+  const context = vm.createContext({
+    document, URLSearchParams, location: {search: "?sso=1"},
+    fetch(url, options) {
+      assert.equal(options.headers.Authorization, undefined);
+      if (url === "/api/session") return Promise.resolve({status: 503, ok: false});
+      return new Promise(resolve => pending.set(url, [...(pending.get(url) ?? []), resolve]));
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../dashboard/app.js"), "utf8"), context);
+  // Record the production request handlers' render calls without a browser.
+  vm.runInContext(`
+    table = (panel, heading) => panel.append(heading);
+    evidence = () => {};
+    button = () => {};
+  `, context);
+  const respond = (url, status, json, requestIndex = 0) => {
+    assert(pending.get(url)?.length, "expected request " + url);
+    const [resolve] = pending.get(url).splice(requestIndex, 1);
+    resolve({status, ok: status < 400, json: async () => json});
+  };
+
+  const controls = getElementById("behaviorLoad"), status = getElementById("status");
+  const listUrl = "/api/package-behavior?after=0";
+  await new Promise(setImmediate); // Settle the automatic SSO session request first.
+  status.textContent = "";
+  controls.handlers.click();
+  respond(listUrl, 502);
+  await new Promise(setImmediate);
+  assert.equal(status.textContent, "Request failed (HTTP 502).");
+
+  const olderList = vm.runInContext("listBehavior()", context);
+  const newerList = vm.runInContext("listBehavior()", context);
+  respond(listUrl, 200, {evidence: [], next_after: null}, 1);
+  assert.equal(await newerList, true);
+  respond(listUrl, 200, {evidence: [], next_after: 5});
+  assert.equal(await olderList, false);
+  assert.deepEqual(getElementById("behaviorList").children, ["Saved receipts"]);
+
+  const older = vm.runInContext("showBehavior(1)", context);
+  const newer = vm.runInContext("showBehavior(2)", context);
+  const report = purl => ({
+    receipt: {purl}, policy: {}, correlation: {targets: [], next_after_target: null},
+    events: [], next_after_event: null, related_receipts: [], deliveries: [],
+  });
+  const detailUrl = id => "/api/package-behavior/" + id + "?after_target=0&after_event=0";
+  respond(detailUrl(2), 200, report("pkg:npm/newer@1.0.0"));
+  await newer;
+  respond(detailUrl(1), 200, report("pkg:npm/older@1.0.0"));
+  await older;
+  const headings = getElementById("behaviorDetail").children;
+  assert.equal(headings[0], "pkg:npm/newer@1.0.0");
+  assert(!headings.includes("pkg:npm/older@1.0.0"));
+  await vm.runInContext("refresh()", context);
+  assert.equal(getElementById("behaviorControls").hidden, true);
+  assert.deepEqual(getElementById("behaviorDetail").children, []);
+  assert.deepEqual(getElementById("behaviorList").children, []);
+  console.log("Dashboard receipt requests kept the newest results and reported SSO errors.");
+}
 
 async function main() {
   const [address, target, advisory, purl, expected] = process.argv.slice(2);
@@ -9,6 +87,7 @@ async function main() {
   assert.equal(origin.protocol, "http:");
   assert.equal(origin.hostname, "127.0.0.1");
   assert(token && target && advisory && purl && expected, "expected URL, target, advisory, purl, status and a fixture token");
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({
     ...(process.env.ASE_CHROMIUM ? { executablePath: process.env.ASE_CHROMIUM } : {}),
   });
@@ -52,4 +131,5 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+const qualify = process.argv[2] === "--receipt-navigation" ? receiptNavigation : main;
+qualify().catch(error => { console.error(error); process.exitCode = 1; });

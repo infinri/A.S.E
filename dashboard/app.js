@@ -8,6 +8,7 @@ function reachabilityRoute(purl) {
 let role = "";
 const el = id => document.getElementById(id);
 let token = "", generation = 0, profileSettings = null;
+let behaviorListRequest = 0, behaviorDetailRequest = 0;
 async function api(path, options = {}) {
   const response = await fetch("/api/" + path, {...options, headers: {...options.headers, ...(token ? {Authorization: "Bearer " + token} : {})}});
   if (options.allowMissing && response.status === 404) return null;
@@ -431,13 +432,14 @@ async function refresh(selected) {
   const current = ++generation;
   el("status").textContent = "Loading monitoring data…";
   el("detail").replaceChildren(); el("health").replaceChildren(); el("target").replaceChildren();
+  el("behaviorControls").hidden = true;
+  el("behaviorList").replaceChildren();
+  el("behaviorDetail").replaceChildren();
   try {
     const session = await api("session");
     if (current !== generation) return;
     role = session.role;
     const limited = role === "project_auditor";
-    el("behaviorControls").hidden = limited;
-    el("behaviorImport").hidden = role !== "operator";
     const [health, targets, settings] = await Promise.all([
       limited ? null : api("health"),
       limited ? session.targets.map(id => ({id, name:"Target " + id})) : api("targets"),
@@ -445,6 +447,8 @@ async function refresh(selected) {
     ]);
     if (current !== generation) return;
     el("workspace").hidden = false; el("login").hidden = true;
+    el("behaviorControls").hidden = limited;
+    el("behaviorImport").hidden = role !== "operator";
     el("health").previousElementSibling.hidden = limited;
     el("inventoryPolicyControls").hidden = true;
     el("registerForm").closest("details").hidden = role !== "operator";
@@ -549,7 +553,7 @@ el("riskForm").addEventListener("submit", async event => {
   finally { control.disabled = false; }
 });
 
-function behaviorReview(panel, id, current) {
+function behaviorReview(panel, id) {
   const form = document.createElement("form");
   const label = document.createElement("label"), action = document.createElement("select");
   label.textContent = "Decision";
@@ -580,23 +584,29 @@ function behaviorReview(panel, id, current) {
   form.append(label, reasonLabel, durationLabel, save);
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    const current = generation, request = behaviorDetailRequest;
+    const isCurrent = () => form.isConnected && current === generation && request === behaviorDetailRequest;
     save.disabled = true;
     const input = {action:action.value, reason:reason.value};
     if (!duration.disabled) input.for_seconds = Number(duration.value) * 3600;
     try {
       await postJson("package-behavior/" + id + "/review", input);
-      if (generation === current) await showBehavior(id);
+      if (isCurrent()) await showBehavior(id);
     } catch (error) {
-      if (generation === current) el("status").textContent = error.message;
+      if (isCurrent()) el("status").textContent = error.message;
     } finally { save.disabled = false; }
   });
   panel.append(form);
 }
 async function showBehavior(id, afterTarget = 0, afterEvent = 0) {
-  const current = generation;
+  const current = generation, request = ++behaviorDetailRequest;
+  const isCurrent = () => current === generation && request === behaviorDetailRequest;
   const report = await api("package-behavior/" + id + "?" +
-    new URLSearchParams({after_target:afterTarget, after_event:afterEvent}));
-  if (current !== generation) return;
+    new URLSearchParams({after_target:afterTarget, after_event:afterEvent})).catch(error => {
+      if (isCurrent()) el("status").textContent = error.message;
+      return null;
+    });
+  if (!report || !isCurrent()) return;
   const panel = el("behaviorDetail");
   panel.replaceChildren();
   table(panel, report.receipt.purl, ["Provider", "Priority", "Maliciousness", "Matching targets", "Deployed targets"], [[
@@ -629,18 +639,26 @@ async function showBehavior(id, afterTarget = 0, afterEvent = 0) {
   table(panel, "Notification deliveries", ["Target", "Destination", "State", "Attempts"],
     report.deliveries.map(item => [item.target_id, item.destination, item.state, item.attempts]));
   if (role === "operator") {
-    behaviorReview(panel, id, current);
+    behaviorReview(panel, id);
     if (report.policy.route_preview.some(route => route.eligible_destinations.length)) {
-      button(panel, "Queue notifications for these targets", async () => {
+      button(panel, "Queue notifications for these targets", async control => {
+        const current = generation, request = behaviorDetailRequest;
         await api("package-behavior/" + id + "/notifications?after_target=" + afterTarget, {method:"POST"});
-        if (current === generation) await showBehavior(id, afterTarget, afterEvent);
+        if (control.isConnected && current === generation && request === behaviorDetailRequest) {
+          await showBehavior(id, afterTarget, afterEvent);
+        }
       });
     }
   }
 }
 async function listBehavior(after = 0) {
-  const current = generation, page = await api("package-behavior?after=" + after);
-  if (current !== generation) return;
+  const current = generation, request = ++behaviorListRequest;
+  const isCurrent = () => current === generation && request === behaviorListRequest;
+  const page = await api("package-behavior?after=" + after).catch(error => {
+    if (isCurrent()) el("status").textContent = error.message;
+    return null;
+  });
+  if (!page || !isCurrent()) return false;
   const panel = el("behaviorList");
   if (!after) panel.replaceChildren();
   table(panel, "Saved receipts", ["Package release", "Provider"], page.evidence.map(row => {
@@ -649,17 +667,18 @@ async function listBehavior(after = 0) {
   }));
   if (page.next_after !== null) {
     button(panel, "More saved receipts", async control => {
-      await listBehavior(page.next_after);
-      control.remove();
+      if (await listBehavior(page.next_after)) control.remove();
     });
   }
+  return true;
 }
 el("behaviorLoad").addEventListener("click", () => {
-  listBehavior().catch(error => { if (token) el("status").textContent = error.message; });
+  listBehavior();
 });
 el("behaviorImport").addEventListener("submit", async event => {
   event.preventDefault();
-  const current = generation, form = event.currentTarget, save = form.querySelector("button");
+  const current = generation, detailRequest = behaviorDetailRequest;
+  const form = event.currentTarget, save = form.querySelector("button");
   const {purl, provider, receipt} = form.elements;
   save.disabled = true;
   try {
@@ -667,7 +686,7 @@ el("behaviorImport").addEventListener("submit", async event => {
       {method:"POST", body:receipt.files[0]});
     if (current === generation) {
       await listBehavior();
-      await showBehavior(evidence.id);
+      if (current === generation && detailRequest === behaviorDetailRequest) await showBehavior(evidence.id);
     }
   } catch (error) {
     if (current === generation) el("status").textContent = error.message;
