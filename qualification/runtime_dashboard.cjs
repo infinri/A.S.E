@@ -9,6 +9,7 @@ async function receiptNavigation() {
   function element() {
     return {
       children: [],
+      reset() {},
       handlers: {},
       addEventListener(type, handler) { this.handlers[type] = handler; },
       append(value) { this.children.push(value); },
@@ -100,6 +101,15 @@ async function receiptNavigation() {
   respond(policyUrl, 200, {passed: true});
   await active;
   assert.match(getElementById("inventoryPolicyResult").textContent, /"passed": true/);
+  let redirect;
+  context.location.assign = path => { redirect = path; };
+  const signedOut = submitPolicy();
+  getElementById("disconnect").handlers.click();
+  assert.equal(redirect, "/oauth2/sign_out?rd=/oauth2/sign_in");
+  fileRead("{}");
+  await new Promise(setImmediate);
+  assert.equal(pending.get(policyUrl).length, 0, "policy file submitted after sign-out");
+  await signedOut;
   console.log("Dashboard receipt requests kept the newest results and reported SSO errors.");
 }
 

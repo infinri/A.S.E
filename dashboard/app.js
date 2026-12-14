@@ -502,11 +502,24 @@ if (gatewaySession) {
 el("login").addEventListener("submit", event => {event.preventDefault(); token = el("token").value; el("token").value = ""; refresh();});
 el("refresh").addEventListener("click", () => refresh(el("target").value || undefined));
 el("target").addEventListener("change", detail);
-el("disconnect").addEventListener("click", () => {el("behaviorImport").reset(); el("inventoryPolicyForm").reset(); el("inventoryPolicyResult").textContent = "";
-if (gatewaySession) {
-  location.assign("/oauth2/sign_out?rd=/oauth2/sign_in");
-  return;
-} token = ""; generation++; showProfile(null); el("routeForm").reset(); el("registerForm").reset(); el("riskForm").reset(); el("riskResult").textContent = ""; el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health","behaviorList","behaviorDetail"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
+el("disconnect").addEventListener("click", () => {
+  generation++;
+  el("behaviorImport").reset();
+  el("inventoryPolicyForm").reset();
+  el("inventoryPolicyResult").textContent = "";
+  if (gatewaySession) {
+    location.assign("/oauth2/sign_out?rd=/oauth2/sign_in");
+    return;
+  }
+  token = "";
+  showProfile(null);
+  for (const id of ["routeForm","registerForm","riskForm"]) el(id).reset();
+  el("riskResult").textContent = "";
+  el("workspace").hidden = true;
+  el("login").hidden = false;
+  for (const id of ["detail","target","health","behaviorList","behaviorDetail"]) el(id).replaceChildren();
+  el("status").textContent = "Disconnected.";
+});
 
 el("importForm").addEventListener("submit", async event => {
   event.preventDefault();
