@@ -20,7 +20,7 @@ use crate::{
     inventory_policy, java_reachability, notify, onboarding,
     osv::Osv,
     package_observations, priority, profile,
-    provider_setup::{self, LocalProvider},
+    provider_setup::LocalProvider,
     reachability, reachability_osv, reachability_semgrep, remediation, remediation_plan, renovate,
     risk_policy, runtime, scan,
     schedule::{self, ScheduleCommand},
@@ -354,10 +354,7 @@ async fn run_with_config(
         })
     ) {
         for provider in [LocalProvider::Syft, LocalProvider::Grype] {
-            config
-                .providers
-                .execute(provider_setup::ProviderCommand::Verify { provider })
-                .await?;
+            config.providers.verify_configured(provider).await?;
         }
     }
     if let Command::Provider { command } = command {

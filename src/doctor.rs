@@ -12,7 +12,7 @@ use sqlx::migrate::{Migrate, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use crate::config::Config;
-use crate::provider_setup::{LocalProvider, ProviderCommand};
+use crate::provider_setup::LocalProvider;
 use crate::store::{self, mysql, postgres};
 
 #[derive(Serialize)]
@@ -127,11 +127,7 @@ pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
         let check = if config.providers.configured_executable(provider).is_none() {
             json!({"status": "unconfigured"})
         } else {
-            match config
-                .providers
-                .execute(ProviderCommand::Verify { provider })
-                .await
-            {
+            match config.providers.verify_configured(provider).await {
                 Ok(evidence) => json!({"status": "verified", "evidence": evidence}),
                 Err(_) => {
                     checks_passed = false;

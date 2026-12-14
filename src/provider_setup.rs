@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{discovery, grype};
@@ -70,6 +70,13 @@ struct GrypeSetup {
     db_cache: PathBuf,
 }
 
+#[derive(Serialize)]
+pub(crate) struct Verification {
+    provider: &'static str,
+    sha256_verified: bool,
+    grype_cache_layout_checked: bool,
+}
+
 impl LocalProviders {
     pub(crate) fn binary_signature_launcher(&self) -> Option<(&Path, &str)> {
         self.cve_binary_tool
@@ -112,6 +119,32 @@ impl LocalProviders {
             .context("configure providers.grype.db_cache or pass --grype-db-cache")
     }
 
+    pub(crate) async fn verify_configured(&self, provider: LocalProvider) -> Result<Verification> {
+        let name = provider.name();
+        let (path, expected) = self
+            .configured_executable(provider)
+            .with_context(|| format!("set [providers.{name}] in the file passed with --config"))?;
+        let path = path.to_owned();
+        let expected = expected.to_owned();
+        let cache = match provider {
+            LocalProvider::Syft => None,
+            LocalProvider::Grype => Some(self.grype_cache(None)?.to_owned()),
+        };
+        tokio::task::spawn_blocking(move || {
+            discovery::verify_provider(&path, &expected, name)?;
+            if let Some(cache) = cache {
+                grype::resolve_cache(&cache)?;
+            }
+            Ok(Verification {
+                provider: name,
+                sha256_verified: true,
+                grype_cache_layout_checked: matches!(provider, LocalProvider::Grype),
+            })
+        })
+        .await
+        .context("checking local provider")?
+    }
+
     pub async fn execute(&self, command: ProviderCommand) -> Result<Value> {
         match command {
             ProviderCommand::List => Ok(json!({
@@ -128,29 +161,7 @@ impl LocalProviders {
                 crate::provider_install::install(provider, directory, archive, allow_download).await
             }
             ProviderCommand::Verify { provider } => {
-                let name = provider.name();
-                let (path, expected) = self.configured_executable(provider).with_context(|| {
-                    format!("set [providers.{name}] in the file passed with --config")
-                })?;
-                let path = path.to_owned();
-                let expected = expected.to_owned();
-                let cache = match provider {
-                    LocalProvider::Syft => None,
-                    LocalProvider::Grype => Some(self.grype_cache(None)?.to_owned()),
-                };
-                tokio::task::spawn_blocking(move || {
-                    discovery::verify_provider(&path, &expected, name)?;
-                    if let Some(cache) = cache {
-                        grype::resolve_cache(&cache)?;
-                    }
-                    Ok(json!({
-                        "provider": name,
-                        "sha256_verified": true,
-                        "grype_cache_layout_checked": matches!(provider, LocalProvider::Grype),
-                    }))
-                })
-                .await
-                .context("checking local provider")?
+                Ok(json!(self.verify_configured(provider).await?))
             }
         }
     }
