@@ -60,10 +60,7 @@ fn checksum<'a>(manifest: &'a [u8], filename: &str) -> Result<&'a str> {
     let mut expected = None;
     for row in std::str::from_utf8(manifest)?.lines() {
         let (hash, entry) = row.split_once(' ').context("invalid checksum entry")?;
-        ensure!(
-            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid SHA-256 entry"
-        );
+        ensure!(crate::input::is_sha256_hex(hash), "invalid SHA-256 entry");
         let name = entry
             .strip_prefix(' ')
             .or_else(|| entry.strip_prefix('*'))

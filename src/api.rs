@@ -1,3 +1,6 @@
+mod access;
+
+use access::{Principal, authorize, browser_headers, grants, session};
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddr},
@@ -9,16 +12,15 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, MatchedPath, Path, Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
-    middleware::{self, Next},
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{StatusCode, header},
+    middleware,
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
@@ -46,170 +48,11 @@ struct App {
     package_matches: package_behavior::MatchCache,
 }
 
-#[derive(Clone, serde::Serialize)]
-struct Session {
-    role: &'static str,
-    targets: Vec<i64>,
-}
-
-async fn grants(State(app): State<Shared>) -> ApiResult {
-    Ok(Json(
-        json!({"project_accounts":app.projects.iter().map(|p| p.grant()).collect::<Vec<_>>(),
-        "instance_auditor_enabled":app.auditor_hash.is_some()}),
-    ))
-}
-
-async fn session(Extension(session): Extension<Session>) -> Json<Session> {
-    Json(session)
-}
-
 type Shared = Arc<App>;
 type ApiResult<T = Value> = Result<Json<T>, StatusCode>;
 
 fn stored(_: anyhow::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
-}
-
-async fn authorize(State(app): State<Shared>, mut request: Request, next: Next) -> Response {
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    let Some(token) = token else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let digest = Sha256::digest(token.as_bytes());
-    let mut allowed = true;
-    let write = !matches!(
-        *request.method(),
-        axum::http::Method::GET | axum::http::Method::HEAD
-    );
-    let (principal, session) = if bool::from(app.token_hash.ct_eq(&digest)) {
-        (
-            "operator".to_owned(),
-            Session {
-                role: "operator",
-                targets: vec![],
-            },
-        )
-    } else if app
-        .auditor_hash
-        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)))
-    {
-        allowed = !write;
-        (
-            "auditor".to_owned(),
-            Session {
-                role: "auditor",
-                targets: vec![],
-            },
-        )
-    } else if let Some(gateway) = app.operator_gateway.as_ref().filter(|g| g.matches(&digest)) {
-        let Some(principal) = gateway.principal(request.headers()) else {
-            return StatusCode::FORBIDDEN.into_response();
-        };
-        allowed = !write || gateway.allows_write(request.headers());
-        (
-            principal,
-            Session {
-                role: "operator",
-                targets: vec![],
-            },
-        )
-    } else if let Some(project) = app.projects.iter().find(|account| account.matches(&digest)) {
-        allowed = !write && project.allows(request.uri().path());
-        (
-            format!("project:{}", project.name),
-            Session {
-                role: "project_auditor",
-                targets: project.target_ids(),
-            },
-        )
-    } else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    if !write && !allowed {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Ok(_permit) = app.requests.try_acquire() else {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    };
-    let store = app.db.advisory();
-    // Keep only the registered route template and an allowlisted verb for diagnostics.
-    let matched = request.extensions().get::<MatchedPath>().cloned();
-    let route = matched
-        .as_ref()
-        .map(MatchedPath::as_str)
-        .unwrap_or("unknown");
-    let method = match request.method().as_str() {
-        "GET" => "GET",
-        "HEAD" => "HEAD",
-        "POST" => "POST",
-        "PUT" => "PUT",
-        "PATCH" => "PATCH",
-        "DELETE" => "DELETE",
-        _ => "OTHER",
-    };
-    let intent = if write {
-        let ids = route
-            .split('/')
-            .rev()
-            .zip(request.uri().path().split('/').rev())
-            .filter_map(|(slot, raw)| {
-                let field = slot.strip_prefix('{')?.strip_suffix('}')?;
-                let id = raw.parse::<i64>().ok().filter(|id| *id > 0)?;
-                Some((field, id))
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        match store
-            .audit_intent(&principal, method, route, &json!(ids).to_string())
-            .await
-        {
-            Ok(id) => Some(id),
-            Err(_) => {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "A.S.E. API audit intent failed method={method} route={route} status=503"
-                );
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-        }
-    } else {
-        None
-    };
-    let result = if !allowed {
-        StatusCode::FORBIDDEN.into_response()
-    } else {
-        match current_config(&app).await {
-            Ok(config) => {
-                request.extensions_mut().insert(session);
-                request.extensions_mut().insert(Principal(principal));
-                request.extensions_mut().insert(config);
-                next.run(request).await
-            }
-            Err(status) => status.into_response(),
-        }
-    };
-    if result.status().is_server_error() {
-        let _ = writeln!(
-            std::io::stderr(),
-            "A.S.E. API failure method={method} route={route} status={} intent={intent:?}",
-            result.status().as_u16()
-        );
-    }
-    if let Some(id) = intent
-        && store
-            .audit_outcome(id, result.status().as_u16())
-            .await
-            .is_err()
-    {
-        let _ = writeln!(
-            std::io::stderr(),
-            "A.S.E. could not record HTTP outcome for API audit intent {id}"
-        );
-    }
-    result
 }
 
 async fn current_config(app: &Shared) -> Result<RequestConfig, StatusCode> {
@@ -437,9 +280,16 @@ async fn import(
         .components
         .len();
     let db = app.db.advisory();
-    db.target_source(target)
-        .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
+    db.target_source(target).await.map_err(|error| {
+        if matches!(
+            error.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::RowNotFound)
+        ) {
+            StatusCode::NOT_FOUND
+        } else {
+            stored(error)
+        }
+    })?;
     let snapshot = db
         .import_inventory(
             target,
@@ -626,9 +476,6 @@ async fn deliveries(
             .map_err(stored)?,
     ))
 }
-
-#[derive(Clone)]
-struct Principal(String);
 
 #[derive(Deserialize)]
 struct BehaviorImport {
@@ -857,15 +704,13 @@ pub async fn serve(
     let token = std::env::var("ASE_API_TOKEN")
         .context("set ASE_API_TOKEN to a random bearer token of at least 32 ASCII characters")?;
     ensure!(
-        (32..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
+        crate::input::is_api_token(&token),
         "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
     );
     let auditor_hash = match std::env::var("ASE_AUDITOR_TOKEN") {
         Ok(auditor) => {
             ensure!(
-                (32..=1024).contains(&auditor.len())
-                    && auditor.bytes().all(|b| b.is_ascii_graphic())
-                    && auditor != token,
+                crate::input::is_api_token(&auditor) && auditor != token,
                 "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
             );
             Some(Sha256::digest(auditor.as_bytes()).into())
@@ -1031,32 +876,4 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .nest("/api", api)
         .with_state(app)
         .layer(middleware::from_fn_with_state(hosts, browser_headers))
-}
-
-async fn browser_headers(
-    State(hosts): State<Arc<[String; 2]>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok());
-    if !hosts.iter().any(|allowed| Some(allowed.as_str()) == host) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let mut response = next.run(request).await;
-    let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        ),
-    );
-    response
 }

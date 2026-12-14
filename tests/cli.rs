@@ -2589,6 +2589,25 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["database"]["migration_ledger"], "current");
+    let missing = format!("{url}/api/targets/{}/inventory", i64::MAX);
+    let import_missing = || {
+        client
+            .post(&missing)
+            .bearer_auth(token)
+            .body(sbom("npm", "demo", "1.0"))
+    };
+    assert_eq!(import_missing().send().await.unwrap().status(), 404);
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("ase.db")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE targets RENAME COLUMN source TO unavailable_source")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(import_missing().send().await.unwrap().status(), 500);
+    pool.close().await;
     fs::write(
         dir.join("profile.toml"),
         "[database]\npath='different.db'\n",

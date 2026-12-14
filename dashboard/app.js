@@ -138,6 +138,84 @@ function dependencyGraph(container, target, snapshot, current) {
   }
   button(panel, "Explore dependency graph", () => draw({}));
 }
+function renderInventory(container, target, inventory, current) {
+  if (inventory) {
+    el("inventoryPolicyControls").hidden = role !== "operator";
+    const components = inventory.inventory.components;
+    const inventoryView = document.createElement("section"); container.append(inventoryView);
+    function inventoryPage(offset) {
+      inventoryView.replaceChildren();
+      const rows = components.slice(offset, offset + 50);
+      table(inventoryView, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"],
+        rows.map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
+      if (!offset && inventory.inventory.subject) rows.unshift(inventory.inventory.subject);
+      const identification = rows.filter(c => c.identification_evidence || c.syft_evidence || c.hashes ||
+        (c === inventory.inventory.subject && c.component_type === "file"))
+        .map(c => ({component: c.name, reference: c.bom_ref, identity_evidence: c.identification_evidence,
+          provider_evidence: c.syft_evidence, hashes: c.hashes, version: c.version}));
+      if (identification.length) evidence(inventoryView, "Component identification evidence", identification);
+      if (!offset && inventory.inventory.binary_identification) {
+        evidence(inventoryView, "Binary signature evidence", inventory.inventory.binary_identification);
+      }
+      if (offset > 0) button(inventoryView, "Previous components", () => inventoryPage(offset - 50));
+      if (offset + 50 < components.length) button(inventoryView, "Next components", () => inventoryPage(offset + 50));
+    }
+    inventoryPage(0);
+    dependencyGraph(container, target, inventory.snapshot, current);
+  } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
+}
+function renderReachability(container, target, inventory, current) {
+  const packages = new Set();
+  let javaOnly = true;
+  if (inventory?.snapshot?.provenance?.context === "deployed") {
+    for (const {purl} of inventory.inventory.components) {
+      const route = reachabilityRoute(purl);
+      if (!route) continue;
+      packages.add(purl);
+      if (route !== "java-reachability") javaOnly = false;
+    }
+  }
+  if (packages.size) {
+    const java = document.createElement("details"), heading = document.createElement("summary");
+    heading.textContent = javaOnly ? "Java reachability" : "Function reachability";
+    const form = document.createElement("form"), advisory = document.createElement("input");
+    advisory.required = true;
+    advisory.maxLength = 128;
+    const advisoryLabel = document.createElement("label");
+    advisoryLabel.textContent = "Mapped advisory";
+    advisoryLabel.append(advisory);
+    const selectedPackage = document.createElement("select"), packageLabel = document.createElement("label");
+    packageLabel.textContent = javaOnly ? "Maven package" : "Deployed package";
+    java.addEventListener("toggle", () => {
+      const options = document.createDocumentFragment();
+      for (const purl of packages) options.append(new Option(purl));
+      selectedPackage.append(options);
+    }, {once:true});
+    packageLabel.append(selectedPackage);
+    const submit = document.createElement("button"), result = document.createElement("div");
+    submit.textContent = "Show reachability";
+    form.append(advisoryLabel, packageLabel, submit);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        const query = new URLSearchParams({advisory: advisory.value, purl: selectedPackage.value});
+        const report = await api("targets/" + target + "/" + reachabilityRoute(selectedPackage.value) + "?" + query);
+        if (current === generation) {
+          result.replaceChildren();
+          const status = report.report?.function_reachability?.status || report.function_reachability?.status;
+          evidence(result, "Method reachability · " + status, report);
+        }
+      } catch (error) {
+        if (current === generation) el("status").textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    java.append(heading, form, result);
+    container.append(java);
+  }
+}
 async function detail() {
   el("inventoryPolicyResult").textContent = "";
   const current = ++generation, target = el("target").value, container = el("detail");
@@ -150,80 +228,8 @@ async function detail() {
   try {
     const [life, schedule, inventory] = await Promise.all([api("targets/" + target + "/lifecycle"), role === "project_auditor" ? null : api("targets/" + target + "/schedule"), api("targets/" + target + "/inventory", {allowMissing:true})]);
     if (current !== generation) return;
-    if (inventory) {
-      el("inventoryPolicyControls").hidden = role !== "operator";
-      const components = inventory.inventory.components;
-      const inventoryView = document.createElement("section"); container.append(inventoryView);
-      function inventoryPage(offset) {
-        inventoryView.replaceChildren();
-        const rows = components.slice(offset, offset + 50);
-        table(inventoryView, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"],
-          rows.map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
-        if (!offset && inventory.inventory.subject) rows.unshift(inventory.inventory.subject);
-        const identification = rows.filter(c => c.identification_evidence || c.syft_evidence || c.hashes ||
-          (c === inventory.inventory.subject && c.component_type === "file"))
-          .map(c => ({component: c.name, reference: c.bom_ref, identity_evidence: c.identification_evidence,
-            provider_evidence: c.syft_evidence, hashes: c.hashes, version: c.version}));
-        if (identification.length) evidence(inventoryView, "Component identification evidence", identification);
-        if (!offset && inventory.inventory.binary_identification) {
-          evidence(inventoryView, "Binary signature evidence", inventory.inventory.binary_identification);
-        }
-        if (offset > 0) button(inventoryView, "Previous components", () => inventoryPage(offset - 50));
-        if (offset + 50 < components.length) button(inventoryView, "Next components", () => inventoryPage(offset + 50));
-      }
-      inventoryPage(0);
-      dependencyGraph(container, target, inventory.snapshot, current);
-    } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
-    const packages = new Set();
-    let javaOnly = true;
-    if (inventory?.snapshot?.provenance?.context === "deployed") {
-      for (const {purl} of inventory.inventory.components) {
-        const route = reachabilityRoute(purl);
-        if (!route) continue;
-        packages.add(purl);
-        if (route !== "java-reachability") javaOnly = false;
-      }
-    }
-    if (packages.size) {
-      const java = document.createElement("details"), heading = document.createElement("summary");
-      heading.textContent = javaOnly ? "Java reachability" : "Function reachability";
-      const form = document.createElement("form"), advisory = document.createElement("input");
-      advisory.required = true;
-      advisory.maxLength = 128;
-      const advisoryLabel = document.createElement("label");
-      advisoryLabel.textContent = "Mapped advisory";
-      advisoryLabel.append(advisory);
-      const selectedPackage = document.createElement("select"), packageLabel = document.createElement("label");
-      packageLabel.textContent = javaOnly ? "Maven package" : "Deployed package";
-      java.addEventListener("toggle", () => {
-        const options = document.createDocumentFragment();
-        for (const purl of packages) options.append(new Option(purl));
-        selectedPackage.append(options);
-      }, {once:true});
-      packageLabel.append(selectedPackage);
-      const submit = document.createElement("button"), result = document.createElement("div");
-      submit.textContent = "Show reachability";
-      form.append(advisoryLabel, packageLabel, submit);
-      form.addEventListener("submit", async event => {
-        event.preventDefault();
-        submit.disabled = true;
-        try {
-          const query = new URLSearchParams({advisory: advisory.value, purl: selectedPackage.value});
-          const report = await api("targets/" + target + "/" + reachabilityRoute(selectedPackage.value) + "?" + query);
-          if (current === generation) {
-            result.replaceChildren();
-            const status = report.report?.function_reachability?.status || report.function_reachability?.status;
-            evidence(result, "Method reachability · " + status, report);
-          }
-        } catch (error) {
-          if (current === generation) el("status").textContent = error.message;
-        } finally {
-          submit.disabled = false;
-        }
-      });
-      java.append(heading, form, result);
-      container.append(java);
-    }
+    renderInventory(container, target, inventory, current);
+    renderReachability(container, target, inventory, current);
     const findings = document.createElement("section"); container.append(findings);
     const history = document.createElement("section"); container.append(history);
     let historyRequest = 0;
@@ -423,6 +429,7 @@ el("inventoryPolicyForm").addEventListener("submit", async event => {
   control.disabled = true;
   try {
     const body = JSON.stringify({policy: await file.text(), as_of:form.elements.asOf.value, gate:form.elements.scope.value});
+    if (current !== generation) return;
     const report = await api("targets/" + target + "/inventory-policy", {method:"POST", headers:{"Content-Type":"application/json"}, body});
     if (current === generation) el("inventoryPolicyResult").textContent = JSON.stringify(report, null, 2);
   } catch (error) { if (current === generation) el("status").textContent = error.message; }
@@ -495,11 +502,24 @@ if (gatewaySession) {
 el("login").addEventListener("submit", event => {event.preventDefault(); token = el("token").value; el("token").value = ""; refresh();});
 el("refresh").addEventListener("click", () => refresh(el("target").value || undefined));
 el("target").addEventListener("change", detail);
-el("disconnect").addEventListener("click", () => {el("behaviorImport").reset(); el("inventoryPolicyForm").reset(); el("inventoryPolicyResult").textContent = "";
-if (gatewaySession) {
-  location.assign("/oauth2/sign_out?rd=/oauth2/sign_in");
-  return;
-} token = ""; generation++; showProfile(null); el("routeForm").reset(); el("registerForm").reset(); el("riskForm").reset(); el("riskResult").textContent = ""; el("workspace").hidden = true; el("login").hidden = false; for(const id of ["detail","target","health","behaviorList","behaviorDetail"]) el(id).replaceChildren(); el("status").textContent = "Disconnected.";});
+el("disconnect").addEventListener("click", () => {
+  generation++;
+  el("behaviorImport").reset();
+  el("inventoryPolicyForm").reset();
+  el("inventoryPolicyResult").textContent = "";
+  if (gatewaySession) {
+    location.assign("/oauth2/sign_out?rd=/oauth2/sign_in");
+    return;
+  }
+  token = "";
+  showProfile(null);
+  for (const id of ["routeForm","registerForm","riskForm"]) el(id).reset();
+  el("riskResult").textContent = "";
+  el("workspace").hidden = true;
+  el("login").hidden = false;
+  for (const id of ["detail","target","health","behaviorList","behaviorDetail"]) el(id).replaceChildren();
+  el("status").textContent = "Disconnected.";
+});
 
 el("importForm").addEventListener("submit", async event => {
   event.preventDefault();

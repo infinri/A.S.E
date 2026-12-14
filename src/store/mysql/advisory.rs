@@ -9,6 +9,8 @@ use crate::store::{
 };
 
 impl MysqlInventory {
+    crate::store::advisory::advisory_reads!("?");
+
     pub async fn latest_scan(
         &self,
         target: i64,
@@ -41,15 +43,6 @@ impl MysqlInventory {
         } else {
             Ok(None)
         }
-    }
-
-    pub async fn latest_osv_scan_id(&self, observation: i64) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar(
-            "SELECT max(id) FROM provider_scans WHERE observation_id = ? AND provider = 'OSV'",
-        )
-        .bind(observation)
-        .fetch_one(&self.pool)
-        .await?)
     }
 
     pub(crate) async fn record_current_scan(
@@ -104,15 +97,6 @@ impl MysqlInventory {
             i64::try_from(result.last_insert_id()).context("scan ID exceeds database range")?;
         transaction.commit().await?;
         Ok(id)
-    }
-
-    pub async fn evaluation_generation(&self, scan: i64) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = ?",
-        )
-        .bind(scan)
-        .fetch_one(&self.pool)
-        .await?)
     }
 
     pub async fn record_evaluation(

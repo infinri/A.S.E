@@ -1,0 +1,304 @@
+File	Responsibility	Class	Production nonblank lines	Audits completed	Findings	Resolution	Verification
+.dockerignore	Build or distribution configuration	Production	14	Inventory	n/a	n/a	n/a
+.github/ISSUE_TEMPLATE/bug_report.md	Contributor tooling	Excluded	n/a	Excluded	n/a	n/a	n/a
+.github/ISSUE_TEMPLATE/feature_request.md	Contributor tooling	Excluded	n/a	Excluded	n/a	n/a	n/a
+.github/actionlint.yaml	CI configuration	Production	2	Inventory	n/a	n/a	n/a
+.github/pull_request_template.md	Contributor tooling	Excluded	n/a	Excluded	n/a	n/a	n/a
+.github/workflows/ase-scan.yml	CI configuration	Production	69	Inventory	n/a	n/a	n/a
+.github/workflows/compose-smoke.yml	CI configuration	Production	71	Inventory	n/a	n/a	n/a
+.github/workflows/database-contracts.yml	CI configuration	Production	39	Inventory	n/a	n/a	n/a
+.github/workflows/rust-rebuild.yml	CI configuration	Production	262	Inventory	n/a	n/a	n/a
+.gitignore	Contributor tooling	Excluded	n/a	Excluded	n/a	n/a	n/a
+CHANGELOG.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+CODE_OF_CONDUCT.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+CONTRIBUTING.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+Cargo.lock	Build or distribution configuration	Production	3071	Inventory	n/a	n/a	n/a
+Cargo.toml	Build or distribution configuration	Production	53	Inventory	n/a	n/a	n/a
+Dockerfile	Build or distribution configuration	Production	18	Inventory	n/a	n/a	n/a
+HANDBOOK.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+LICENSE	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+README.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+SECURITY.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+bench/compare.py	Benchmark harness	Excluded	n/a	Excluded	n/a	n/a	n/a
+bench/inventory.py	Benchmark harness	Excluded	n/a	Excluded	n/a	n/a	n/a
+bench/local-monitor.sh	Benchmark harness	Excluded	n/a	Excluded	n/a	n/a	n/a
+bench/mysql-monitor.sh	Benchmark harness	Excluded	n/a	Excluded	n/a	n/a	n/a
+bench/mysql_monitor.py	Benchmark harness	Excluded	n/a	Excluded	n/a	n/a	n/a
+bench/rustsec.py	Benchmark harness	Excluded	n/a	Excluded	n/a	n/a	n/a
+bin/ase-cve-binary-tool.py	Operator command	Production	91	Inventory	n/a	n/a	n/a
+bin/ase-export-evidence	Operator command	Production	12	Inventory	n/a	n/a	n/a
+bin/ase-run-renovate	Operator command	Production	12	Inventory	n/a	n/a	n/a
+bin/ase-sync-tickets	Operator command	Production	14	Inventory	n/a	n/a	n/a
+build.rs	Build or distribution configuration	Production	3	Inventory	n/a	n/a	n/a
+compose.yaml	Build or distribution configuration	Production	47	Inventory	n/a	n/a	n/a
+dashboard/app.css	Dashboard	Production	106	Inventory	n/a	n/a	n/a
+dashboard/app.js	Dashboard	Production	689	Inventory	n/a	n/a	n/a
+dashboard/index.html	Dashboard	Production	70	Inventory	n/a	n/a	n/a
+dashboard/infinri-mark.svg	Dashboard	Production	62	Inventory	n/a	n/a	n/a
+data/cisa-coordinator-2.0.3.tsv	Embedded reference data	Production	36	Inventory	n/a	n/a	n/a
+docs/README.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/assets/ase-v2-banner.webp	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/assets/ase-v2-dashboard.webp	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/assets/ase-v2-inventory.webp	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/assets/ase-v2-social.jpg	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/assets/ase-v2-thumbnail.webp	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/getting-started.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/operator-manual.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/binary-inventory.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/ci.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/competitors.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/correlation.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/database-outage.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/database-transfer.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/dependency-graph.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/development-testing.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/discovery-sources.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/engineering-completion.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/function-reachability.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/go-reachability.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/implementation.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/infinri-pilot.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/inventory-policy.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/local-providers.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/monitoring.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/mysql-inventory.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/native-function-providers.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/notifications.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/npm-php-runtime.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/oidc-gateway.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/operational-health.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/organization-deployment.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/package-behavior.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/postgresql-inventory.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/provider-provenance.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/quick-start.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/release.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/remediation.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/scheduling.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/semgrep-reachability.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/server-backup.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/server-benchmark.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/technology-coverage.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/v2-owner-acceptance.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/v3-risk-evidence.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/rebuild/validation.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/release-notes-v2.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+docs/security-operations.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+integrations/ci/gitlab.yml	Deployment integration	Production	11	Inventory	n/a	n/a	n/a
+integrations/oauth2-proxy-operator.yaml	Deployment integration	Production	48	Inventory	n/a	n/a	n/a
+integrations/oauth2-proxy.yaml	Deployment integration	Production	32	Inventory	n/a	n/a	n/a
+integrations/systemd/ase-org-api@.service	Deployment integration	Production	18	Inventory	n/a	n/a	n/a
+integrations/systemd/ase-org-worker@.service	Deployment integration	Production	18	Inventory	n/a	n/a	n/a
+migrations/0001_inventory.sql	SQLite migration 0001_inventory	Production	22	Inventory	n/a	n/a	n/a
+migrations/0002_provider_scans.sql	SQLite migration 0002_provider_scans	Production	8	Inventory	n/a	n/a	n/a
+migrations/0003_inventory_provenance.sql	SQLite migration 0003_inventory_provenance	Production	25	Inventory	n/a	n/a	n/a
+migrations/0004_advisory_lifecycle.sql	SQLite migration 0004_advisory_lifecycle	Production	20	Inventory	n/a	n/a	n/a
+migrations/0005_evaluation_schedules.sql	SQLite migration 0005_evaluation_schedules	Production	15	Inventory	n/a	n/a	n/a
+migrations/0006_schedule_rematch.sql	SQLite migration 0006_schedule_rematch	Production	4	Inventory	n/a	n/a	n/a
+migrations/0007_notification_outbox.sql	SQLite migration 0007_notification_outbox	Production	25	Inventory	n/a	n/a	n/a
+migrations/0008_notification_routing.sql	SQLite migration 0008_notification_routing	Production	9	Inventory	n/a	n/a	n/a
+migrations/0009_advisory_exceptions.sql	SQLite migration 0009_advisory_exceptions	Production	19	Inventory	n/a	n/a	n/a
+migrations/0010_verified_remediation.sql	SQLite migration 0010_verified_remediation	Production	14	Inventory	n/a	n/a	n/a
+migrations/0011_remediation_cross_check.sql	SQLite migration 0011_remediation_cross_check	Production	2	Inventory	n/a	n/a	n/a
+migrations/0012_scheduled_local_providers.sql	SQLite migration 0012_scheduled_local_providers	Production	4	Inventory	n/a	n/a	n/a
+migrations/0013_inventory_refresh_time.sql	SQLite migration 0013_inventory_refresh_time	Production	1	Inventory	n/a	n/a	n/a
+migrations/0014_api_audit.sql	SQLite migration 0014_api_audit	Production	10	Inventory	n/a	n/a	n/a
+migrations/0015_package_behavior.sql	SQLite migration 0015_package_behavior	Production	43	Inventory	n/a	n/a	n/a
+migrations/0016_java_reachability.sql	SQLite migration 0016_java_reachability	Production	9	Inventory	n/a	n/a	n/a
+migrations/0017_operational_lookup_indexes.sql	SQLite migration 0017_operational_lookup_indexes	Production	3	Inventory	n/a	n/a	n/a
+migrations/mysql/0001_inventory.sql	mysql migration 0001_inventory	Production	39	Inventory	n/a	n/a	n/a
+migrations/mysql/0002_advisory_evidence.sql	mysql migration 0002_advisory_evidence	Production	37	Inventory	n/a	n/a	n/a
+migrations/mysql/0003_advisory_exceptions.sql	mysql migration 0003_advisory_exceptions	Production	18	Inventory	n/a	n/a	n/a
+migrations/mysql/0004_evaluation_schedules.sql	mysql migration 0004_evaluation_schedules	Production	17	Inventory	n/a	n/a	n/a
+migrations/mysql/0005_notification_outbox.sql	mysql migration 0005_notification_outbox	Production	37	Inventory	n/a	n/a	n/a
+migrations/mysql/0006_verified_remediation.sql	mysql migration 0006_verified_remediation	Production	22	Inventory	n/a	n/a	n/a
+migrations/mysql/0007_remediation_cross_check.sql	mysql migration 0007_remediation_cross_check	Production	4	Inventory	n/a	n/a	n/a
+migrations/mysql/0008_scheduled_local_providers.sql	mysql migration 0008_scheduled_local_providers	Production	4	Inventory	n/a	n/a	n/a
+migrations/mysql/0009_inventory_refresh_time.sql	mysql migration 0009_inventory_refresh_time	Production	1	Inventory	n/a	n/a	n/a
+migrations/mysql/0010_api_audit.sql	mysql migration 0010_api_audit	Production	10	Inventory	n/a	n/a	n/a
+migrations/mysql/0011_package_behavior.sql	mysql migration 0011_package_behavior	Production	46	Inventory	n/a	n/a	n/a
+migrations/mysql/0012_java_reachability.sql	mysql migration 0012_java_reachability	Production	9	Inventory	n/a	n/a	n/a
+migrations/mysql/0013_operational_lookup_indexes.sql	mysql migration 0013_operational_lookup_indexes	Production	2	Inventory	n/a	n/a	n/a
+migrations/postgresql/0001_inventory.sql	postgresql migration 0001_inventory	Production	35	Inventory	n/a	n/a	n/a
+migrations/postgresql/0002_advisory_evidence.sql	postgresql migration 0002_advisory_evidence	Production	31	Inventory	n/a	n/a	n/a
+migrations/postgresql/0003_advisory_exceptions.sql	postgresql migration 0003_advisory_exceptions	Production	19	Inventory	n/a	n/a	n/a
+migrations/postgresql/0004_evaluation_schedules.sql	postgresql migration 0004_evaluation_schedules	Production	16	Inventory	n/a	n/a	n/a
+migrations/postgresql/0005_notification_outbox.sql	postgresql migration 0005_notification_outbox	Production	34	Inventory	n/a	n/a	n/a
+migrations/postgresql/0006_verified_remediation.sql	postgresql migration 0006_verified_remediation	Production	14	Inventory	n/a	n/a	n/a
+migrations/postgresql/0007_remediation_cross_check.sql	postgresql migration 0007_remediation_cross_check	Production	2	Inventory	n/a	n/a	n/a
+migrations/postgresql/0008_scheduled_local_providers.sql	postgresql migration 0008_scheduled_local_providers	Production	4	Inventory	n/a	n/a	n/a
+migrations/postgresql/0009_inventory_refresh_time.sql	postgresql migration 0009_inventory_refresh_time	Production	1	Inventory	n/a	n/a	n/a
+migrations/postgresql/0010_api_audit.sql	postgresql migration 0010_api_audit	Production	10	Inventory	n/a	n/a	n/a
+migrations/postgresql/0011_package_behavior.sql	postgresql migration 0011_package_behavior	Production	43	Inventory	n/a	n/a	n/a
+migrations/postgresql/0012_java_reachability.sql	postgresql migration 0012_java_reachability	Production	9	Inventory	n/a	n/a	n/a
+migrations/postgresql/0013_operational_lookup_indexes.sql	postgresql migration 0013_operational_lookup_indexes	Production	3	Inventory	n/a	n/a	n/a
+packaging/ase-monitor.service	Service installation	Production	12	Inventory	n/a	n/a	n/a
+packaging/notices/cyclonedx-bom-macros-0.1.0/LICENSE	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+packaging/notices/cyclonedx-bom-macros-0.1.0/NOTICE	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+packaging/notices/deb-version-0.1.1/LICENSE.MIT	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+packaging/notices/objc2-core-foundation-0.3.2/LICENSE.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+packaging/notices/objc2-system-configuration-0.3.2/LICENSE.md	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+packaging/notices/purl-0.1.6/LICENSE	Published guide, illustration or distribution notice	Supporting	n/a	Inventory	n/a	n/a	n/a
+packaging/org.infinri.ase.monitor.plist	Service installation	Production	13	Inventory	n/a	n/a	n/a
+packaging/register-worker.ps1	Service installation	Production	21	Inventory	n/a	n/a	n/a
+providers/AseWala.java	Reachability provider	Production	406	Inventory	n/a	n/a	n/a
+qualification/WalaCallGraph.java	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/api_audit.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/binary_inventory.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/binary_signatures.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/ci.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/ci_scope.py	Release, CI or packaged collector	Production	41	Inventory	n/a	n/a	n/a
+qualification/ci_scope_test.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/database_contracts.sh	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/database_outage.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/evidence_export.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/exposure.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/function_reachability.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/function_risk_fixture.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/graph.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/inventory_policy.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/java_attribution_review.py	Release, CI or packaged collector	Production	119	Inventory	n/a	n/a	n/a
+qualification/java_reachability.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/native_install.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/notification_delivery.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/oidc.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/openssl_catalog.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/organizations.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/package.py	Release, CI or packaged collector	Production	115	Inventory	n/a	n/a	n/a
+qualification/package_behavior.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/package_guides.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/package_observations.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/private_git.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/private_registry.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/provider_provenance.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/release.py	Release, CI or packaged collector	Production	122	Inventory	n/a	n/a	n/a
+qualification/renovate.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_cargo.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_dashboard.cjs	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_go.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_go_gjson.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_native_collect.py	Release, CI or packaged collector	Production	153	Inventory	n/a	n/a	n/a
+qualification/runtime_native_regression.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_native_support.py	Release, CI or packaged collector	Production	63	Inventory	n/a	n/a	n/a
+qualification/runtime_newtonsoft_release.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_npm.py	Release, CI or packaged collector	Production	37	Inventory	n/a	n/a	n/a
+qualification/runtime_npm_php.py	Release, CI or packaged collector	Production	41	Inventory	n/a	n/a	n/a
+qualification/runtime_npm_php_deployment.py	Release, CI or packaged collector	Production	189	Inventory	n/a	n/a	n/a
+qualification/runtime_npm_php_identity_test.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_npm_php_releases.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_nuget.py	Release, CI or packaged collector	Production	149	Inventory	n/a	n/a	n/a
+qualification/runtime_php.py	Release, CI or packaged collector	Production	35	Inventory	n/a	n/a	n/a
+qualification/runtime_php_release_index.json	Release, CI or packaged collector	Production	21	Inventory	n/a	n/a	n/a
+qualification/runtime_python.py	Release, CI or packaged collector	Production	105	Inventory	n/a	n/a	n/a
+qualification/runtime_python_fixture.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_python_release.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_ruby.rb	Release, CI or packaged collector	Production	72	Inventory	n/a	n/a	n/a
+qualification/runtime_ruby_fixture.rb	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_ruby_release.rb	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/runtime_shlex_release.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/semgrep_reachability.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/signed_upgrade.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/technology_coverage.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/ticket_sync_test.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/upgrade.py	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+qualification/windows_worker.ps1	Qualification harness or test input	Excluded	n/a	Excluded	n/a	n/a	n/a
+src/api.rs	api	Production	998	Inventory	n/a	n/a	n/a
+src/artifact.rs	artifact	Production	259	Inventory	n/a	n/a	n/a
+src/behavior.rs	behavior	Production	152	Inventory	n/a	n/a	n/a
+src/binary_identification.rs	binary identification	Production	289	Inventory	n/a	n/a	n/a
+src/ci.rs	ci	Production	303	Inventory	n/a	n/a	n/a
+src/cli.rs	cli	Production	442	Inventory	n/a	n/a	n/a
+src/cli/dispatch.rs	cli dispatch	Production	708	Inventory	n/a	n/a	n/a
+src/config.rs	config	Production	205	Inventory	n/a	n/a	n/a
+src/correlation.rs	correlation	Production	258	Inventory	n/a	n/a	n/a
+src/deployed_reachability.rs	deployed reachability	Production	134	Inventory	n/a	n/a	n/a
+src/discovery.rs	discovery	Production	419	Inventory	n/a	n/a	n/a
+src/discovery_sources.rs	discovery sources	Production	528	Inventory	n/a	n/a	n/a
+src/discovery_sources/git.rs	discovery sources git	Production	235	Inventory	n/a	n/a	n/a
+src/discovery_sources/git/pack.rs	discovery sources git pack	Production	73	Inventory	n/a	n/a	n/a
+src/discovery_sources/registry.rs	discovery sources registry	Production	319	Inventory	n/a	n/a	n/a
+src/discovery_sources/repository.rs	discovery sources repository	Production	99	Inventory	n/a	n/a	n/a
+src/doctor.rs	doctor	Production	158	Inventory	n/a	n/a	n/a
+src/doctor/operations.rs	doctor operations	Production	332	Inventory	n/a	n/a	n/a
+src/doctor/scan_health.rs	doctor scan health	Production	174	Inventory	n/a	n/a	n/a
+src/enrollment.rs	enrollment	Production	164	Inventory	n/a	n/a	n/a
+src/evaluation.rs	evaluation	Production	479	Inventory	n/a	n/a	n/a
+src/evidence.rs	evidence	Production	311	Inventory	n/a	n/a	n/a
+src/function_reachability.rs	function reachability	Production	315	Inventory	n/a	n/a	n/a
+src/graph.rs	graph	Production	297	Inventory	n/a	n/a	n/a
+src/grype.rs	grype	Production	428	Inventory	n/a	n/a	n/a
+src/grype_remediation.rs	grype remediation	Production	408	Inventory	n/a	n/a	n/a
+src/input.rs	input	Production	150	Inventory	n/a	n/a	n/a
+src/intelligence.rs	intelligence	Production	347	Inventory	n/a	n/a	n/a
+src/inventory.rs	inventory	Production	389	Inventory	n/a	n/a	n/a
+src/inventory_policy.rs	inventory policy	Production	275	Inventory	n/a	n/a	n/a
+src/java_reachability.rs	java reachability	Production	688	Inventory	n/a	n/a	n/a
+src/main.rs	main	Production	77	Inventory	n/a	n/a	n/a
+src/notify.rs	notify	Production	399	Inventory	n/a	n/a	n/a
+src/notify/context.rs	notify context	Production	212	Inventory	n/a	n/a	n/a
+src/notify/email.rs	notify email	Production	110	Inventory	n/a	n/a	n/a
+src/onboarding.rs	onboarding	Production	378	Inventory	n/a	n/a	n/a
+src/operator_gateway.rs	operator gateway	Production	86	Inventory	n/a	n/a	n/a
+src/osv.rs	osv	Production	621	Inventory	n/a	n/a	n/a
+src/package_observations.rs	package observations	Production	162	Inventory	n/a	n/a	n/a
+src/priority.rs	priority	Production	120	Inventory	n/a	n/a	n/a
+src/profile.rs	profile	Production	236	Inventory	n/a	n/a	n/a
+src/profile_access.ps1	profile access	Production	29	Inventory	n/a	n/a	n/a
+src/project_access.rs	project access	Production	139	Inventory	n/a	n/a	n/a
+src/provider_install.rs	provider install	Production	344	Inventory	n/a	n/a	n/a
+src/provider_setup.rs	provider setup	Production	144	Inventory	n/a	n/a	n/a
+src/providers.rs	providers	Production	56	Inventory	n/a	n/a	n/a
+src/reachability.rs	reachability	Production	133	Inventory	n/a	n/a	n/a
+src/reachability_osv.rs	reachability osv	Production	131	Inventory	n/a	n/a	n/a
+src/reachability_semgrep.rs	reachability semgrep	Production	260	Inventory	n/a	n/a	n/a
+src/remediation.rs	remediation	Production	218	Inventory	n/a	n/a	n/a
+src/remediation_plan.rs	remediation plan	Production	246	Inventory	n/a	n/a	n/a
+src/renovate.rs	renovate	Production	96	Inventory	n/a	n/a	n/a
+src/risk_policy.rs	risk policy	Production	749	Inventory	n/a	n/a	n/a
+src/runtime.rs	runtime	Production	29	Inventory	n/a	n/a	n/a
+src/scan.rs	scan	Production	180	Inventory	n/a	n/a	n/a
+src/schedule.rs	schedule	Production	407	Inventory	n/a	n/a	n/a
+src/schedule/tests.rs	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a
+src/spdx.rs	spdx	Production	341	Inventory	n/a	n/a	n/a
+src/ssvc.rs	ssvc	Production	133	Inventory	n/a	n/a	n/a
+src/store.rs	store	Production	475	Inventory	n/a	n/a	n/a
+src/store/advisory.rs	store advisory	Production	265	Inventory	n/a	n/a	n/a
+src/store/api_audit.rs	store api audit	Production	91	Inventory	n/a	n/a	n/a
+src/store/bulk.rs	store bulk	Production	140	Inventory	n/a	n/a	n/a
+src/store/exceptions.rs	store exceptions	Production	257	Inventory	n/a	n/a	n/a
+src/store/exposure.rs	store exposure	Production	166	Inventory	n/a	n/a	n/a
+src/store/java_reachability.rs	store java reachability	Production	132	Inventory	n/a	n/a	n/a
+src/store/lifecycle.rs	store lifecycle	Production	241	Inventory	n/a	n/a	n/a
+src/store/mysql.rs	store mysql	Production	227	Inventory	n/a	n/a	n/a
+src/store/mysql/advisory.rs	store mysql advisory	Production	245	Inventory	n/a	n/a	n/a
+src/store/mysql/exceptions.rs	store mysql exceptions	Production	67	Inventory	n/a	n/a	n/a
+src/store/mysql/notifications.rs	store mysql notifications	Production	265	Inventory	n/a	n/a	n/a
+src/store/mysql/remediation.rs	store mysql remediation	Production	136	Inventory	n/a	n/a	n/a
+src/store/mysql/schedule.rs	store mysql schedule	Production	183	Inventory	n/a	n/a	n/a
+src/store/mysql_occurrences.sql	store mysql occurrences	Production	21	Inventory	n/a	n/a	n/a
+src/store/notifications.rs	store notifications	Production	407	Inventory	n/a	n/a	n/a
+src/store/package_behavior.rs	store package behavior	Production	878	Inventory	n/a	n/a	n/a
+src/store/portable.rs	store portable	Production	405	Inventory	n/a	n/a	n/a
+src/store/postgres.rs	store postgres	Production	188	Inventory	n/a	n/a	n/a
+src/store/postgres/advisory.rs	store postgres advisory	Production	227	Inventory	n/a	n/a	n/a
+src/store/postgres/exceptions.rs	store postgres exceptions	Production	73	Inventory	n/a	n/a	n/a
+src/store/postgres/notifications.rs	store postgres notifications	Production	173	Inventory	n/a	n/a	n/a
+src/store/postgres/remediation.rs	store postgres remediation	Production	123	Inventory	n/a	n/a	n/a
+src/store/postgres/schedule.rs	store postgres schedule	Production	159	Inventory	n/a	n/a	n/a
+src/store/postgres_occurrences.sql	store postgres occurrences	Production	15	Inventory	n/a	n/a	n/a
+src/store/remediation.rs	store remediation	Production	464	Inventory	n/a	n/a	n/a
+src/store/schedule.rs	store schedule	Production	556	Inventory	n/a	n/a	n/a
+src/store/server_current_evaluation.sql	store server current evaluation	Production	9	Inventory	n/a	n/a	n/a
+src/store/sqlite_occurrences.sql	store sqlite occurrences	Production	13	Inventory	n/a	n/a	n/a
+src/store/targets.rs	store targets	Production	95	Inventory	n/a	n/a	n/a
+src/ticket.rs	ticket	Production	221	Inventory	n/a	n/a	n/a
+src/ticket_sync.rs	ticket sync	Production	305	Inventory	n/a	n/a	n/a
+src/ticket_sync/tests.rs	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a
+src/ticket_sync/tracker.rs	ticket sync tracker	Production	431	Inventory	n/a	n/a	n/a
+src/vex.rs	vex	Production	137	Inventory	n/a	n/a	n/a
+tests/cli.rs	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a
+tests/fixtures/catalog_batch.py	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a
+tests/fixtures/database_transfer.py	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a
+tests/fixtures/local_oci.py	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a
+tests/fixtures/operational_upgrade.py	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a
+tests/fixtures/regex-provider-snapshot.json	Dedicated test or fixture	Excluded	n/a	Excluded	n/a	n/a	n/a

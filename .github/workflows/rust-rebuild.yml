@@ -52,6 +52,7 @@ jobs:
           test -d qualification
           python3 -m compileall -q qualification
           python3 qualification/ci_scope_test.py
+          node qualification/runtime_dashboard.cjs --receipt-navigation
           python3 qualification/package_guides.py
       - name: Validate the standalone Compose plan
         env:

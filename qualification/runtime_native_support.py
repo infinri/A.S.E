@@ -30,6 +30,14 @@ def run(command, cwd, env=None):
                           timeout=180).stdout
 
 
+def equal_streams(left, right):
+    while True:
+        block = left.read(256 * 1024)
+        if block != right.read(256 * 1024):
+            return False
+        if not block:
+            return True
+
 def digest(path):
     value = hashlib.sha256()
     with path.open("rb") as stream:

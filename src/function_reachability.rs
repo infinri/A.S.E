@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::deployed_reachability::{
-    Artifact, Selector, digest_valid, read_signed, selected, show_selected, verify_inventory,
+    Artifact, Selector, read_signed, selected, show_selected, verify_inventory,
 };
 use crate::store::{advisory::AdvisoryStore, java_reachability as storage};
 
@@ -172,7 +172,7 @@ impl Analysis {
                     &self.library_sha256
                 ]
                 .into_iter()
-                .all(|v| digest_valid(v)),
+                .all(|v| crate::input::is_sha256_hex(v)),
             "incomplete provider or artifact identity"
         );
         match self.status.as_str() {

@@ -387,15 +387,6 @@ impl Store {
         .await?)
     }
 
-    pub async fn latest_osv_scan_id(&self, observation_id: i64) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar(
-            "SELECT max(id) FROM provider_scans WHERE observation_id = ? AND provider = 'OSV'",
-        )
-        .bind(observation_id)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
     /// Publish a completed OSV scan only if the selection and last OSV scan
     /// still agree with what the worker read before calling OSV.
     pub async fn record_osv_scan(

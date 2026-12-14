@@ -93,7 +93,7 @@ impl Credential {
             let token =
                 std::env::var(account.token_env).context("project API token is unavailable")?;
             ensure!(
-                (32..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()),
+                crate::input::is_api_token(&token),
                 "project API tokens require 32 to 1024 visible ASCII characters"
             );
             let digest = Sha256::digest(token.as_bytes()).into();

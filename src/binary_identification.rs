@@ -105,10 +105,6 @@ fn valid_checkers(covered: usize, unavailable: &[String]) -> bool {
         && unavailable.iter().collect::<BTreeSet<_>>().len() == unavailable.len()
 }
 
-fn valid_digest(digest: &str) -> bool {
-    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 fn normalize(signatures: Vec<Signature>) -> Vec<Candidate> {
     let signatures: BTreeSet<_> = signatures.into_iter().collect();
     let mut checker_labels = BTreeMap::<_, BTreeSet<_>>::new();
@@ -170,8 +166,8 @@ pub fn from_subject(component: &Component) -> Option<Report> {
             .candidates
             .iter()
             .all(|candidate| candidate.signature.valid())
-        || !valid_digest(&report.launcher_sha256)
-        || !valid_digest(&report.artifact_sha256)
+        || !crate::input::is_sha256_hex(&report.launcher_sha256)
+        || !crate::input::is_sha256_hex(&report.artifact_sha256)
         || version.strip_prefix("sha256:")? != report.artifact_sha256
     {
         return None;
@@ -232,7 +228,7 @@ pub async fn supplement(
     launcher_sha256: &str,
 ) -> Result<Vec<u8>> {
     ensure!(
-        valid_digest(launcher_sha256),
+        crate::input::is_sha256_hex(launcher_sha256),
         "invalid binary checker launcher SHA-256"
     );
     let mut document: Value = serde_json::from_slice(&raw).context("invalid Syft report")?;

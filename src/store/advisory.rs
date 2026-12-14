@@ -8,6 +8,50 @@ use super::{
     schedule::EvaluationLease,
 };
 
+macro_rules! advisory_reads {
+    ($bind:literal) => {
+        pub async fn latest_osv_scan_id(&self, observation: i64) -> Result<Option<i64>> {
+            Ok(sqlx::query_scalar(concat!(
+                "SELECT max(id) FROM provider_scans WHERE observation_id = ",
+                $bind,
+                " AND provider = 'OSV'"
+            ))
+            .bind(observation)
+            .fetch_one(&self.pool)
+            .await?)
+        }
+
+        pub async fn evaluation_generation(&self, scan: i64) -> Result<i64> {
+            Ok(sqlx::query_scalar(concat!(
+                "SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = ",
+                $bind
+            ))
+            .bind(scan)
+            .fetch_one(&self.pool)
+            .await?)
+        }
+
+        pub(in crate::store) async fn latest_evaluation_report(
+            &self,
+            scan: i64,
+        ) -> Result<Option<(i64, Vec<u8>)>> {
+            Ok(sqlx::query_as(concat!(
+                "SELECT id, report FROM advisory_evaluations WHERE scan_id = ",
+                $bind,
+                " ORDER BY id DESC LIMIT 1"
+            ))
+            .bind(scan)
+            .fetch_optional(&self.pool)
+            .await?)
+        }
+    };
+}
+pub(super) use advisory_reads;
+
+impl Store {
+    advisory_reads!("?");
+}
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct RoutedOccurrence {
     #[sqlx(flatten)]
@@ -194,16 +238,7 @@ impl AdvisoryStore<'_> {
     }
 
     pub async fn latest_evaluation_report(self, scan: i64) -> Result<Option<(i64, Vec<u8>)>> {
-        match self {
-            Self::Sqlite(store) => Ok(sqlx::query_as(
-                "SELECT id, report FROM advisory_evaluations WHERE scan_id = ? ORDER BY id DESC LIMIT 1",
-            )
-            .bind(scan)
-            .fetch_optional(&store.pool)
-            .await?),
-            Self::Postgres(store) => store.latest_evaluation_report(scan).await,
-            Self::Mysql(store) => store.latest_evaluation_report(scan).await,
-        }
+        with_store!(self, store, store.latest_evaluation_report(scan).await)
     }
 
     pub async fn evaluation_generation(self, scan: i64) -> Result<i64> {

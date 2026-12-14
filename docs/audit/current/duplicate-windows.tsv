@@ -1,0 +1,407 @@
+Occurrences	Locations of identical four-line windows
+2	.github/workflows/compose-smoke.yml:22, .github/workflows/rust-rebuild.yml:18
+2	.github/workflows/database-contracts.yml:34, .github/workflows/rust-rebuild.yml:71
+2	.github/workflows/database-contracts.yml:39, .github/workflows/rust-rebuild.yml:76
+3	.github/workflows/database-contracts.yml:41, .github/workflows/rust-rebuild.yml:78, .github/workflows/rust-rebuild.yml:113
+3	.github/workflows/database-contracts.yml:42, .github/workflows/rust-rebuild.yml:79, .github/workflows/rust-rebuild.yml:114
+2	integrations/oauth2-proxy-operator.yaml:6, integrations/oauth2-proxy.yaml:6
+2	integrations/oauth2-proxy-operator.yaml:7, integrations/oauth2-proxy.yaml:7
+2	integrations/oauth2-proxy-operator.yaml:12, integrations/oauth2-proxy.yaml:12
+2	integrations/oauth2-proxy-operator.yaml:13, integrations/oauth2-proxy.yaml:13
+2	integrations/oauth2-proxy-operator.yaml:14, integrations/oauth2-proxy.yaml:14
+2	integrations/oauth2-proxy-operator.yaml:19, integrations/oauth2-proxy.yaml:19
+2	integrations/oauth2-proxy-operator.yaml:20, integrations/oauth2-proxy.yaml:20
+2	integrations/oauth2-proxy-operator.yaml:21, integrations/oauth2-proxy.yaml:21
+2	integrations/oauth2-proxy-operator.yaml:22, integrations/oauth2-proxy.yaml:22
+2	integrations/oauth2-proxy-operator.yaml:27, integrations/oauth2-proxy.yaml:26
+2	integrations/oauth2-proxy-operator.yaml:28, integrations/oauth2-proxy.yaml:27
+2	integrations/oauth2-proxy-operator.yaml:29, integrations/oauth2-proxy.yaml:28
+2	migrations/0004_advisory_lifecycle.sql:13, migrations/postgresql/0002_advisory_evidence.sql:27
+2	migrations/0007_notification_outbox.sql:14, migrations/postgresql/0005_notification_outbox.sql:14
+2	migrations/0007_notification_outbox.sql:15, migrations/postgresql/0005_notification_outbox.sql:15
+2	migrations/0007_notification_outbox.sql:16, migrations/postgresql/0005_notification_outbox.sql:16
+2	migrations/0007_notification_outbox.sql:17, migrations/postgresql/0005_notification_outbox.sql:17
+2	migrations/0007_notification_outbox.sql:18, migrations/postgresql/0005_notification_outbox.sql:18
+2	migrations/0007_notification_outbox.sql:19, migrations/postgresql/0005_notification_outbox.sql:19
+2	migrations/0007_notification_outbox.sql:20, migrations/postgresql/0005_notification_outbox.sql:20
+2	migrations/0007_notification_outbox.sql:21, migrations/postgresql/0005_notification_outbox.sql:21
+2	migrations/0007_notification_outbox.sql:23, migrations/postgresql/0005_notification_outbox.sql:23
+2	migrations/0009_advisory_exceptions.sql:9, migrations/postgresql/0003_advisory_exceptions.sql:9
+2	migrations/0009_advisory_exceptions.sql:10, migrations/postgresql/0003_advisory_exceptions.sql:10
+2	migrations/0009_advisory_exceptions.sql:11, migrations/postgresql/0003_advisory_exceptions.sql:11
+2	migrations/0009_advisory_exceptions.sql:12, migrations/postgresql/0003_advisory_exceptions.sql:12
+2	migrations/0009_advisory_exceptions.sql:13, migrations/postgresql/0003_advisory_exceptions.sql:13
+2	migrations/0009_advisory_exceptions.sql:14, migrations/postgresql/0003_advisory_exceptions.sql:14
+2	migrations/0009_advisory_exceptions.sql:16, migrations/postgresql/0003_advisory_exceptions.sql:16
+2	migrations/0009_advisory_exceptions.sql:17, migrations/postgresql/0003_advisory_exceptions.sql:17
+2	migrations/0010_verified_remediation.sql:11, migrations/postgresql/0006_verified_remediation.sql:11
+3	migrations/0012_scheduled_local_providers.sql:1, migrations/mysql/0008_scheduled_local_providers.sql:1, migrations/postgresql/0008_scheduled_local_providers.sql:1
+3	migrations/0014_api_audit.sql:3, migrations/mysql/0010_api_audit.sql:3, migrations/postgresql/0010_api_audit.sql:3
+3	migrations/0014_api_audit.sql:4, migrations/mysql/0010_api_audit.sql:4, migrations/postgresql/0010_api_audit.sql:4
+3	migrations/0014_api_audit.sql:5, migrations/mysql/0010_api_audit.sql:5, migrations/postgresql/0010_api_audit.sql:5
+3	migrations/0014_api_audit.sql:6, migrations/mysql/0010_api_audit.sql:6, migrations/postgresql/0010_api_audit.sql:6
+2	migrations/0014_api_audit.sql:7, migrations/postgresql/0010_api_audit.sql:7
+2	migrations/0015_package_behavior.sql:3, migrations/postgresql/0011_package_behavior.sql:3
+2	migrations/0015_package_behavior.sql:9, migrations/postgresql/0011_package_behavior.sql:9
+2	migrations/0015_package_behavior.sql:22, migrations/postgresql/0011_package_behavior.sql:22
+2	migrations/0015_package_behavior.sql:23, migrations/postgresql/0011_package_behavior.sql:23
+2	migrations/0015_package_behavior.sql:24, migrations/postgresql/0011_package_behavior.sql:24
+2	migrations/0015_package_behavior.sql:25, migrations/postgresql/0011_package_behavior.sql:25
+2	migrations/0015_package_behavior.sql:44, migrations/postgresql/0011_package_behavior.sql:44
+2	migrations/mysql/0001_inventory.sql:34, migrations/postgresql/0001_inventory.sql:30
+2	migrations/mysql/0001_inventory.sql:35, migrations/postgresql/0001_inventory.sql:31
+2	migrations/mysql/0001_inventory.sql:36, migrations/postgresql/0001_inventory.sql:32
+2	migrations/mysql/0001_inventory.sql:37, migrations/postgresql/0001_inventory.sql:33
+2	migrations/mysql/0001_inventory.sql:38, migrations/postgresql/0001_inventory.sql:34
+2	migrations/mysql/0003_advisory_exceptions.sql:6, migrations/postgresql/0003_advisory_exceptions.sql:6
+2	migrations/mysql/0003_advisory_exceptions.sql:7, migrations/postgresql/0003_advisory_exceptions.sql:7
+2	migrations/mysql/0004_evaluation_schedules.sql:3, migrations/postgresql/0004_evaluation_schedules.sql:3
+2	migrations/mysql/0004_evaluation_schedules.sql:4, migrations/postgresql/0004_evaluation_schedules.sql:4
+2	migrations/mysql/0004_evaluation_schedules.sql:5, migrations/postgresql/0004_evaluation_schedules.sql:5
+2	migrations/mysql/0004_evaluation_schedules.sql:6, migrations/postgresql/0004_evaluation_schedules.sql:6
+2	migrations/mysql/0004_evaluation_schedules.sql:7, migrations/postgresql/0004_evaluation_schedules.sql:7
+2	migrations/mysql/0004_evaluation_schedules.sql:8, migrations/postgresql/0004_evaluation_schedules.sql:8
+2	migrations/mysql/0004_evaluation_schedules.sql:9, migrations/postgresql/0004_evaluation_schedules.sql:9
+2	migrations/mysql/0005_notification_outbox.sql:8, migrations/postgresql/0005_notification_outbox.sql:9
+2	migrations/mysql/0005_notification_outbox.sql:9, migrations/postgresql/0005_notification_outbox.sql:10
+2	migrations/mysql/0011_package_behavior.sql:16, migrations/postgresql/0011_package_behavior.sql:16
+2	migrations/mysql/0011_package_behavior.sql:17, migrations/postgresql/0011_package_behavior.sql:17
+2	migrations/mysql/0011_package_behavior.sql:18, migrations/postgresql/0011_package_behavior.sql:18
+2	migrations/mysql/0011_package_behavior.sql:19, migrations/postgresql/0011_package_behavior.sql:19
+2	migrations/mysql/0011_package_behavior.sql:20, migrations/postgresql/0011_package_behavior.sql:20
+2	migrations/mysql/0011_package_behavior.sql:21, migrations/postgresql/0011_package_behavior.sql:21
+2	migrations/mysql/0011_package_behavior.sql:38, migrations/postgresql/0011_package_behavior.sql:38
+2	migrations/mysql/0011_package_behavior.sql:39, migrations/postgresql/0011_package_behavior.sql:39
+2	migrations/mysql/0011_package_behavior.sql:40, migrations/postgresql/0011_package_behavior.sql:40
+2	migrations/mysql/0011_package_behavior.sql:41, migrations/postgresql/0011_package_behavior.sql:41
+2	qualification/java_attribution_review.py:13, src/java_reachability.rs:483
+2	qualification/java_attribution_review.py:14, src/java_reachability.rs:484
+2	qualification/java_attribution_review.py:15, src/java_reachability.rs:485
+2	qualification/runtime_native_collect.py:5, qualification/runtime_npm_php_deployment.py:4
+2	src/api.rs:325, src/api.rs:336
+3	src/api.rs:373, src/api.rs:664, src/api.rs:685
+2	src/api.rs:520, src/api.rs:555
+2	src/api.rs:521, src/api.rs:556
+2	src/api.rs:633, src/api.rs:651
+3	src/api.rs:634, src/api.rs:652, src/api.rs:673
+2	src/api.rs:635, src/api.rs:653
+2	src/api.rs:636, src/api.rs:654
+2	src/api.rs:661, src/api.rs:682
+2	src/api.rs:662, src/api.rs:683
+2	src/api.rs:663, src/api.rs:684
+3	src/behavior.rs:2, src/reachability.rs:1, src/reachability_semgrep.rs:1
+2	src/behavior.rs:156, src/package_observations.rs:172
+2	src/behavior.rs:158, src/package_observations.rs:174
+3	src/cli.rs:116, src/cli.rs:193, src/cli.rs:217
+2	src/cli.rs:140, src/cli.rs:314
+2	src/cli.rs:204, src/cli.rs:301
+2	src/cli.rs:440, src/store/exceptions.rs:39
+2	src/cli.rs:441, src/store/exceptions.rs:40
+4	src/deployed_reachability.rs:4, src/reachability.rs:3, src/reachability_semgrep.rs:3, src/risk_policy.rs:3
+3	src/discovery.rs:147, src/discovery.rs:171, src/discovery.rs:181
+2	src/discovery.rs:172, src/discovery.rs:182
+3	src/discovery_sources.rs:164, src/notify.rs:69, src/osv.rs:194
+2	src/discovery_sources.rs:423, src/discovery_sources.rs:487
+2	src/discovery_sources.rs:424, src/discovery_sources.rs:488
+2	src/discovery_sources/git.rs:177, src/discovery_sources/git.rs:226
+2	src/evaluation.rs:297, src/evaluation.rs:348
+2	src/evaluation.rs:383, src/store/exceptions.rs:83
+2	src/function_reachability.rs:3, src/java_reachability.rs:5
+2	src/function_reachability.rs:4, src/java_reachability.rs:6
+2	src/function_reachability.rs:5, src/java_reachability.rs:7
+2	src/function_reachability.rs:6, src/java_reachability.rs:8
+2	src/function_reachability.rs:37, src/java_reachability.rs:58
+2	src/function_reachability.rs:38, src/java_reachability.rs:59
+2	src/function_reachability.rs:39, src/java_reachability.rs:60
+2	src/function_reachability.rs:79, src/java_reachability.rs:125
+2	src/function_reachability.rs:81, src/java_reachability.rs:127
+2	src/function_reachability.rs:254, src/java_reachability.rs:610
+2	src/function_reachability.rs:304, src/java_reachability.rs:680
+2	src/function_reachability.rs:305, src/java_reachability.rs:681
+2	src/graph.rs:157, src/graph.rs:171
+2	src/graph.rs:158, src/graph.rs:172
+2	src/intelligence.rs:3, src/osv.rs:3
+2	src/inventory.rs:395, src/inventory.rs:402
+2	src/inventory.rs:396, src/inventory.rs:403
+2	src/notify.rs:70, src/osv.rs:195
+2	src/operator_gateway.rs:6, src/project_access.rs:5
+2	src/operator_gateway.rs:7, src/project_access.rs:6
+2	src/package_observations.rs:4, src/reachability.rs:4
+2	src/package_observations.rs:5, src/reachability.rs:5
+2	src/package_observations.rs:31, src/risk_policy.rs:129
+4	src/package_observations.rs:171, src/reachability.rs:131, src/reachability_osv.rs:132, src/reachability_semgrep.rs:274
+2	src/reachability.rs:6, src/reachability_osv.rs:6
+2	src/reachability.rs:132, src/reachability_osv.rs:133
+2	src/reachability.rs:134, src/reachability_osv.rs:135
+2	src/reachability.rs:135, src/reachability_osv.rs:136
+2	src/reachability_osv.rs:3, src/ssvc.rs:4
+2	src/risk_policy.rs:94, src/risk_policy.rs:108
+2	src/risk_policy.rs:95, src/risk_policy.rs:109
+2	src/risk_policy.rs:96, src/risk_policy.rs:110
+2	src/store.rs:299, src/store/postgres.rs:47
+2	src/store.rs:307, src/store/postgres.rs:55
+2	src/store.rs:312, src/store/postgres.rs:60
+2	src/store.rs:316, src/store/postgres.rs:64
+2	src/store.rs:317, src/store/postgres.rs:65
+2	src/store.rs:319, src/store/postgres.rs:67
+3	src/store.rs:325, src/store/postgres.rs:73, src/store/targets.rs:91
+4	src/store.rs:326, src/store/mysql.rs:129, src/store/postgres.rs:74, src/store/targets.rs:92
+4	src/store.rs:327, src/store/mysql.rs:130, src/store/postgres.rs:75, src/store/targets.rs:93
+3	src/store.rs:328, src/store/mysql.rs:131, src/store/postgres.rs:76
+3	src/store.rs:362, src/store/mysql.rs:161, src/store/postgres.rs:109
+2	src/store.rs:371, src/store/postgres.rs:116
+2	src/store.rs:373, src/store/mysql.rs:175
+2	src/store.rs:374, src/store/mysql.rs:176
+2	src/store.rs:375, src/store/mysql.rs:177
+3	src/store.rs:377, src/store/mysql.rs:179, src/store/postgres.rs:122
+3	src/store.rs:378, src/store/mysql.rs:180, src/store/postgres.rs:123
+3	src/store.rs:379, src/store/mysql.rs:181, src/store/postgres.rs:124
+2	src/store.rs:387, src/store/postgres.rs:132
+2	src/store.rs:413, src/store/postgres.rs:160
+2	src/store.rs:414, src/store/postgres.rs:161
+2	src/store/advisory.rs:202, src/store/advisory.rs:207
+2	src/store/advisory.rs:228, src/store/advisory.rs:233
+3	src/store/advisory.rs:251, src/store/mysql/advisory.rs:105, src/store/postgres/advisory.rs:100
+3	src/store/advisory.rs:252, src/store/mysql/advisory.rs:106, src/store/postgres/advisory.rs:101
+4	src/store/advisory.rs:253, src/store/lifecycle.rs:83, src/store/mysql/advisory.rs:107, src/store/postgres/advisory.rs:102
+4	src/store/advisory.rs:311, src/store/lifecycle.rs:200, src/store/mysql/advisory.rs:200, src/store/postgres/advisory.rs:181
+3	src/store/exceptions.rs:114, src/store/mysql/exceptions.rs:12, src/store/postgres/exceptions.rs:12
+3	src/store/exceptions.rs:147, src/store/mysql/exceptions.rs:44, src/store/postgres/exceptions.rs:48
+2	src/store/exceptions.rs:156, src/store/mysql/exceptions.rs:55
+2	src/store/exceptions.rs:158, src/store/mysql/exceptions.rs:57
+3	src/store/exceptions.rs:163, src/store/mysql/exceptions.rs:62, src/store/postgres/exceptions.rs:68
+3	src/store/exceptions.rs:164, src/store/mysql/exceptions.rs:63, src/store/postgres/exceptions.rs:69
+3	src/store/lifecycle.rs:84, src/store/mysql/advisory.rs:108, src/store/postgres/advisory.rs:103
+3	src/store/lifecycle.rs:85, src/store/mysql/advisory.rs:109, src/store/postgres/advisory.rs:104
+3	src/store/lifecycle.rs:86, src/store/mysql/advisory.rs:110, src/store/postgres/advisory.rs:105
+3	src/store/lifecycle.rs:87, src/store/mysql/advisory.rs:111, src/store/postgres/advisory.rs:106
+2	src/store/lifecycle.rs:107, src/store/lifecycle.rs:215
+2	src/store/lifecycle.rs:108, src/store/lifecycle.rs:216
+2	src/store/lifecycle.rs:109, src/store/lifecycle.rs:217
+2	src/store/lifecycle.rs:140, src/store/mysql/advisory.rs:143
+2	src/store/lifecycle.rs:170, src/store/mysql/advisory.rs:170
+2	src/store/lifecycle.rs:184, src/store/mysql/advisory.rs:184
+3	src/store/lifecycle.rs:185, src/store/mysql/advisory.rs:185, src/store/postgres/advisory.rs:166
+3	src/store/lifecycle.rs:186, src/store/mysql/advisory.rs:186, src/store/postgres/advisory.rs:167
+3	src/store/lifecycle.rs:187, src/store/mysql/advisory.rs:187, src/store/postgres/advisory.rs:168
+3	src/store/lifecycle.rs:188, src/store/mysql/advisory.rs:188, src/store/postgres/advisory.rs:169
+3	src/store/lifecycle.rs:189, src/store/mysql/advisory.rs:189, src/store/postgres/advisory.rs:170
+3	src/store/lifecycle.rs:190, src/store/mysql/advisory.rs:190, src/store/postgres/advisory.rs:171
+3	src/store/lifecycle.rs:191, src/store/mysql/advisory.rs:191, src/store/postgres/advisory.rs:172
+3	src/store/lifecycle.rs:201, src/store/mysql/advisory.rs:201, src/store/postgres/advisory.rs:182
+3	src/store/lifecycle.rs:202, src/store/mysql/advisory.rs:202, src/store/postgres/advisory.rs:183
+3	src/store/lifecycle.rs:207, src/store/mysql/advisory.rs:208, src/store/postgres/advisory.rs:191
+2	src/store/lifecycle.rs:229, src/store/mysql/advisory.rs:219
+2	src/store/lifecycle.rs:236, src/store/mysql/advisory.rs:226
+3	src/store/lifecycle.rs:238, src/store/mysql/advisory.rs:228, src/store/postgres/advisory.rs:210
+3	src/store/lifecycle.rs:239, src/store/mysql/advisory.rs:229, src/store/postgres/advisory.rs:211
+3	src/store/lifecycle.rs:240, src/store/mysql/advisory.rs:230, src/store/postgres/advisory.rs:212
+3	src/store/lifecycle.rs:241, src/store/mysql/advisory.rs:231, src/store/postgres/advisory.rs:213
+2	src/store/mysql.rs:132, src/store/postgres.rs:77
+2	src/store/mysql.rs:133, src/store/postgres.rs:78
+2	src/store/mysql.rs:144, src/store/postgres.rs:92
+2	src/store/mysql.rs:146, src/store/postgres.rs:94
+2	src/store/mysql.rs:154, src/store/postgres.rs:102
+2	src/store/mysql.rs:162, src/store/postgres.rs:110
+2	src/store/mysql.rs:163, src/store/postgres.rs:111
+2	src/store/mysql.rs:168, src/store/mysql.rs:202
+2	src/store/mysql.rs:169, src/store/mysql.rs:203
+2	src/store/mysql.rs:170, src/store/mysql.rs:204
+2	src/store/mysql.rs:171, src/store/mysql.rs:205
+2	src/store/mysql.rs:194, src/store/postgres.rs:136
+2	src/store/mysql.rs:195, src/store/postgres.rs:137
+2	src/store/mysql.rs:209, src/store/postgres.rs:149
+2	src/store/mysql.rs:210, src/store/postgres.rs:150
+2	src/store/mysql.rs:211, src/store/postgres.rs:151
+2	src/store/mysql.rs:228, src/store/postgres.rs:169
+2	src/store/mysql.rs:229, src/store/postgres.rs:170
+2	src/store/mysql.rs:230, src/store/postgres.rs:171
+2	src/store/mysql/advisory.rs:5, src/store/postgres/advisory.rs:5
+2	src/store/mysql/advisory.rs:6, src/store/postgres/advisory.rs:6
+2	src/store/mysql/advisory.rs:15, src/store/postgres/advisory.rs:15
+2	src/store/mysql/advisory.rs:16, src/store/postgres/advisory.rs:16
+2	src/store/mysql/advisory.rs:41, src/store/postgres/advisory.rs:40
+3	src/store/mysql/advisory.rs:48, src/store/postgres/advisory.rs:47, src/store/schedule.rs:410
+2	src/store/mysql/advisory.rs:50, src/store/postgres/advisory.rs:49
+2	src/store/mysql/advisory.rs:51, src/store/postgres/advisory.rs:50
+2	src/store/mysql/advisory.rs:52, src/store/postgres/advisory.rs:51
+2	src/store/mysql/advisory.rs:53, src/store/postgres/advisory.rs:52
+2	src/store/mysql/advisory.rs:54, src/store/postgres/advisory.rs:53
+2	src/store/mysql/advisory.rs:55, src/store/postgres/advisory.rs:54
+2	src/store/mysql/advisory.rs:56, src/store/postgres/advisory.rs:55
+2	src/store/mysql/advisory.rs:57, src/store/postgres/advisory.rs:56
+2	src/store/mysql/advisory.rs:58, src/store/postgres/advisory.rs:57
+2	src/store/mysql/advisory.rs:59, src/store/postgres/advisory.rs:58
+2	src/store/mysql/advisory.rs:60, src/store/postgres/advisory.rs:59
+3	src/store/mysql/advisory.rs:90, src/store/mysql/exceptions.rs:61, src/store/postgres/exceptions.rs:67
+2	src/store/mysql/advisory.rs:112, src/store/postgres/advisory.rs:107
+2	src/store/mysql/advisory.rs:113, src/store/postgres/advisory.rs:108
+2	src/store/mysql/advisory.rs:114, src/store/postgres/advisory.rs:109
+2	src/store/mysql/advisory.rs:115, src/store/postgres/advisory.rs:110
+2	src/store/mysql/advisory.rs:116, src/store/postgres/advisory.rs:111
+2	src/store/mysql/advisory.rs:117, src/store/postgres/advisory.rs:112
+2	src/store/mysql/advisory.rs:127, src/store/postgres/advisory.rs:122
+2	src/store/mysql/advisory.rs:209, src/store/postgres/advisory.rs:192
+2	src/store/mysql/advisory.rs:221, src/store/postgres/advisory.rs:203
+2	src/store/mysql/exceptions.rs:7, src/store/postgres/exceptions.rs:7
+2	src/store/mysql/exceptions.rs:13, src/store/postgres/exceptions.rs:13
+2	src/store/mysql/exceptions.rs:14, src/store/postgres/exceptions.rs:14
+2	src/store/mysql/exceptions.rs:36, src/store/postgres/exceptions.rs:40
+2	src/store/mysql/exceptions.rs:40, src/store/postgres/exceptions.rs:44
+2	src/store/mysql/exceptions.rs:45, src/store/postgres/exceptions.rs:49
+2	src/store/mysql/exceptions.rs:46, src/store/postgres/exceptions.rs:50
+2	src/store/mysql/exceptions.rs:47, src/store/postgres/exceptions.rs:51
+2	src/store/mysql/exceptions.rs:48, src/store/postgres/exceptions.rs:52
+2	src/store/mysql/exceptions.rs:64, src/store/postgres/exceptions.rs:70
+2	src/store/mysql/exceptions.rs:65, src/store/postgres/exceptions.rs:71
+2	src/store/mysql/notifications.rs:14, src/store/postgres/notifications.rs:14
+3	src/store/mysql/notifications.rs:16, src/store/notifications.rs:255, src/store/postgres/notifications.rs:16
+3	src/store/mysql/notifications.rs:17, src/store/notifications.rs:96, src/store/postgres/notifications.rs:17
+3	src/store/mysql/notifications.rs:18, src/store/notifications.rs:97, src/store/postgres/notifications.rs:18
+3	src/store/mysql/notifications.rs:19, src/store/notifications.rs:98, src/store/postgres/notifications.rs:19
+3	src/store/mysql/notifications.rs:20, src/store/notifications.rs:99, src/store/postgres/notifications.rs:20
+3	src/store/mysql/notifications.rs:21, src/store/notifications.rs:100, src/store/postgres/notifications.rs:21
+3	src/store/mysql/notifications.rs:22, src/store/notifications.rs:101, src/store/postgres/notifications.rs:22
+3	src/store/mysql/notifications.rs:23, src/store/notifications.rs:102, src/store/postgres/notifications.rs:23
+2	src/store/mysql/notifications.rs:30, src/store/postgres/notifications.rs:35
+2	src/store/mysql/notifications.rs:48, src/store/postgres/notifications.rs:53
+2	src/store/mysql/notifications.rs:49, src/store/postgres/notifications.rs:54
+2	src/store/mysql/notifications.rs:50, src/store/postgres/notifications.rs:55
+2	src/store/mysql/notifications.rs:51, src/store/postgres/notifications.rs:56
+3	src/store/mysql/notifications.rs:52, src/store/notifications.rs:127, src/store/postgres/notifications.rs:57
+2	src/store/mysql/notifications.rs:56, src/store/postgres/notifications.rs:61
+2	src/store/mysql/notifications.rs:57, src/store/postgres/notifications.rs:62
+2	src/store/mysql/notifications.rs:58, src/store/postgres/notifications.rs:63
+2	src/store/mysql/notifications.rs:59, src/store/postgres/notifications.rs:64
+2	src/store/mysql/notifications.rs:121, src/store/mysql/notifications.rs:184
+2	src/store/mysql/notifications.rs:128, src/store/mysql/schedule.rs:111
+2	src/store/mysql/notifications.rs:172, src/store/postgres/notifications.rs:118
+2	src/store/mysql/notifications.rs:173, src/store/postgres/notifications.rs:119
+3	src/store/mysql/notifications.rs:199, src/store/notifications.rs:341, src/store/postgres/notifications.rs:137
+2	src/store/mysql/notifications.rs:200, src/store/notifications.rs:342
+2	src/store/mysql/notifications.rs:201, src/store/notifications.rs:343
+2	src/store/mysql/notifications.rs:202, src/store/notifications.rs:344
+2	src/store/mysql/notifications.rs:203, src/store/notifications.rs:345
+3	src/store/mysql/notifications.rs:204, src/store/notifications.rs:346, src/store/postgres/notifications.rs:142
+3	src/store/mysql/notifications.rs:205, src/store/notifications.rs:347, src/store/postgres/notifications.rs:143
+3	src/store/mysql/notifications.rs:206, src/store/notifications.rs:348, src/store/postgres/notifications.rs:144
+2	src/store/mysql/remediation.rs:14, src/store/postgres/remediation.rs:14
+3	src/store/mysql/remediation.rs:15, src/store/postgres/remediation.rs:15, src/store/remediation.rs:87
+3	src/store/mysql/remediation.rs:21, src/store/postgres/remediation.rs:21, src/store/remediation.rs:93
+3	src/store/mysql/remediation.rs:22, src/store/postgres/remediation.rs:22, src/store/remediation.rs:94
+2	src/store/mysql/remediation.rs:23, src/store/postgres/remediation.rs:23
+2	src/store/mysql/remediation.rs:24, src/store/postgres/remediation.rs:24
+2	src/store/mysql/remediation.rs:25, src/store/postgres/remediation.rs:25
+2	src/store/mysql/remediation.rs:27, src/store/postgres/remediation.rs:27
+5	src/store/mysql/remediation.rs:29, src/store/postgres/remediation.rs:29, src/store/remediation.rs:101, src/store/remediation.rs:435, src/store/remediation.rs:454
+5	src/store/mysql/remediation.rs:30, src/store/postgres/remediation.rs:30, src/store/remediation.rs:102, src/store/remediation.rs:436, src/store/remediation.rs:455
+4	src/store/mysql/remediation.rs:31, src/store/postgres/remediation.rs:31, src/store/remediation.rs:103, src/store/remediation.rs:456
+4	src/store/mysql/remediation.rs:32, src/store/postgres/remediation.rs:32, src/store/remediation.rs:104, src/store/remediation.rs:457
+2	src/store/mysql/remediation.rs:33, src/store/postgres/remediation.rs:33
+2	src/store/mysql/remediation.rs:34, src/store/postgres/remediation.rs:34
+3	src/store/mysql/remediation.rs:44, src/store/postgres/remediation.rs:44, src/store/remediation.rs:116
+3	src/store/mysql/remediation.rs:45, src/store/postgres/remediation.rs:45, src/store/remediation.rs:117
+3	src/store/mysql/remediation.rs:64, src/store/postgres/remediation.rs:61, src/store/remediation.rs:204
+3	src/store/mysql/remediation.rs:65, src/store/postgres/remediation.rs:62, src/store/remediation.rs:205
+3	src/store/mysql/remediation.rs:66, src/store/postgres/remediation.rs:63, src/store/remediation.rs:206
+3	src/store/mysql/remediation.rs:67, src/store/postgres/remediation.rs:64, src/store/remediation.rs:207
+3	src/store/mysql/remediation.rs:68, src/store/postgres/remediation.rs:65, src/store/remediation.rs:208
+3	src/store/mysql/remediation.rs:79, src/store/postgres/remediation.rs:76, src/store/remediation.rs:219
+3	src/store/mysql/remediation.rs:80, src/store/postgres/remediation.rs:77, src/store/remediation.rs:220
+3	src/store/mysql/remediation.rs:88, src/store/postgres/remediation.rs:85, src/store/remediation.rs:228
+3	src/store/mysql/remediation.rs:90, src/store/postgres/remediation.rs:87, src/store/remediation.rs:230
+3	src/store/mysql/remediation.rs:91, src/store/postgres/remediation.rs:88, src/store/remediation.rs:231
+3	src/store/mysql/remediation.rs:92, src/store/postgres/remediation.rs:89, src/store/remediation.rs:232
+3	src/store/mysql/remediation.rs:93, src/store/postgres/remediation.rs:90, src/store/remediation.rs:233
+3	src/store/mysql/remediation.rs:94, src/store/postgres/remediation.rs:91, src/store/remediation.rs:234
+3	src/store/mysql/remediation.rs:95, src/store/postgres/remediation.rs:92, src/store/remediation.rs:235
+2	src/store/mysql/remediation.rs:105, src/store/remediation.rs:245
+2	src/store/mysql/remediation.rs:106, src/store/remediation.rs:246
+2	src/store/mysql/remediation.rs:107, src/store/remediation.rs:247
+2	src/store/mysql/remediation.rs:108, src/store/remediation.rs:248
+2	src/store/mysql/schedule.rs:5, src/store/postgres/schedule.rs:5
+5	src/store/mysql/schedule.rs:15, src/store/postgres/schedule.rs:15, src/store/schedule.rs:105, src/store/schedule.rs:207, src/store/schedule.rs:227
+5	src/store/mysql/schedule.rs:16, src/store/postgres/schedule.rs:16, src/store/schedule.rs:106, src/store/schedule.rs:208, src/store/schedule.rs:228
+5	src/store/mysql/schedule.rs:17, src/store/postgres/schedule.rs:17, src/store/schedule.rs:107, src/store/schedule.rs:209, src/store/schedule.rs:229
+3	src/store/mysql/schedule.rs:18, src/store/postgres/schedule.rs:18, src/store/schedule.rs:230
+2	src/store/mysql/schedule.rs:37, src/store/mysql/schedule.rs:41
+3	src/store/mysql/schedule.rs:63, src/store/postgres/schedule.rs:69, src/store/schedule.rs:353
+3	src/store/mysql/schedule.rs:64, src/store/postgres/schedule.rs:70, src/store/schedule.rs:354
+3	src/store/mysql/schedule.rs:65, src/store/postgres/schedule.rs:71, src/store/schedule.rs:355
+3	src/store/mysql/schedule.rs:117, src/store/postgres/schedule.rs:105, src/store/schedule.rs:456
+4	src/store/mysql/schedule.rs:119, src/store/postgres/schedule.rs:107, src/store/schedule.rs:458, src/store/schedule.rs:636
+3	src/store/mysql/schedule.rs:120, src/store/postgres/schedule.rs:108, src/store/schedule.rs:459
+3	src/store/mysql/schedule.rs:145, src/store/postgres/schedule.rs:127, src/store/schedule.rs:478
+3	src/store/mysql/schedule.rs:146, src/store/postgres/schedule.rs:128, src/store/schedule.rs:479
+2	src/store/mysql/schedule.rs:161, src/store/postgres/schedule.rs:142
+2	src/store/mysql/schedule.rs:162, src/store/postgres/schedule.rs:143
+2	src/store/mysql/schedule.rs:163, src/store/postgres/schedule.rs:144
+2	src/store/mysql/schedule.rs:164, src/store/postgres/schedule.rs:145
+2	src/store/mysql/schedule.rs:182, src/store/postgres/schedule.rs:158
+2	src/store/mysql/schedule.rs:183, src/store/postgres/schedule.rs:159
+2	src/store/mysql/schedule.rs:184, src/store/postgres/schedule.rs:160
+2	src/store/mysql/schedule.rs:185, src/store/postgres/schedule.rs:161
+2	src/store/mysql/schedule.rs:186, src/store/postgres/schedule.rs:162
+2	src/store/mysql/schedule.rs:187, src/store/postgres/schedule.rs:163
+2	src/store/mysql_occurrences.sql:8, src/store/postgres_occurrences.sql:2
+2	src/store/notifications.rs:26, src/store/notifications.rs:46
+2	src/store/notifications.rs:141, src/store/postgres/notifications.rs:72
+2	src/store/notifications.rs:178, src/store/postgres/notifications.rs:103
+2	src/store/notifications.rs:179, src/store/postgres/notifications.rs:104
+2	src/store/notifications.rs:349, src/store/postgres/notifications.rs:145
+2	src/store/notifications.rs:350, src/store/postgres/notifications.rs:146
+2	src/store/package_behavior.rs:77, src/store/package_behavior.rs:86
+2	src/store/postgres/notifications.rs:26, src/store/postgres/notifications.rs:68
+2	src/store/postgres/remediation.rs:16, src/store/remediation.rs:88
+2	src/store/postgres/remediation.rs:17, src/store/remediation.rs:89
+2	src/store/postgres/remediation.rs:18, src/store/remediation.rs:90
+2	src/store/postgres/remediation.rs:19, src/store/remediation.rs:91
+2	src/store/postgres/remediation.rs:41, src/store/remediation.rs:113
+2	src/store/postgres/remediation.rs:42, src/store/remediation.rs:114
+2	src/store/postgres/remediation.rs:43, src/store/remediation.rs:115
+2	src/store/postgres/remediation.rs:46, src/store/remediation.rs:118
+2	src/store/postgres/remediation.rs:47, src/store/remediation.rs:119
+2	src/store/postgres/remediation.rs:69, src/store/remediation.rs:212
+2	src/store/postgres/remediation.rs:78, src/store/remediation.rs:221
+2	src/store/postgres/remediation.rs:79, src/store/remediation.rs:222
+2	src/store/postgres/remediation.rs:80, src/store/remediation.rs:223
+2	src/store/postgres/remediation.rs:81, src/store/remediation.rs:224
+2	src/store/postgres/remediation.rs:82, src/store/remediation.rs:225
+2	src/store/postgres/remediation.rs:83, src/store/remediation.rs:226
+2	src/store/postgres/remediation.rs:84, src/store/remediation.rs:227
+2	src/store/postgres/schedule.rs:38, src/store/schedule.rs:249
+2	src/store/postgres/schedule.rs:39, src/store/schedule.rs:250
+2	src/store/postgres/schedule.rs:40, src/store/schedule.rs:251
+2	src/store/postgres/schedule.rs:41, src/store/schedule.rs:252
+2	src/store/postgres/schedule.rs:42, src/store/schedule.rs:253
+2	src/store/postgres/schedule.rs:47, src/store/schedule.rs:258
+2	src/store/postgres/schedule.rs:52, src/store/schedule.rs:263
+2	src/store/postgres/schedule.rs:93, src/store/schedule.rs:378
+2	src/store/postgres/schedule.rs:94, src/store/schedule.rs:379
+2	src/store/postgres/schedule.rs:96, src/store/schedule.rs:381
+2	src/store/postgres/schedule.rs:97, src/store/schedule.rs:382
+2	src/store/postgres/schedule.rs:98, src/store/schedule.rs:383
+2	src/store/postgres/schedule.rs:99, src/store/schedule.rs:384
+2	src/store/postgres/schedule.rs:100, src/store/schedule.rs:385
+2	src/store/postgres/schedule.rs:109, src/store/schedule.rs:460
+2	src/store/postgres/schedule.rs:110, src/store/schedule.rs:461
+2	src/store/postgres/schedule.rs:111, src/store/schedule.rs:462
+2	src/store/postgres/schedule.rs:112, src/store/schedule.rs:463
+2	src/store/postgres/schedule.rs:129, src/store/schedule.rs:480
+2	src/store/postgres/schedule.rs:130, src/store/schedule.rs:481
+2	src/store/postgres/schedule.rs:131, src/store/schedule.rs:482
+2	src/store/schedule.rs:68, src/store/schedule.rs:82
+2	src/store/schedule.rs:131, src/store/schedule.rs:275
+2	src/store/schedule.rs:135, src/store/schedule.rs:279
+3	src/store/schedule.rs:137, src/store/schedule.rs:281, src/store/schedule.rs:512
+3	src/store/schedule.rs:138, src/store/schedule.rs:282, src/store/schedule.rs:513
+2	src/store/schedule.rs:139, src/store/schedule.rs:283
+2	src/store/schedule.rs:150, src/store/schedule.rs:292
+2	src/store/schedule.rs:151, src/store/schedule.rs:293
+2	src/store/schedule.rs:152, src/store/schedule.rs:294
+2	src/store/schedule.rs:153, src/store/schedule.rs:295
+2	src/store/schedule.rs:154, src/store/schedule.rs:296
+2	src/store/schedule.rs:156, src/store/schedule.rs:298
+2	src/store/schedule.rs:166, src/store/schedule.rs:318
+2	src/store/schedule.rs:177, src/store/schedule.rs:328
+2	src/store/package_behavior/outbox.rs:119, src/store/package_behavior/outbox.rs:178

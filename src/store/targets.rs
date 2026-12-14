@@ -82,6 +82,7 @@ macro_rules! target_operations {
                 .build_query_scalar()
                 .fetch_optional(&self.pool)
                 .await?
+                .ok_or(sqlx::Error::RowNotFound)
                 .with_context(|| format!("target {target} does not exist"))
         }
 

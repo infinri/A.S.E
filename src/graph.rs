@@ -155,6 +155,10 @@ pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Rep
     for reference in &inventory.service_refs {
         graph.add_node(reference);
     }
+    ensure!(
+        graph.node_count() <= 100_000,
+        "graph exceeds 100,000 references"
+    );
     let mut declared = HashSet::with_capacity(links.len());
     let mut provides = 0;
     for row in links {
@@ -339,6 +343,17 @@ mod tests {
                 .any(|n| n.reference == "core" && n.cycle_group == Some(1))
         );
         assert_eq!(graph.runtime_reachability, "unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn counts_the_subject_when_checking_the_reference_limit() -> Result<()> {
+        let mut inventory = parse_inventory(&serde_json::to_vec(&json!({
+            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "metadata": {"component":{"type":"application", "name":"app", "bom-ref":"root"}}
+        }))?)?;
+        inventory.service_refs = (0..100_000).map(|id| id.to_string()).collect();
+        assert!(analyze(&inventory, &Query::default()).is_err());
         Ok(())
     }
 

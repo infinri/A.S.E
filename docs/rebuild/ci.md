@@ -183,8 +183,14 @@ for pull request jobs. The GitLab template is
 
 For a protected push, optionally supply `inventory_origin` as the HTTPS
 origin of the approved ASE gateway, `target_id` as the pre-registered target,
-and `ASE_INVENTORY_TOKEN` as a dedicated target-scoped service credential.
-The workflow uploads only the exact push head SBOM. The inventory API records
+and `ASE_INVENTORY_TOKEN` as a dedicated upload credential. To restrict the
+credential to that target, the gateway must enforce the exact inventory POST
+route and forward the request with write authorization. A.S.E.'s built-in
+project credentials grant read access. The instance operator token grants
+write access across the organization. Omit the upload inputs when a suitably
+scoped gateway credential is unavailable.
+The workflow submits only the exact push head SBOM and requires a 2xx response.
+The inventory API records
 it with unknown deployment context. Keep deployment evidence in the
 separately scoped deployed-inventory workflow. Omit the upload inputs and
 secret in pull request callers. The surrounding worker still owns scheduled

@@ -49,10 +49,6 @@ pub(crate) struct Artifact {
     pub(crate) sha256: String,
 }
 
-pub(crate) fn digest_valid(digest: &str) -> bool {
-    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 pub(crate) fn read_signed<T: serde::de::DeserializeOwned>(
     document: &Path,
     signature: &Path,
@@ -67,7 +63,7 @@ pub(crate) fn read_signed<T: serde::de::DeserializeOwned>(
         json!({
             "signer_sha256":signer,
             "public_key":pinned_key.to_ascii_lowercase(),
-            "signature_hex":signature.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+            "signature_hex":hex::encode(&signature),
             "document_sha256":crate::input::sha256_hex(&bytes),
             "document":std::str::from_utf8(&bytes)?,
 

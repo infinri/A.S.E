@@ -160,122 +160,16 @@ pub async fn evaluate<'a>(
         .iter()
         .map(|advisory| assess(advisory, &sources, by_id[advisory.id.as_str()]))
         .collect::<Result<Vec<_>>>()?;
-    let mut policies = BTreeMap::<_, Vec<_>>::new();
-    for binding in active_policies {
-        if binding.target == target && binding.observation == scan.provenance.id {
-            policies
-                .entry(binding.advisory.as_str())
-                .or_default()
-                .push(binding);
-        }
-    }
-    // Retain parse failures as unapplied reviews, without failing unrelated advisories.
-    let mut deployment_inventory = None;
-    for entry in &mut advisories {
-        let Some(assessment) = &mut entry.assessment else {
-            continue;
-        };
-        let mut reviews = BTreeMap::<Option<&str>, Vec<_>>::new();
-        let Some(bindings) = policies.get(entry.advisory.id.as_str()) else {
-            continue;
-        };
-        for &binding in bindings {
-            let purl = binding.package_purl.as_deref();
-            if purl.is_none_or(|p| {
-                matched_packages
-                    .get(entry.advisory.id.as_str())
-                    .is_some_and(|ps| ps.contains(p))
-            }) {
-                reviews.entry(purl).or_default().push(binding);
-            }
-        }
-        let exposure = if matched_packages.contains_key(entry.advisory.id.as_str())
-            && reviews
-                .values()
-                .flatten()
-                .any(|binding| binding.uses_portfolio())
-        {
-            Some(crate::store::exposure::confirmed(store, &entry.advisory.id, target, &scan).await)
-        } else {
-            None
-        };
-        let duplicate = || serde_json::json!({"status":"unapplied","reason":"duplicate review for the same deployment scope"});
-        if let Some(target_reviews) = reviews.remove(&None) {
-            entry.business_policy = Some(match target_reviews.as_slice() {
-                [binding] => binding.apply(
-                    &scan,
-                    observed_at_signed,
-                    entry.advisory,
-                    crate::risk_policy::DeploymentEvidence {
-                        inventory: None,
-                        portfolio: exposure.as_ref(),
-                        reachability: None,
-                    },
-                    assessment,
-                ),
-                _ => duplicate(),
-            });
-        }
-        for (package, bindings) in reviews {
-            let Some(purl) = package else { continue };
-            let mut effective = assessment.clone();
-            let policy = match bindings.as_slice() {
-                [binding] => {
-                    if deployment_inventory.is_none() {
-                        deployment_inventory = Some(crate::risk_policy::ReviewedInventory::parse(
-                            &store.inventory_for_snapshot(scan.snapshot_id).await?,
-                        ));
-                    }
-                    let identifiers = advisory_ids(entry.advisory);
-                    let reachability = match (
-                        binding.java_reachability_evidence,
-                        binding.function_reachability_evidence,
-                    ) {
-                        (Some(id), _) => {
-                            crate::java_reachability::for_policy(
-                                store,
-                                scan.provenance.id,
-                                id,
-                                identifiers,
-                                purl,
-                            )
-                            .await?
-                        }
-                        (None, Some(id)) => {
-                            crate::function_reachability::for_policy(
-                                store,
-                                scan.provenance.id,
-                                id,
-                                identifiers,
-                                purl,
-                            )
-                            .await?
-                        }
-                        (None, None) => None,
-                    };
-                    binding.apply(
-                        &scan,
-                        observed_at_signed,
-                        entry.advisory,
-                        crate::risk_policy::DeploymentEvidence {
-                            inventory: deployment_inventory.as_ref(),
-                            portfolio: exposure.as_ref(),
-                            reachability: reachability.as_ref(),
-                        },
-                        &mut effective,
-                    )
-                }
-                _ => duplicate(),
-            };
-            entry.package_policies.insert(
-                purl.to_owned(),
-                PackageAssessment {
-                    assessment: effective,
-                    business_policy: policy,
-                },
-            );
-        }
-    }
+    apply_deployment_policies(
+        store,
+        target,
+        &scan,
+        observed_at_signed,
+        active_policies,
+        &matched_packages,
+        &mut advisories,
+    )
+    .await?;
     let display_ids: BTreeMap<_, _> = advisories
         .iter()
         .map(|assessed| (assessed.advisory.id.as_str(), assessed.display_id))
@@ -346,6 +240,134 @@ pub async fn evaluate<'a>(
             .then(|| serde_json::to_value(report))
             .transpose()?,
     })
+}
+
+async fn apply_deployment_policies(
+    store: AdvisoryStore<'_>,
+    target: i64,
+    scan: &crate::store::StoredScan,
+    observed_at_signed: i64,
+    active_policies: &[crate::risk_policy::Activation],
+    matched_packages: &BTreeMap<&str, BTreeSet<&str>>,
+    advisories: &mut [AssessedAdvisory<'_>],
+) -> Result<()> {
+    let mut policies = BTreeMap::<_, Vec<_>>::new();
+    for binding in active_policies {
+        if binding.target == target && binding.observation == scan.provenance.id {
+            policies
+                .entry(binding.advisory.as_str())
+                .or_default()
+                .push(binding);
+        }
+    }
+    // Retain parse failures as unapplied reviews, without failing unrelated advisories.
+    let mut deployment_inventory = None;
+    for entry in advisories {
+        let Some(assessment) = &mut entry.assessment else {
+            continue;
+        };
+        let mut reviews = BTreeMap::<Option<&str>, Vec<_>>::new();
+        let Some(bindings) = policies.get(entry.advisory.id.as_str()) else {
+            continue;
+        };
+        for &binding in bindings {
+            let purl = binding.package_purl.as_deref();
+            if purl.is_none_or(|p| {
+                matched_packages
+                    .get(entry.advisory.id.as_str())
+                    .is_some_and(|ps| ps.contains(p))
+            }) {
+                reviews.entry(purl).or_default().push(binding);
+            }
+        }
+        let exposure = if matched_packages.contains_key(entry.advisory.id.as_str())
+            && reviews
+                .values()
+                .flatten()
+                .any(|binding| binding.uses_portfolio())
+        {
+            Some(crate::store::exposure::confirmed(store, &entry.advisory.id, target, scan).await)
+        } else {
+            None
+        };
+        let duplicate = || serde_json::json!({"status":"unapplied","reason":"duplicate review for the same deployment scope"});
+        if let Some(target_reviews) = reviews.remove(&None) {
+            entry.business_policy = Some(match target_reviews.as_slice() {
+                [binding] => binding.apply(
+                    scan,
+                    observed_at_signed,
+                    entry.advisory,
+                    crate::risk_policy::DeploymentEvidence {
+                        inventory: None,
+                        portfolio: exposure.as_ref(),
+                        reachability: None,
+                    },
+                    assessment,
+                ),
+                _ => duplicate(),
+            });
+        }
+        for (package, bindings) in reviews {
+            let Some(purl) = package else { continue };
+            let mut effective = assessment.clone();
+            let policy = match bindings.as_slice() {
+                [binding] => {
+                    if deployment_inventory.is_none() {
+                        deployment_inventory = Some(crate::risk_policy::ReviewedInventory::parse(
+                            &store.inventory_for_snapshot(scan.snapshot_id).await?,
+                        ));
+                    }
+                    let identifiers = advisory_ids(entry.advisory);
+                    let reachability = match (
+                        binding.java_reachability_evidence,
+                        binding.function_reachability_evidence,
+                    ) {
+                        (Some(id), _) => {
+                            crate::java_reachability::for_policy(
+                                store,
+                                scan.provenance.id,
+                                id,
+                                identifiers,
+                                purl,
+                            )
+                            .await?
+                        }
+                        (None, Some(id)) => {
+                            crate::function_reachability::for_policy(
+                                store,
+                                scan.provenance.id,
+                                id,
+                                identifiers,
+                                purl,
+                            )
+                            .await?
+                        }
+                        (None, None) => None,
+                    };
+                    binding.apply(
+                        scan,
+                        observed_at_signed,
+                        entry.advisory,
+                        crate::risk_policy::DeploymentEvidence {
+                            inventory: deployment_inventory.as_ref(),
+                            portfolio: exposure.as_ref(),
+                            reachability: reachability.as_ref(),
+                        },
+                        &mut effective,
+                    )
+                }
+                _ => duplicate(),
+            };
+            entry.package_policies.insert(
+                purl.to_owned(),
+                PackageAssessment {
+                    assessment: effective,
+                    business_policy: policy,
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
 pub async fn lifecycle<'a>(

@@ -57,11 +57,13 @@ jobs:
           test -s "$work/inventory.json"
           printf 'Authorization: Bearer %s\n' "$TOKEN" > "$work/authorization"
           unset TOKEN
-          curl --silent --show-error --fail --proto '=https' --connect-timeout 10 --max-time 60 \
+          status=$(curl --silent --show-error --fail --proto '=https' --connect-timeout 10 --max-time 60 \
             --header @"$work/authorization" --header 'Content-Type: application/json' \
             --data-binary @"$work/inventory.json" --output /dev/null \
-            --write-out 'Inventory API returned %{http_code}\n' \
-            "$ORIGIN/api/targets/$TARGET_ID/inventory"
+            --write-out '%{http_code}' \
+            "$ORIGIN/api/targets/$TARGET_ID/inventory")
+          printf 'Inventory API returned %s\n' "$status"
+          [[ "$status" == 2?? ]]
       - name: Retain SARIF report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
