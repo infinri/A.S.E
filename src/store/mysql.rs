@@ -93,18 +93,6 @@ impl MysqlInventory {
         Ok(Self { pool })
     }
 
-    pub(super) async fn latest_evaluation_report(
-        &self,
-        scan: i64,
-    ) -> Result<Option<(i64, Vec<u8>)>> {
-        Ok(sqlx::query_as(
-            "SELECT id, report FROM advisory_evaluations WHERE scan_id = ? ORDER BY id DESC LIMIT 1",
-        )
-        .bind(scan)
-        .fetch_optional(&self.pool)
-        .await?)
-    }
-
     crate::store::targets::target_operations!(
         "CONCAT(LEFT(DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at"
     );
