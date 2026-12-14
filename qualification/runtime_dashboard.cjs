@@ -77,6 +77,29 @@ async function receiptNavigation() {
   assert.equal(getElementById("behaviorControls").hidden, true);
   assert.deepEqual(getElementById("behaviorDetail").children, []);
   assert.deepEqual(getElementById("behaviorList").children, []);
+  const form = getElementById("inventoryPolicyForm");
+  const submitButton = {};
+  let fileRead;
+  form.querySelector = () => submitButton;
+  form.elements = {
+    policy: {files: [{size: 2, text: () => new Promise(resolve => { fileRead = resolve; })}]},
+    asOf: {value: "2026-01-01"}, scope: {value: "combined"},
+  };
+  getElementById("target").value = "7";
+  const submitPolicy = () => form.handlers.submit({preventDefault() {}, currentTarget: form});
+  const stale = submitPolicy();
+  await vm.runInContext("refresh()", context);
+  fileRead("{}");
+  await new Promise(setImmediate);
+  const policyUrl = "/api/targets/7/inventory-policy";
+  assert(!pending.has(policyUrl), "stale policy file submitted after refresh");
+  await stale;
+  const active = submitPolicy();
+  fileRead("{}");
+  await new Promise(setImmediate);
+  respond(policyUrl, 200, {passed: true});
+  await active;
+  assert.match(getElementById("inventoryPolicyResult").textContent, /"passed": true/);
   console.log("Dashboard receipt requests kept the newest results and reported SSO errors.");
 }
 

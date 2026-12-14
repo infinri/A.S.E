@@ -5,7 +5,15 @@ on:
     branches: [master]
     paths:
       - .github/workflows/database-contracts.yml
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
       - qualification/database_contracts.sh
+      - qualification/package_behavior.py
+      - tests/cli.rs
+      - src/correlation.rs
+      - src/schedule.rs
+      - src/schedule/**/*.rs
       - migrations/**/*.sql
       - src/store/**/*.rs
       - src/store/**/*.sql
