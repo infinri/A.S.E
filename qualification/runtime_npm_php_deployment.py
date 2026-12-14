@@ -12,6 +12,7 @@ import tarfile
 from urllib.parse import quote
 from zipfile import ZipFile
 
+from runtime_native_support import equal_streams
 from runtime_npm import observed_path as v8_path
 from runtime_npm_php import digest, finish, new_output, verify_file_set
 from runtime_php import observed_path as php_path
@@ -32,8 +33,9 @@ def verified_member(installed, name, source):
     actual = (installed / name).resolve(strict=True)
     if not actual.is_relative_to(installed) or not actual.is_file():
         raise ValueError("installed package member is outside the selected installation")
-    if actual.stat().st_size != len(source) or actual.read_bytes() != source:
-        raise ValueError(f"installed {name} differs from archive")
+    with actual.open("rb") as deployed:
+        if not equal_streams(source, deployed):
+            raise ValueError(f"installed {name} differs from archive")
 
 
 def verify_npm(archive, installed, member):
@@ -52,7 +54,8 @@ def verify_npm(archive, installed, member):
             if name in names:
                 raise ValueError("duplicate npm package member")
             names.add(name)
-            verified_member(installed, name, package.extractfile(entry).read())
+            with package.extractfile(entry) as source:
+                verified_member(installed, name, source)
     verify_file_set(installed, names)
     if member not in names or PurePosixPath("package.json") not in names:
         raise ValueError("npm archive lacks the selected package identity or function file")
@@ -89,7 +92,8 @@ def verify_composer(archive, installed, member, installed_json, index_path, inde
             if name in names:
                 raise ValueError("duplicate Composer package member")
             names.add(name)
-            verified_member(installed, name, package.read(entry))
+            with package.open(entry) as source:
+                verified_member(installed, name, source)
     verify_file_set(installed, names)
     if member not in names or PurePosixPath("composer.json") not in names:
         raise ValueError("Composer distribution lacks the selected function file or metadata")

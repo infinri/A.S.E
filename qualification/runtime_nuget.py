@@ -8,7 +8,7 @@ import shutil
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from runtime_native_support import archive, digest, evidence, options, run
+from runtime_native_support import archive, digest, equal_streams, evidence, options, run
 
 
 PACKAGE = "ase.fixture"
@@ -66,9 +66,11 @@ def collect(out, application, package, member, dll, purl, entrypoint, symbol, sy
         meta = ET.fromstring(content.read(manifests[0])).find("{*}metadata")
         package_id, version = meta.findtext("{*}id"), meta.findtext("{*}version")
         selected, sep, selected_version = purl.rpartition("@")
-        if (not sep or selected.lower() != "pkg:nuget/" + package_id.lower() or selected_version != version
-                or content.read(member) != dll.read_bytes()):
+        if not sep or selected.lower() != "pkg:nuget/" + package_id.lower() or selected_version != version:
             raise ValueError("selected package identity or installed assembly differs")
+        with content.open(member) as packed, dll.open("rb") as installed:
+            if not equal_streams(packed, installed):
+                raise ValueError("selected package identity or installed assembly differs")
     for source, dest in ((application, out / "application.bin"), (package, out / "library.bin")):
         if source != dest:
             shutil.copy2(source, dest)
@@ -88,7 +90,8 @@ def collect(out, application, package, member, dll, purl, entrypoint, symbol, sy
         raise ValueError("ambiguous or renamed managed assembly")
     shutil.copyfile(out / "application.bin", staged_app)
     with ZipFile(out / "library.bin") as content:
-        staged_dll.write_bytes(content.read(member))
+        with content.open(member) as source, staged_dll.open("wb") as destination:
+            shutil.copyfileobj(source, destination)
     staged_app.chmod(0o444)
     staged_dll.chmod(0o444)
     command = [mono, "--optimize=-inline", "--trace=all", str(staged_app), *arguments]

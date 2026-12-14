@@ -10,7 +10,12 @@ import shutil
 import tarfile
 from zipfile import ZipFile
 
-from runtime_native_support import collect_profile, run
+from runtime_native_support import collect_profile, equal_streams, run
+
+
+def same_contents(first, second):
+    with first.open("rb") as left, second.open("rb") as right:
+        return equal_streams(left, right)
 
 
 def go_archive(out, project, proxy, module, version, symbol):
@@ -46,7 +51,7 @@ def go_archive(out, project, proxy, module, version, symbol):
     proxy = proxy.resolve()
     encoded = "".join("!" + char.lower() if char.isupper() else char for char in module)
     released_zip = proxy / encoded / "@v" / (version + ".zip")
-    if released_zip.read_bytes() != (out / "library.bin").read_bytes():
+    if not same_contents(released_zip, out / "library.bin"):
         raise ValueError("prepared local Go proxy differs from the selected ZIP")
     go = os.environ.get("GO", "go")
     env = {"PATH": os.environ["PATH"], "HOME": str(out / "go-home"), "GOENV": "off",
@@ -57,7 +62,7 @@ def go_archive(out, project, proxy, module, version, symbol):
     run([go, "mod", "verify"], source, env)
     rebuilt = out / "application.rebuilt"
     run([go, "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", str(rebuilt), "."], source, env)
-    if rebuilt.read_bytes() != (out / "application.bin").read_bytes():
+    if not same_contents(rebuilt, out / "application.bin"):
         raise ValueError("Go executable differs from the isolated rebuild of the supplied inputs")
     run([go, "mod", "verify"], source, env)
 
@@ -122,7 +127,7 @@ def cargo_archive(out, project, binary_name, name, version, symbol, release):
              and obj["target"]["name"] == binary_name and obj["target"]["kind"] == ["bin"]]
     dependencies = [r for r in records if r.get("reason") == "compiler-artifact"
                     and r["package_id"] == resolved[0]["id"] and r["target"]["name"] == targets[0]]
-    if not dependencies or len(built) != 1 or built[0].read_bytes() != (out / "application.bin").read_bytes():
+    if not dependencies or len(built) != 1 or not same_contents(built[0], out / "application.bin"):
         raise ValueError("exact Cargo dependency and byte-identical rebuilt executable required")
     exact_cargo_sources(out / "library.bin", source, name, version)
 
