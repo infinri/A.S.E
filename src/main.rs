@@ -60,7 +60,7 @@ use crate::cli::Cli;
 pub(crate) use crate::cli::print_json;
 use crate::config::Config;
 use crate::inventory::parse_inventory;
-use crate::providers::Osv;
+use crate::osv::Osv;
 use crate::store::{
     InventoryContext, InventoryOrigin, Store, advisory::AdvisoryStore, mysql::MysqlInventory,
     postgres::PostgresInventory,

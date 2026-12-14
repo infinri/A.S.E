@@ -128,116 +128,113 @@ impl Store {
 
 // The caller holds the target's evaluation transaction. Read immutable alias
 // evidence only for a package with a current, direct Grype match.
-macro_rules! reopen_guarded {
-    ($transaction:expr, $target:expr, $scan:expr, $evaluation:expr, $matches:expr,
-     $columns:literal, $target_bind:literal, $scan_bind:literal, $evaluation_bind:literal) => {{
-        if $scan.provider == crate::grype::NAME
-            && $scan.provenance.context == "deployed"
-            && !$matches.is_empty()
-        {
-            let mut positives =
-                std::collections::BTreeMap::<String, std::collections::BTreeSet<&str>>::new();
-            for &(purl, advisory) in $matches {
-                let package = purl.parse::<packageurl::PackageUrl>()?;
-                positives
-                    .entry(crate::remediation::package_key(&package))
-                    .or_default()
-                    .insert(advisory);
-            }
-            let episodes = sqlx::query_as::<_, (i64, String, String, i64)>(concat!(
-                "SELECT history.id, ",
-                $columns,
-                ", history.affected_evaluation_id
-                 FROM advisory_remediations AS history
-                 JOIN advisory_occurrences AS occurrence ON occurrence.id = history.occurrence_id
-                 JOIN provider_scans AS fixed ON fixed.id = history.fixed_scan_id
-                 JOIN provider_scans AS regression ON regression.id = ",
-                $scan_bind,
-                "
-                 WHERE occurrence.target_id = ",
-                $target_bind,
-                " AND occurrence.provider = 'OSV'
-                   AND occurrence.state <> 'withdrawn' AND history.grype_check_scan_id IS NOT NULL
-                   AND history.reopened_evaluation_id IS NULL
-                   AND regression.id > fixed.id AND regression.id > history.grype_check_scan_id
-                   AND regression.observation_id <> fixed.observation_id
-                 ORDER BY history.affected_evaluation_id"
-            ))
-            .bind($scan.id)
-            .bind($target)
-            .fetch_all(&mut **$transaction)
-            .await?;
-            let mut cached_evaluation = None;
-            let mut aliases = std::collections::BTreeMap::new();
-            for (id, key, advisory, affected) in episodes {
-                let Some(identities) = positives.get(&key) else {
-                    continue;
-                };
-                if !identities.contains(advisory.as_str()) {
-                    if cached_evaluation != Some(affected) {
-                        let (scan_id, report) = sqlx::query_as::<_, (i64, Vec<u8>)>(concat!(
-                            "SELECT scan_id, report FROM advisory_evaluations WHERE id = ",
-                            $evaluation_bind
-                        ))
-                        .bind(affected)
-                        .fetch_one(&mut **$transaction)
-                        .await?;
-                        aliases = crate::correlation::affected_aliases(&report, scan_id);
-                        cached_evaluation = Some(affected);
-                    }
-                    if !aliases
-                        .get(&advisory)
-                        .is_some_and(|known| identities.iter().any(|id| known.contains(*id)))
-                    {
-                        continue;
-                    }
+macro_rules! reopen_episodes {
+    ($db:ty, $active:expr, $provider:ident, $columns:literal, $target_bind:literal, $scan_bind:literal) => {
+        pub(super) async fn reopen(
+            transaction: &mut Transaction<'_, $db>,
+            target: i64,
+            scan: &StoredScan,
+            evaluation: i64,
+            evidence: &crate::store::lifecycle::EvaluationEvidence<'_>,
+        ) -> Result<()> {
+            if scan.provider == crate::grype::NAME
+                && scan.provenance.context == "deployed"
+                && !evidence.grype_rollbacks.is_empty()
+            {
+                let mut positives =
+                    std::collections::BTreeMap::<String, std::collections::BTreeSet<&str>>::new();
+                for &(purl, advisory) in evidence.grype_rollbacks {
+                    let package = purl.parse::<packageurl::PackageUrl>()?;
+                    positives
+                        .entry(crate::remediation::package_key(&package))
+                        .or_default()
+                        .insert(advisory);
                 }
-                reopen_episode($transaction, id, $evaluation, &[]).await?;
+                let episodes = sqlx::query_as::<_, (i64, String, String, i64)>(concat!(
+                    "SELECT history.id, ",
+                    $columns,
+                    ", history.affected_evaluation_id
+                     FROM advisory_remediations AS history
+                     JOIN advisory_occurrences AS occurrence ON occurrence.id = history.occurrence_id
+                     JOIN provider_scans AS fixed ON fixed.id = history.fixed_scan_id
+                     JOIN provider_scans AS regression ON regression.id = ",
+                    $scan_bind,
+                    "
+                     WHERE occurrence.target_id = ",
+                    $target_bind,
+                    " AND occurrence.provider = 'OSV'
+                       AND occurrence.state <> 'withdrawn' AND history.grype_check_scan_id IS NOT NULL
+                       AND history.reopened_evaluation_id IS NULL
+                       AND regression.id > fixed.id AND regression.id > history.grype_check_scan_id
+                       AND regression.observation_id <> fixed.observation_id
+                     ORDER BY history.affected_evaluation_id"
+                ))
+                .bind(scan.id)
+                .bind(target)
+                .fetch_all(&mut **transaction)
+                .await?;
+                let mut cached_evaluation = None;
+                let mut aliases = std::collections::BTreeMap::new();
+                for (id, key, advisory, affected) in episodes {
+                    let Some(identities) = positives.get(&key) else {
+                        continue;
+                    };
+                    if !identities.contains(advisory.as_str()) {
+                        if cached_evaluation != Some(affected) {
+                            let (scan_id, report) = sqlx::query_as::<_, (i64, Vec<u8>)>(concat!(
+                                "SELECT scan_id, report FROM advisory_evaluations WHERE id = ",
+                                $scan_bind
+                            ))
+                            .bind(affected)
+                            .fetch_one(&mut **transaction)
+                            .await?;
+                            aliases = crate::correlation::affected_aliases(&report, scan_id);
+                            cached_evaluation = Some(affected);
+                        }
+                        if !aliases
+                            .get(&advisory)
+                            .is_some_and(|known| identities.iter().any(|id| known.contains(*id)))
+                        {
+                            continue;
+                        }
+                    }
+                    reopen_episode(transaction, id, evaluation, &[]).await?;
+                }
             }
-        }
-    }};
-}
-pub(super) use reopen_guarded;
 
-pub(super) async fn reopen(
-    transaction: &mut Transaction<'_, Sqlite>,
-    target: i64,
-    scan: &StoredScan,
-    evaluation: i64,
-    evidence: &crate::store::lifecycle::EvaluationEvidence<'_>,
-) -> Result<()> {
-    crate::store::remediation::reopen_guarded!(
-        transaction,
-        target,
-        scan,
-        evaluation,
-        evidence.grype_rollbacks,
-        "history.package_key, occurrence.advisory_id",
-        "?",
-        "?",
-        "?"
-    );
-    let matches = evidence.matches;
-    if !can_reopen(scan, matches) {
-        return Ok(());
-    }
-    let active = sqlx::query_as::<_, (i64, String, String)>(ACTIVE_SQL)
-        .bind(target)
-        .bind(scan.id)
-        .bind(&scan.provider)
-        .fetch_all(&mut **transaction)
-        .await?;
-    if active.is_empty() {
-        return Ok(());
-    }
-    let regressed = regressed_matches(&scan.provider, matches);
-    for (id, key, advisory) in active {
-        if let Some(purls) = regressed.get(&(key, advisory.as_str())) {
-            reopen_episode(transaction, id, evaluation, purls).await?;
+            let matches = evidence.matches;
+            if !can_reopen(scan, matches) {
+                return Ok(());
+            }
+            let active = sqlx::query_as::<_, (i64, String, String)>($active)
+                .bind(target)
+                .bind(scan.id)
+                .bind(scan.provider.$provider())
+                .fetch_all(&mut **transaction)
+                .await?;
+            if active.is_empty() {
+                return Ok(());
+            }
+            let regressed = regressed_matches(&scan.provider, matches);
+            for (id, key, advisory) in active {
+                if let Some(purls) = regressed.get(&(key, advisory.as_str())) {
+                    reopen_episode(transaction, id, evaluation, purls).await?;
+                }
+            }
+            Ok(())
         }
-    }
-    Ok(())
+    };
 }
+pub(super) use reopen_episodes;
+
+reopen_episodes!(
+    Sqlite,
+    ACTIVE_SQL,
+    as_str,
+    "history.package_key, occurrence.advisory_id",
+    "?",
+    "?"
+);
 
 async fn reopen_episode(
     connection: &mut SqliteConnection,
@@ -402,8 +399,7 @@ fn render_history(
     occurrence: i64,
     mut rows: Vec<Remediation>,
 ) -> Result<serde_json::Value> {
-    let next_after = (rows.len() == 101).then(|| rows[99].id);
-    rows.truncate(100);
+    let next_after = super::page_cursor(&mut rows, 100, |row| row.id);
     let rows = rows
         .into_iter()
         .map(|row| {
@@ -744,7 +740,7 @@ macro_rules! exercise_remediation {
             advisory
                 .record_scan(&snapshot, crate::grype::NAME, &raw)
                 .await?;
-            let evaluation = crate::grype_remediation::evaluate(advisory, target).await?;
+            let evaluation = crate::grype_remediation::evaluate_scan(advisory, target, None).await?;
             let rows = advisory
                 .remediation_history(target, occurrence, resolved)
                 .await?;

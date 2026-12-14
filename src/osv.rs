@@ -10,7 +10,7 @@ use cvss::Cvss;
 use packageurl::PackageUrl;
 use serde::{Deserialize, Serialize};
 
-use crate::providers::{Advisory, AdvisorySeverity, Finding, ScanReport};
+use crate::providers::{Advisory, AdvisoryProvider, AdvisorySeverity, Finding, ScanReport};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
 const QUERY_BATCH_URL: &str = "https://api.osv.dev/v1/querybatch";
@@ -86,115 +86,124 @@ struct AdvisoryReference {
     modified: String,
 }
 
-/// OSV can respond with an empty result for an unmapped PURL. Use only
-/// application package selectors with known upstream type mappings and
-/// ordinary package identity. Distribution and qualified selectors need
-/// provider-specific applicability checks.
-pub fn supports_purl(purl: &str) -> bool {
-    if purl.len() > MAX_PURL_BYTES {
-        return false;
-    }
-    let Ok(parsed) = purl.parse::<PackageUrl>() else {
-        return false;
-    };
-    parsed.version().is_some_and(|version| !version.is_empty())
-        && parsed.qualifiers().is_empty()
-        && parsed.subpath().is_none()
-        && match parsed.ty() {
+pub struct Osv;
+
+pub(crate) fn supports_package(purl: &PackageUrl<'_>, encoded_len: usize) -> bool {
+    encoded_len <= MAX_PURL_BYTES
+        && purl.version().is_some_and(|version| !version.is_empty())
+        && purl.qualifiers().is_empty()
+        && purl.subpath().is_none()
+        && match purl.ty() {
             "npm" => true,
-            "composer" | "golang" | "maven" => parsed.namespace().is_some(),
-            "cargo" | "gem" | "nuget" | "pypi" => parsed.namespace().is_none(),
+            "composer" | "golang" | "maven" => purl.namespace().is_some(),
+            "cargo" | "gem" | "nuget" | "pypi" => purl.namespace().is_none(),
             _ => false,
         }
 }
 
-/// Call this only after the caller has authorized disclosure of these
-/// package identifiers and versions to OSV.
-pub async fn scan(purls: &BTreeSet<String>) -> Result<ScanReport> {
-    ensure!(
-        purls.len() <= MAX_PACKAGES,
-        "OSV scan exceeds {MAX_PACKAGES} package selectors"
-    );
-    for (index, purl) in purls.iter().enumerate() {
-        ensure!(
-            supports_purl(purl),
-            "package selector {} cannot be queried by OSV",
-            index + 1
-        );
+impl AdvisoryProvider for Osv {
+    fn name(&self) -> &'static str {
+        "OSV"
     }
-    let observed_at_unix_seconds = UNIX_EPOCH
-        .elapsed()
-        .context("system clock predates the Unix epoch")?
-        .as_secs();
-    let mut findings = Matches::default();
-    if !purls.is_empty() {
-        let client = client()?;
 
-        tokio::time::timeout(MAX_SCAN_DURATION, async {
-            let selectors: Vec<_> = purls.iter().map(String::as_str).collect();
-            for chunk in selectors.chunks(BATCH_SIZE) {
-                query_batch(&client, chunk, &mut findings).await?;
-            }
-            Ok::<(), anyhow::Error>(())
+    /// OSV can respond with an empty result for an unmapped PURL. Use only
+    /// application package selectors with known upstream type mappings and
+    /// ordinary package identity. Distribution and qualified selectors need
+    /// provider-specific applicability checks.
+    fn supports(&self, purl: &str) -> bool {
+        if purl.len() > MAX_PURL_BYTES {
+            return false;
+        }
+        let Ok(parsed) = purl.parse::<PackageUrl>() else {
+            return false;
+        };
+        supports_package(&parsed, purl.len())
+    }
+
+    /// Call this only after the caller has authorized disclosure of these
+    /// package identifiers and versions to OSV.
+    async fn scan(&self, purls: &BTreeSet<String>) -> Result<ScanReport> {
+        ensure!(
+            purls.len() <= MAX_PACKAGES,
+            "OSV scan exceeds {MAX_PACKAGES} package selectors"
+        );
+        for (index, purl) in purls.iter().enumerate() {
+            ensure!(
+                self.supports(purl),
+                "package selector {} cannot be queried by OSV",
+                index + 1
+            );
+        }
+        let observed_at_unix_seconds = UNIX_EPOCH
+            .elapsed()
+            .context("system clock predates the Unix epoch")?
+            .as_secs();
+        let mut findings = Matches::default();
+        if !purls.is_empty() {
+            let client = client()?;
+
+            tokio::time::timeout(MAX_SCAN_DURATION, async {
+                let selectors: Vec<_> = purls.iter().map(String::as_str).collect();
+                for chunk in selectors.chunks(BATCH_SIZE) {
+                    query_batch(&client, chunk, &mut findings).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            })
+            .await
+            .context("OSV scan exceeded the five-minute deadline")??;
+        }
+        Ok(ScanReport {
+            provider: self.name(),
+            observed_at_unix_seconds,
+            queried_packages: purls.len(),
+            findings: findings
+                .entries
+                .into_iter()
+                .map(|((purl, id), modified)| Finding {
+                    purl: purl.to_owned(),
+                    id,
+                    modified,
+                })
+                .collect(),
+        })
+    }
+
+    /// Retrieve metadata for OSV-issued advisory IDs in a prior match result.
+    /// The requests send advisory IDs only. Match and metadata revisions are
+    /// recorded independently because OSV serves them through separate endpoints.
+    async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>> {
+        let ids = findings
+            .iter()
+            .map(|finding| finding.id.as_str())
+            .collect::<BTreeSet<_>>();
+        ensure!(
+            ids.len() <= MAX_ADVISORY_LOOKUPS,
+            "OSV enrichment exceeds {MAX_ADVISORY_LOOKUPS} distinct advisory IDs"
+        );
+        ensure!(
+            ids.iter().all(|id| valid_advisory_id(id)),
+            "OSV enrichment received an invalid advisory ID"
+        );
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let client = client()?;
+        let requests = stream::iter(ids)
+            .map(|id| fetch_advisory(&client, id))
+            .buffer_unordered(MAX_CONCURRENT_LOOKUPS);
+        tokio::time::timeout(MAX_ENRICHMENT_DURATION, async {
+            let mut advisories: Vec<Advisory> = requests.try_collect().await?;
+            advisories.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+            Ok(advisories)
         })
         .await
-        .context("OSV scan exceeded the five-minute deadline")??;
+        .context("OSV advisory enrichment exceeded the two-minute deadline")?
     }
-    Ok(ScanReport {
-        provider: "OSV",
-        observed_at_unix_seconds,
-        queried_packages: purls.len(),
-        findings: findings
-            .entries
-            .into_iter()
-            .map(|((purl, id), modified)| Finding {
-                purl: purl.to_owned(),
-                id,
-                modified,
-            })
-            .collect(),
-    })
-}
-
-/// Retrieve metadata for OSV-issued advisory IDs in a prior match result.
-/// The requests send advisory IDs only. Match and metadata revisions are
-/// recorded independently because OSV serves them through separate endpoints.
-pub async fn enrich(findings: &[Finding]) -> Result<Vec<Advisory>> {
-    let ids = findings
-        .iter()
-        .map(|finding| finding.id.as_str())
-        .collect::<BTreeSet<_>>();
-    ensure!(
-        ids.len() <= MAX_ADVISORY_LOOKUPS,
-        "OSV enrichment exceeds {MAX_ADVISORY_LOOKUPS} distinct advisory IDs"
-    );
-    ensure!(
-        ids.iter().all(|id| valid_advisory_id(id)),
-        "OSV enrichment received an invalid advisory ID"
-    );
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let client = client()?;
-    let requests = stream::iter(ids)
-        .map(|id| fetch_advisory(&client, id))
-        .buffer_unordered(MAX_CONCURRENT_LOOKUPS);
-    tokio::time::timeout(MAX_ENRICHMENT_DURATION, async {
-        let mut advisories: Vec<Advisory> = requests.try_collect().await?;
-        advisories.sort_unstable_by(|left, right| left.id.cmp(&right.id));
-        Ok(advisories)
-    })
-    .await
-    .context("OSV advisory enrichment exceeded the two-minute deadline")?
 }
 
 fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
+    crate::input::https_client(Duration::from_secs(30))
         .build()
         .context("could not initialize the OSV HTTPS client")
 }
@@ -761,16 +770,14 @@ mod tests {
 
     #[test]
     fn limits_coverage_to_known_versioned_application_selectors() {
-        assert!(supports_purl("pkg:npm/%40test/name@1.0.0"));
-        assert!(supports_purl("pkg:cargo/serde@1.0.228"));
-        assert!(supports_purl("pkg:composer/vendor/library@1.2.3"));
-        assert!(!supports_purl("pkg:generic/library@1.2.3"));
-        assert!(!supports_purl("pkg:pypi/package"));
-        assert!(!supports_purl("pkg:maven/library@1.2.3"));
-        assert!(!supports_purl("pkg:npm/app@1.2.3?repository_url=test"));
-        assert!(!supports_purl(
-            "pkg:golang/github.com/org/library@v1.2.3#internal"
-        ));
+        assert!(Osv.supports("pkg:npm/%40test/name@1.0.0"));
+        assert!(Osv.supports("pkg:cargo/serde@1.0.228"));
+        assert!(Osv.supports("pkg:composer/vendor/library@1.2.3"));
+        assert!(!Osv.supports("pkg:generic/library@1.2.3"));
+        assert!(!Osv.supports("pkg:pypi/package"));
+        assert!(!Osv.supports("pkg:maven/library@1.2.3"));
+        assert!(!Osv.supports("pkg:npm/app@1.2.3?repository_url=test"));
+        assert!(!Osv.supports("pkg:golang/github.com/org/library@v1.2.3#internal"));
     }
 
     #[test]
@@ -888,11 +895,11 @@ mod tests {
             modified: "2026-07-01T00:00:00Z".into(),
         };
         let unsafe_id = [finding("../arbitrary".into())];
-        assert!(enrich(&unsafe_id).await.is_err());
+        assert!(Osv.enrich(&unsafe_id).await.is_err());
         let excessive_ids = (0..=MAX_ADVISORY_LOOKUPS)
             .map(|index| finding(format!("TEST-{index}")))
             .collect::<Vec<_>>();
-        assert!(enrich(&excessive_ids).await.is_err());
+        assert!(Osv.enrich(&excessive_ids).await.is_err());
     }
 
     #[tokio::test]
@@ -904,7 +911,7 @@ mod tests {
             id: id.to_owned(),
             modified: "2026-07-01T00:00:00Z".to_owned(),
         });
-        let advisories = enrich(&findings).await?;
+        let advisories = Osv.enrich(&findings).await?;
         assert_eq!(advisories.len(), 1);
         let advisory = &advisories[0];
         assert_eq!(advisory.id, id);
@@ -970,7 +977,7 @@ mod tests {
             .iter()
             .flat_map(|(affected, fixed, _)| [affected.to_string(), fixed.to_string()])
             .collect::<BTreeSet<_>>();
-        let report = scan(&purls).await?;
+        let report = Osv.scan(&purls).await?;
         assert_eq!(report.queried_packages, purls.len());
         for (affected, fixed, id) in cases {
             assert!(

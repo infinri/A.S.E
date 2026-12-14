@@ -323,6 +323,31 @@ fn reported_confidence(confidence: ConfidenceScore) -> Option<f32> {
     (0.0..=1.0).contains(&reported).then_some(reported)
 }
 
+pub(crate) fn qualified_name<'a>(package: &'a PackageUrl<'_>) -> std::borrow::Cow<'a, str> {
+    match package.namespace() {
+        Some(namespace) => format!("{namespace}/{}", package.name()).into(),
+        None => package.name().into(),
+    }
+}
+
+pub(crate) fn matches_registry_name(package: &PackageUrl<'_>, name: &str) -> bool {
+    registry_name(package.ty(), &qualified_name(package)) == registry_name(package.ty(), name)
+}
+
+pub(crate) fn registry_name<'a>(ecosystem: &str, name: &'a str) -> std::borrow::Cow<'a, str> {
+    match ecosystem {
+        "nuget" => name.to_ascii_lowercase().into(),
+        "pypi" => name
+            .split(['-', '_', '.'])
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase()
+            .into(),
+        _ => name.into(),
+    }
+}
+
 pub(crate) fn usable_purl(
     reported: Option<&str>,
     declared_version: Option<&str>,

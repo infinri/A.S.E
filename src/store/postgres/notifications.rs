@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sqlx::PgConnection;
 
 use super::PostgresInventory;
@@ -6,7 +6,7 @@ use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
         DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
-        validate_destinations, validate_timestamp,
+        enqueue_destinations, validate_destinations, validate_timestamp,
     },
 };
 
@@ -17,12 +17,7 @@ impl PostgresInventory {
         destinations: &[String],
         now: i64,
     ) -> Result<Vec<i64>> {
-        validate_timestamp(now)?;
-        let destinations = validate_destinations(destinations)?;
-        ensure!(
-            !destinations.is_empty(),
-            "at least one notification destination is required"
-        );
+        let destinations = enqueue_destinations(destinations, now)?;
         let mut transaction = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *transaction)

@@ -59,45 +59,14 @@ impl MysqlInventory {
     }
 }
 
-pub(in crate::store::mysql) async fn reopen(
-    transaction: &mut Transaction<'_, MySql>,
-    target: i64,
-    scan: &StoredScan,
-    evaluation: i64,
-    evidence: &crate::store::lifecycle::EvaluationEvidence<'_>,
-) -> Result<()> {
-    crate::store::remediation::reopen_guarded!(
-        transaction,
-        target,
-        scan,
-        evaluation,
-        evidence.grype_rollbacks,
-        "history.package_key, CONVERT(occurrence.advisory_id USING utf8mb4)",
-        "?",
-        "?",
-        "?"
-    );
-    let matches = evidence.matches;
-    if !can_reopen(scan, matches) {
-        return Ok(());
-    }
-    let active = sqlx::query_as::<_, (i64, String, String)>(MYSQL_ACTIVE_SQL)
-        .bind(target)
-        .bind(scan.id)
-        .bind(scan.provider.as_bytes())
-        .fetch_all(&mut **transaction)
-        .await?;
-    if active.is_empty() {
-        return Ok(());
-    }
-    let regressed = regressed_matches(&scan.provider, matches);
-    for (id, key, advisory) in active {
-        if let Some(purls) = regressed.get(&(key, advisory.as_str())) {
-            reopen_episode(transaction, id, evaluation, purls).await?;
-        }
-    }
-    Ok(())
-}
+crate::store::remediation::reopen_episodes!(
+    MySql,
+    MYSQL_ACTIVE_SQL,
+    as_bytes,
+    "history.package_key, CONVERT(occurrence.advisory_id USING utf8mb4)",
+    "?",
+    "?"
+);
 
 async fn reopen_episode(
     connection: &mut MySqlConnection,

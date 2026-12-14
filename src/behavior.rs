@@ -67,10 +67,6 @@ pub(crate) fn inspect(raw: &[u8], purl: &str) -> Result<Evidence> {
         .version()
         .context("supply an exact package version")?;
     ensure!(
-        !version.trim().is_empty(),
-        "supply an exact package version"
-    );
-    ensure!(
         matches!(subject.ty(), "pypi" | "npm" | "golang" | "cargo" | "gem"),
         "unsupported GuardDog package ecosystem"
     );
@@ -89,14 +85,8 @@ pub(crate) fn inspect(raw: &[u8], purl: &str) -> Result<Evidence> {
             reported == version,
             "report package version differs from the supplied URL"
         );
-        let expected = subject.namespace().map_or_else(
-            || subject.name().to_owned(),
-            |namespace| format!("{namespace}/{}", subject.name()),
-        );
-        let normalized =
-            |name: &str| crate::remediation_plan::registry_name(subject.ty(), name).into_owned();
         ensure!(
-            normalized(&report.package) == normalized(&expected),
+            crate::inventory::matches_registry_name(&subject, &report.package),
             "report package name differs from the supplied URL"
         );
     }

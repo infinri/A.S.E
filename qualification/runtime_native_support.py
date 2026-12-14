@@ -1,13 +1,14 @@
 """Common evidence export for controlled native qualification builds."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from artifact_integrity import digest, evidence_digests
 
 
 def options(strip=False):
@@ -30,22 +31,6 @@ def run(command, cwd, env=None):
                           timeout=180).stdout
 
 
-def equal_streams(left, right):
-    while True:
-        block = left.read(256 * 1024)
-        if block != right.read(256 * 1024):
-            return False
-        if not block:
-            return True
-
-def digest(path):
-    value = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(256 * 1024), b""):
-            value.update(block)
-    return value.hexdigest()
-
-
 def archive(path, files):
     with ZipFile(path, "w") as target:
         for name, data in sorted(files.items()):
@@ -57,8 +42,7 @@ def evidence(out, provider, version, invocation, purl, entrypoint, symbol, path,
     record = dict(provider=provider, provider_version=version, invocation=list(map(str, invocation)),
                   entrypoint=entrypoint, symbol=symbol, path=path,
                   status="unsupported" if unsupported else ("observed" if path else "unknown"), scope=scope, purl=purl,
-                  application_sha256=digest(out / "application.bin"),
-                  library_sha256=digest(out / "library.bin"), report_sha256=digest(out / "report.raw"))
+                  **evidence_digests(out / "application.bin", out / "library.bin", out / "report.raw"))
     (out / "analysis.json").write_text(json.dumps(record, indent=2) + "\n")
 
 

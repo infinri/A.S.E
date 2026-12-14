@@ -28,14 +28,9 @@ pub struct Options {
 }
 
 pub fn authenticate(document: &[u8], trusted_key: &str, signature: &[u8]) -> Result<String> {
-    ensure!(
-        trusted_key.len() == 64 && trusted_key.bytes().all(|b| b.is_ascii_hexdigit()),
-        "trusted Ed25519 public key must contain 64 hex digits"
-    );
-    let mut key = [0u8; 32];
-    for (index, byte) in key.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&trusted_key[index * 2..index * 2 + 2], 16)?;
-    }
+    let mut key = [0; 32];
+    hex::decode_to_slice(trusted_key, &mut key)
+        .map_err(|_| anyhow::anyhow!("trusted Ed25519 public key must contain 64 hex digits"))?;
     UnparsedPublicKey::new(&ED25519, key)
         .verify(document, signature)
         .ok()

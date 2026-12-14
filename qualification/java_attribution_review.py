@@ -8,6 +8,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from artifact_integrity import digest as sha256
+
 
 REVIEW_RECORDS = (
     "advisory.json",
@@ -17,11 +19,6 @@ REVIEW_RECORDS = (
     "affected-build.log",
     "patched-build.log",
 )
-
-
-def sha256(path):
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def verify_release_pair(draft, evidence, source):

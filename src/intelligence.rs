@@ -106,11 +106,7 @@ pub async fn fetch_signals(cves: BTreeSet<&str>) -> Result<Intelligence> {
         return Ok(Intelligence::default());
     }
 
-    let client = Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(15))
+    let client = crate::input::https_client(Duration::from_secs(15))
         .build()
         .context("could not initialize the intelligence HTTPS client")?;
     let ((kev, kev_checked_at), (first_epss, epss)) = tokio::join!(

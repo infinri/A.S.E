@@ -96,12 +96,7 @@ impl Store {
         destinations: &[String],
         now: i64,
     ) -> Result<Vec<i64>> {
-        validate_timestamp(now)?;
-        let destinations = validate_destinations(destinations)?;
-        ensure!(
-            !destinations.is_empty(),
-            "at least one notification destination is required"
-        );
+        let destinations = enqueue_destinations(destinations, now)?;
         let mut transaction = self.pool.begin().await?;
         let requested = serde_json::to_string(&destinations)?;
         sqlx::query(
@@ -400,6 +395,16 @@ pub(crate) fn is_destination_name(destination: &str) -> bool {
         && destination
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+pub(super) fn enqueue_destinations(destinations: &[String], now: i64) -> Result<Vec<&str>> {
+    validate_timestamp(now)?;
+    let destinations = validate_destinations(destinations)?;
+    ensure!(
+        !destinations.is_empty(),
+        "at least one notification destination is required"
+    );
+    Ok(destinations)
 }
 
 pub(super) fn validate_destinations(destinations: &[String]) -> Result<Vec<&str>> {

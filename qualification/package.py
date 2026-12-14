@@ -1,7 +1,6 @@
 """Prepare and checksum the current host's standalone A.S.E. V2 native archive."""
 import argparse
 import gzip
-import hashlib
 import io
 import posixpath
 import re
@@ -13,17 +12,16 @@ import tarfile
 from urllib.parse import quote, unquote, urlsplit
 import zipfile
 
+from artifact_integrity import digest
+
 
 MARKDOWN_DESTINATION = re.compile(r"(\]\()([^\s)]+)(\))")
 SOURCE = "https://github.com/infinri/A.S.E"
 
 
-def digest(path):
-    with path.open("rb") as stream:
-        value = hashlib.sha256()
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            value.update(block)
-        return value.hexdigest()
+def native_archive_name(system):
+    suffix = ".zip" if system == "windows" else ".tar.gz"
+    return f"ase-{system}-{platform.machine().lower()}{suffix}"
 
 
 def packaged_guide(path, member, members, root, revision):
@@ -60,7 +58,7 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
     guides.extend(sorted((root / "docs/rebuild").glob("*.md")))
     files.extend((p, p.relative_to(root).as_posix()) for p in guides)
     collectors = (
-        "runtime_native_collect.py", "runtime_native_support.py", "runtime_nuget.py",
+        "artifact_integrity.py", "runtime_native_collect.py", "runtime_native_support.py", "runtime_nuget.py",
         "runtime_npm_php_deployment.py", "runtime_npm_php.py", "runtime_npm.py",
         "runtime_php.py", "runtime_php_release_index.json", "runtime_python.py", "runtime_ruby.rb",
     )
@@ -91,11 +89,9 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
         member: packaged_guide(path, member, members, root, revision)
         for path, member in files if member.endswith(".md") and not member.startswith("third-party/")
     }
-    machine = platform.machine().lower()
-    name = f"ase-{system}-{machine}"
+    archive = output / native_archive_name(system)
     output.mkdir(parents=True, exist_ok=True)
     if system == "windows":
-        archive = output / (name + ".zip")
         with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as package:
             for path, member in files:
                 entry = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
@@ -106,7 +102,6 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
                 with source, package.open(entry, "w") as target:
                     shutil.copyfileobj(source, target)
     else:
-        archive = output / (name + ".tar.gz")
         with archive.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed:
             with tarfile.open(mode="w", fileobj=compressed) as package:
                 for path, member in files:

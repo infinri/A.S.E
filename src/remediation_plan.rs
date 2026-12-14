@@ -1,10 +1,14 @@
-use std::{borrow::Cow, time::SystemTime};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{grype, grype_remediation, inventory::parse_cyclonedx, store::advisory::AdvisoryStore};
+use crate::{
+    grype, grype_remediation,
+    inventory::{parse_cyclonedx, registry_name},
+    store::advisory::AdvisoryStore,
+};
 
 #[derive(clap::Args, Deserialize)]
 pub struct Selection {
@@ -41,14 +45,7 @@ pub async fn build(store: AdvisoryStore<'_>, target: i64, query: &Selection) -> 
         plan["reason"] = json!("package_not_in_snapshot");
         return Ok(plan);
     }
-    let matches: Vec<_> = report
-        .findings
-        .iter()
-        .filter(|f| {
-            f.vulnerability.id == query.advisory && f.artifact.purl.as_deref() == Some(&query.purl)
-        })
-        .collect();
-    if let [finding] = matches.as_slice()
+    if let Some(finding) = report.unique_finding(&query.advisory, &query.purl)
         && let Some((fixed, rule)) = renovate_rule(finding)
     {
         let selected = store.latest_scan(target, Some(grype::NAME)).await?;
@@ -145,23 +142,8 @@ pub async fn renovate_config(
     Ok(config)
 }
 
-pub(crate) fn registry_name<'a>(ecosystem: &str, name: &'a str) -> Cow<'a, str> {
-    match ecosystem {
-        "nuget" => name.to_ascii_lowercase().into(),
-        "pypi" => name
-            .split(['-', '_', '.'])
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("-")
-            .to_ascii_lowercase()
-            .into(),
-        _ => name.into(),
-    }
-}
-
 pub(crate) fn renovate_rule(finding: &grype::Finding) -> Option<(&str, Value)> {
-    let selector = grype_remediation::direct_application_selector(finding)?;
-    let purl = selector.parse::<packageurl::PackageUrl>().ok()?;
+    let (purl, _) = grype_remediation::direct_application_selector(finding)?;
     let versions = finding.vulnerability.fix.versions.as_deref()?;
     let [fixed] = versions else { return None };
     let (managers, datasource): (&[&str], &str) = match purl.ty() {

@@ -8,7 +8,8 @@ import shutil
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from runtime_native_support import archive, digest, equal_streams, evidence, options, run
+from artifact_integrity import digest, equal_streams
+from runtime_native_support import archive, evidence, options, run
 
 
 PACKAGE = "ase.fixture"

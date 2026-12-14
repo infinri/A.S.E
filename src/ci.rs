@@ -192,17 +192,10 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
             version.to_owned()
         }
     };
-    let matches = base
+    let finding = base
         .report
-        .findings
-        .iter()
-        .filter(|f| {
-            f.vulnerability.id == plan.advisory && f.artifact.purl.as_deref() == Some(&plan.purl)
-        })
-        .collect::<Vec<_>>();
-    let [finding] = matches.as_slice() else {
-        anyhow::bail!("baseline has no unambiguous finding for the reviewed plan");
-    };
+        .unique_finding(&plan.advisory, &plan.purl)
+        .context("baseline has no unambiguous finding for the reviewed plan")?;
     ensure!(
         crate::remediation_plan::renovate_rule(finding).is_some_and(|(fixed, rule)| fixed
             == plan.fixed_version
@@ -211,7 +204,7 @@ fn verify_remediation(base: &Snapshot, head: &Snapshot, bytes: &[u8]) -> Result<
     );
     let inventory = crate::inventory::parse_cyclonedx(&head.inventory)?;
     let registry_name =
-        |name: &str| crate::remediation_plan::registry_name(affected.ty(), name).into_owned();
+        |name: &str| crate::inventory::registry_name(affected.ty(), name).into_owned();
     let package_name = registry_name(affected.name());
     let artifact_name = registry_name(&finding.artifact.name);
     let mut versions = BTreeSet::new();

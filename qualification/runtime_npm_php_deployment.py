@@ -12,9 +12,9 @@ import tarfile
 from urllib.parse import quote
 from zipfile import ZipFile
 
-from runtime_native_support import equal_streams
+from artifact_integrity import digest, equal_streams
 from runtime_npm import observed_path as v8_path
-from runtime_npm_php import digest, finish, new_output, verify_file_set
+from runtime_npm_php import finish, new_output, verify_file_set
 from runtime_php import observed_path as php_path
 
 

@@ -3,8 +3,6 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::osv;
-
 #[derive(Debug, Serialize)]
 pub struct ScanReport {
     pub provider: &'static str,
@@ -48,24 +46,4 @@ pub(crate) trait AdvisoryProvider {
     async fn scan(&self, purls: &BTreeSet<String>) -> Result<ScanReport>;
 
     async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>>;
-}
-
-pub struct Osv;
-
-impl AdvisoryProvider for Osv {
-    fn name(&self) -> &'static str {
-        "OSV"
-    }
-
-    fn supports(&self, purl: &str) -> bool {
-        osv::supports_purl(purl)
-    }
-
-    async fn scan(&self, purls: &BTreeSet<String>) -> Result<ScanReport> {
-        osv::scan(purls).await
-    }
-
-    async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>> {
-        osv::enrich(findings).await
-    }
 }

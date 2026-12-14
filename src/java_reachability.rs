@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::deployed_reachability::{
-    Artifact, Selector, read_signed, selected, show_selected, verify_inventory,
+    Artifact, Selector, is_git_revision, read_signed, selected, show_selected, verify_inventory,
 };
 use crate::inventory::usable_purl;
 use crate::store::{advisory::AdvisoryStore, java_reachability as storage};
@@ -352,13 +352,6 @@ fn upstream_url(value: &str) -> bool {
         })
 }
 
-fn revision_valid(value: &str) -> bool {
-    matches!(value.len(), 40 | 64)
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 impl IndependentAttribution {
     fn validate(&self) -> Result<()> {
         ensure!(
@@ -377,7 +370,8 @@ impl IndependentAttribution {
                     &self.fix_revision,
                 ]
                 .into_iter()
-                .all(|revision| revision_valid(revision))
+                .all(|revision| is_git_revision(revision)
+                    && !revision.bytes().any(|byte| byte.is_ascii_uppercase()))
                 && self.affected.revision != self.patched.revision,
             "invalid independent upstream attribution or source revisions"
         );
@@ -613,11 +607,7 @@ async fn record(
                 && url.fragment().is_none())
             && build.source_repository.len() <= 1024
             && !build.source_repository.chars().any(char::is_whitespace)
-            && [40, 64].contains(&build.source_revision.len())
-            && build
-                .source_revision
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
+            && is_git_revision(&build.source_revision)
             && class_name(&build.entrypoint_class)
             && (1..=8).contains(&build.libraries.len())
             && build.libraries.len() == input.library.len(),

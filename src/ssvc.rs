@@ -57,21 +57,21 @@ pub(crate) fn evaluate_bytes(bytes: &[u8], cve: &str, mission: Option<&str>) -> 
         report["coverage"] = json!("unpublished_record");
         return Ok(report);
     }
-    let metrics = record["containers"]["adp"]
+    let mut metrics = record["containers"]["adp"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|adp| adp["providerMetadata"]["orgId"] == CISA)
         .flat_map(|adp| adp["metrics"].as_array().into_iter().flatten())
-        .filter(|metric| metric["other"]["type"] == "ssvc")
-        .collect::<Vec<_>>();
-    let [metric] = metrics.as_slice() else {
-        if !metrics.is_empty() {
-            report["coverage"] = json!("ambiguous_cisa_assessment");
-        }
+        .filter(|metric| metric["other"]["type"] == "ssvc");
+    let Some(metric) = metrics.next() else {
         return Ok(report);
     };
-    let content: Assessment = serde_json::from_value(metric["other"]["content"].clone())
+    if metrics.next().is_some() {
+        report["coverage"] = json!("ambiguous_cisa_assessment");
+        return Ok(report);
+    }
+    let content = Assessment::deserialize(&metric["other"]["content"])
         .context("invalid CISA SSVC assessment")?;
     ensure!(content.id == cve, "SSVC assessment identifies another CVE");
     chrono::DateTime::parse_from_rfc3339(&content.timestamp)

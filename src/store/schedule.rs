@@ -96,10 +96,50 @@ impl EvaluationLease {
     }
 }
 
+macro_rules! schedule_operations {
+    ($bind:literal) => {
+        pub(crate) async fn selection_generation(&self, target: i64) -> Result<Option<i64>> {
+            Ok(sqlx::query_scalar(concat!(
+                "SELECT selection_generation FROM inventory_heads WHERE target_id = ",
+                $bind
+            ))
+            .bind(target)
+            .fetch_optional(&self.pool)
+            .await?)
+        }
+
+        pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
+            let changed = sqlx::query(concat!(
+                "UPDATE evaluation_schedules SET enabled = false, lease_expires_at = NULL,
+                     generation = generation + 1 WHERE target_id = ",
+                $bind,
+                " AND enabled = true"
+            ))
+            .bind(target)
+            .execute(&self.pool)
+            .await?;
+            Ok(changed.rows_affected() == 1)
+        }
+
+        pub async fn evaluation_schedule(&self, target: i64) -> Result<Option<EvaluationSchedule>> {
+            Ok(sqlx::query_as::<_, EvaluationSchedule>(concat!(
+                "SELECT * FROM evaluation_schedules WHERE target_id = ",
+                $bind
+            ))
+            .bind(target)
+            .fetch_optional(&self.pool)
+            .await?)
+        }
+    };
+}
+pub(super) use schedule_operations;
+
 // Server adapters lock the target row. SQLite uses BEGIN IMMEDIATE instead.
 // Keep the generation check, inventory write and final lease check in one transaction.
 macro_rules! server_schedule {
     ($bind:literal) => {
+        crate::store::schedule::schedule_operations!($bind);
+
         pub async fn set_schedule(
             &self,
             target: i64,
@@ -120,16 +160,6 @@ macro_rules! server_schedule {
             .await?;
             tx.commit().await?;
             Ok(schedule)
-        }
-
-        pub(crate) async fn selection_generation(&self, target: i64) -> Result<Option<i64>> {
-            Ok(sqlx::query_scalar(concat!(
-                "SELECT selection_generation FROM inventory_heads WHERE target_id = ",
-                $bind
-            ))
-            .bind(target)
-            .fetch_optional(&self.pool)
-            .await?)
         }
 
         pub(crate) async fn publish_refresh(
@@ -166,24 +196,13 @@ macro_rules! server_schedule {
             tx.commit().await?;
             Ok(snapshot)
         }
-
-        pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
-            let changed = sqlx::query(concat!(
-                "UPDATE evaluation_schedules SET enabled = false, lease_expires_at = NULL,
-                     generation = generation + 1 WHERE target_id = ",
-                $bind,
-                " AND enabled = true"
-            ))
-            .bind(target)
-            .execute(&self.pool)
-            .await?;
-            Ok(changed.rows_affected() == 1)
-        }
     };
 }
 pub(super) use server_schedule;
 
 impl Store {
+    schedule_operations!("?");
+
     #[cfg(test)]
     pub async fn schedule_evaluation(
         &self,
@@ -267,15 +286,6 @@ impl Store {
         })
     }
 
-    pub(crate) async fn selection_generation(&self, target: i64) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar(
-            "SELECT selection_generation FROM inventory_heads WHERE target_id = ?",
-        )
-        .bind(target)
-        .fetch_optional(&self.pool)
-        .await?)
-    }
-
     pub(crate) async fn publish_refresh(
         &self,
         lease: &EvaluationLease,
@@ -317,27 +327,6 @@ impl Store {
         .context("refresh lease changed or expired")?;
         tx.commit().await?;
         Ok(snapshot)
-    }
-
-    pub async fn pause_evaluation_schedule(&self, target: i64) -> Result<bool> {
-        let changed = sqlx::query(
-            "UPDATE evaluation_schedules
-             SET enabled = 0, lease_expires_at = NULL, generation = generation + 1
-             WHERE target_id = ? AND enabled = 1",
-        )
-        .bind(target)
-        .execute(&self.pool)
-        .await?;
-        Ok(changed.rows_affected() == 1)
-    }
-
-    pub async fn evaluation_schedule(&self, target: i64) -> Result<Option<EvaluationSchedule>> {
-        Ok(sqlx::query_as::<_, EvaluationSchedule>(
-            "SELECT * FROM evaluation_schedules WHERE target_id = ?",
-        )
-        .bind(target)
-        .fetch_optional(&self.pool)
-        .await?)
     }
 
     #[cfg(test)]

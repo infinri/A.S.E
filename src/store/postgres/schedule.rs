@@ -57,15 +57,6 @@ impl PostgresInventory {
         Ok(schedule)
     }
 
-    pub async fn evaluation_schedule(&self, target: i64) -> Result<Option<EvaluationSchedule>> {
-        Ok(sqlx::query_as::<_, EvaluationSchedule>(
-            "SELECT * FROM evaluation_schedules WHERE target_id = $1",
-        )
-        .bind(target)
-        .fetch_optional(&self.pool)
-        .await?)
-    }
-
     pub async fn claim_schedule(
         &self,
         now: i64,

@@ -53,44 +53,30 @@ impl AdvisoryStore<'_> {
 
     pub async fn audit_outcome(self, id: i64, status: u16) -> Result<()> {
         let now = crate::runtime::unix_seconds()?;
-        macro_rules! finish {
-            ($db:expr) => {{
-                let mut sql = QueryBuilder::new("UPDATE api_audit SET finished_at=");
-                sql.push_bind(now)
-                    .push(",http_status=")
-                    .push_bind(i64::from(status))
-                    .push(" WHERE id=")
-                    .push_bind(id)
-                    .push(" AND http_status IS NULL");
-                sql.build().execute(&$db.pool).await?.rows_affected()
-            }};
-        }
-        let changed = match self {
-            Self::Sqlite(db) => finish!(db),
-            Self::Postgres(db) => finish!(db),
-            Self::Mysql(db) => finish!(db),
-        };
+        let changed = with_store!(self, db, {
+            let mut sql = QueryBuilder::new("UPDATE api_audit SET finished_at=");
+            sql.push_bind(now)
+                .push(",http_status=")
+                .push_bind(i64::from(status))
+                .push(" WHERE id=")
+                .push_bind(id)
+                .push(" AND http_status IS NULL");
+            sql.build().execute(&db.pool).await?.rows_affected()
+        });
         ensure!(changed == 1, "audit intent is unavailable");
         Ok(())
     }
 
     pub async fn audit_events(self, after: i64) -> Result<serde_json::Value> {
         ensure!(after >= 0, "invalid audit cursor");
-        macro_rules! events {
-            ($db:expr) => {{
-                let mut sql = QueryBuilder::new("SELECT id,started_at,finished_at,principal,request_method,route_template,resource_ids,http_status FROM api_audit WHERE id>");
-                sql.push_bind(after).push(" ORDER BY id LIMIT 101");
-                sql.build_query_as::<Event>().fetch_all(&$db.pool).await?
-            }};
-        }
-        let mut events = match self {
-            Self::Sqlite(db) => events!(db),
-            Self::Postgres(db) => events!(db),
-            Self::Mysql(db) => events!(db),
-        };
-        let more = events.len() > 100;
-        events.truncate(100);
-        let next = events.last().filter(|_| more).map(|event| event.id);
+        let mut events = with_store!(self, db, {
+            let mut sql = QueryBuilder::new(
+                "SELECT id,started_at,finished_at,principal,request_method,route_template,resource_ids,http_status FROM api_audit WHERE id>",
+            );
+            sql.push_bind(after).push(" ORDER BY id LIMIT 101");
+            sql.build_query_as::<Event>().fetch_all(&db.pool).await?
+        });
+        let next = super::page_cursor(&mut events, 100, |row| row.id);
         Ok(serde_json::json!({"events":events,"next_after":next}))
     }
 }

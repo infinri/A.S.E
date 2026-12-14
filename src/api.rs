@@ -199,34 +199,30 @@ async fn assign_owner(
     Ok(Json(json!({"target":target, "owner":input.owner})))
 }
 
-async fn current_inventory(
-    app: &App,
-    target: i64,
-) -> Result<(crate::store::Snapshot, crate::inventory::Inventory), StatusCode> {
-    let db = app.db.advisory();
-    let (snapshot, raw) = db
-        .current_inventory(target)
-        .await
-        .map_err(stored)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok((snapshot, parse_inventory(&raw).map_err(stored)?))
-}
-
 #[derive(Serialize)]
 struct InventoryResponse {
     snapshot: crate::store::Snapshot,
     inventory: crate::inventory::Inventory,
 }
 
+async fn current_inventory(app: &App, target: i64) -> Result<InventoryResponse, StatusCode> {
+    let db = app.db.advisory();
+    let (snapshot, raw) = db
+        .current_inventory(target)
+        .await
+        .map_err(stored)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(InventoryResponse {
+        snapshot,
+        inventory: parse_inventory(&raw).map_err(stored)?,
+    })
+}
+
 async fn inventory(
     State(app): State<Shared>,
     Path(target): Path<i64>,
 ) -> ApiResult<InventoryResponse> {
-    let (snapshot, inventory) = current_inventory(&app, target).await?;
-    Ok(Json(InventoryResponse {
-        snapshot,
-        inventory,
-    }))
+    current_inventory(&app, target).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -242,10 +238,10 @@ async fn simulate_inventory_policy(
     Path(target): Path<i64>,
     Json(input): Json<InventoryPolicyRequest>,
 ) -> ApiResult {
-    let (snapshot, inventory) = current_inventory(&app, target).await?;
+    let current = current_inventory(&app, target).await?;
     crate::inventory_policy::evaluate(
-        &snapshot,
-        &inventory,
+        &current.snapshot,
+        &current.inventory,
         input.policy.as_bytes(),
         input.as_of,
         input.gate,
@@ -264,10 +260,14 @@ async fn graph(
         snapshot: crate::store::Snapshot,
         graph: crate::graph::Report<'a>,
     }
-    let (snapshot, inventory) = current_inventory(&app, target).await?;
-    let graph =
-        crate::graph::analyze(&inventory, &query).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    Ok(Json(GraphResponse { snapshot, graph }).into_response())
+    let current = current_inventory(&app, target).await?;
+    let graph = crate::graph::analyze(&current.inventory, &query)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    Ok(Json(GraphResponse {
+        snapshot: current.snapshot,
+        graph,
+    })
+    .into_response())
 }
 
 async fn import(
@@ -309,13 +309,17 @@ struct Page {
     after: i64,
 }
 
-async fn audit_events(State(app): State<Shared>, Query(page): Query<Page>) -> ApiResult {
-    if page.after < 0 {
+fn checked_cursor(after: i64) -> Result<i64, StatusCode> {
+    if after < 0 {
         return Err(StatusCode::BAD_REQUEST);
     }
+    Ok(after)
+}
+
+async fn audit_events(State(app): State<Shared>, Query(page): Query<Page>) -> ApiResult {
     app.db
         .advisory()
-        .audit_events(page.after)
+        .audit_events(checked_cursor(page.after)?)
         .await
         .map(Json)
         .map_err(stored)
@@ -348,12 +352,12 @@ async fn risk_history(
     Path(target): Path<i64>,
     Query(page): Query<Page>,
 ) -> ApiResult {
-    if target < 1 || page.after < 0 {
+    if target < 1 {
         return Err(StatusCode::BAD_REQUEST);
     }
     app.db
         .advisory()
-        .risk_history(target, page.after)
+        .risk_history(target, checked_cursor(page.after)?)
         .await
         .map(Json)
         .map_err(stored)
@@ -371,14 +375,11 @@ async fn lifecycle(
     Path(target): Path<i64>,
     Query(page): Query<LifecyclePage>,
 ) -> ApiResult {
-    if page.after < 0 {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     Ok(Json(
         evaluation::lifecycle(
             app.db.advisory(),
             target,
-            page.after,
+            checked_cursor(page.after)?,
             100,
             page.report.unwrap_or(true),
         )
@@ -662,13 +663,10 @@ async fn exceptions(
     Path((target, occurrence)): Path<(i64, i64)>,
     Query(page): Query<Page>,
 ) -> ApiResult {
-    if page.after < 0 {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     let command = crate::store::exceptions::ExceptionCommand::List {
         target,
         occurrence,
-        after: page.after,
+        after: checked_cursor(page.after)?,
         limit: 100,
     };
     Ok(Json(
@@ -683,13 +681,10 @@ async fn history(
     Path((target, occurrence)): Path<(i64, i64)>,
     Query(page): Query<Page>,
 ) -> ApiResult {
-    if page.after < 0 {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     Ok(Json(
         app.db
             .advisory()
-            .remediation_history(target, occurrence, page.after)
+            .remediation_history(target, occurrence, checked_cursor(page.after)?)
             .await
             .map_err(stored)?,
     ))

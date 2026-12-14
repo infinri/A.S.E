@@ -51,15 +51,6 @@ impl MysqlInventory {
         Ok(schedule)
     }
 
-    pub async fn evaluation_schedule(&self, target: i64) -> Result<Option<EvaluationSchedule>> {
-        Ok(
-            sqlx::query_as("SELECT * FROM evaluation_schedules WHERE target_id = ?")
-                .bind(target)
-                .fetch_optional(&self.pool)
-                .await?,
-        )
-    }
-
     pub async fn claim_schedule(
         &self,
         now: i64,

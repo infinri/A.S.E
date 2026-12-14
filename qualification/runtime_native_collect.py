@@ -10,7 +10,8 @@ import shutil
 import tarfile
 from zipfile import ZipFile
 
-from runtime_native_support import collect_profile, equal_streams, run
+from artifact_integrity import equal_streams
+from runtime_native_support import collect_profile, run
 
 
 def same_contents(first, second):
@@ -83,7 +84,7 @@ def exact_cargo_sources(archive_path, root, name, version):
             if source.resolve() != source or not source.is_file():
                 raise ValueError("Cargo dependency source is missing or has a link")
             with archive.extractfile(obj) as extracted, source.open("rb") as installed:
-                if hashlib.file_digest(extracted, "sha256").digest() != hashlib.file_digest(installed, "sha256").digest():
+                if not equal_streams(extracted, installed):
                     raise ValueError("Cargo dependency source differs from the supplied archive")
             members.add(rel)
     files = {p.relative_to(root) for p in root.rglob("*") if not p.is_dir()}
