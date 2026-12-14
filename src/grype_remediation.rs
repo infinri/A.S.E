@@ -7,6 +7,7 @@ use packageurl::PackageUrl;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::evaluation::EvaluationOutcome;
 use crate::grype::{self, Finding, GrypeReport};
 use crate::inventory::{Inventory, parse_cyclonedx};
 use crate::providers::{is_cross_provider_id, is_cve};
@@ -144,7 +145,7 @@ pub(crate) async fn evaluate_scan(
     store: AdvisoryStore<'_>,
     target: i64,
     scheduled: Option<(&crate::store::schedule::EvaluationLease, i64)>,
-) -> Result<Value> {
+) -> Result<EvaluationOutcome> {
     let scan = store
         .latest_scan(target, Some(grype::NAME))
         .await?
@@ -229,7 +230,10 @@ pub(crate) async fn evaluate_scan(
             scheduled.map(|(lease, _)| lease),
         )
         .await?;
-    Ok(json!({ "evaluation_id": id, "report": evidence }))
+    Ok(EvaluationOutcome {
+        evaluation_id: id,
+        report: scheduled.is_none().then_some(evidence),
+    })
 }
 
 pub(crate) async fn verify(

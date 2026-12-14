@@ -412,12 +412,7 @@ async fn scan_grype(
     let mut lease = lease.clone();
     lease.grype_selection_generation = Some(generation);
     let receipt = grype_remediation::evaluate_scan(store, target, Some((&lease, scan_id))).await?;
-    Ok((
-        scan_id,
-        receipt["evaluation_id"]
-            .as_i64()
-            .context("missing Grype evaluation receipt")?,
-    ))
+    Ok((scan_id, receipt.evaluation_id))
 }
 
 #[cfg(test)]
