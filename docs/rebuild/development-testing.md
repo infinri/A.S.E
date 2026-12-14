@@ -132,8 +132,11 @@ Run `bash qualification/database_contracts.sh` from the repository root on
 a disposable Ubuntu runner with Docker, sudo, OpenSSL, jq, Python 3.11+ and
 Rust 1.100.1. Use the default Cargo target directory. The **Server database
 contracts** workflow runs the same command on manual dispatch and PRs that
-change the fixture, its workflow, the operational health queries in
-`src/doctor/operations.rs` or persistence code in `src/store.rs` or under `src/store/`.
+change the fixture or its workflow, the Cargo manifest or lockfile, the
+migration build script or migrations, persistence or operational health
+queries, or the CLI, scheduler and correlation contract sources. The
+[workflow path filter](../../.github/workflows/database-contracts.yml)
+lists the triggering files.
 
 The fixture starts PostgreSQL 17, MySQL 8.4 and MariaDB 11.8 in parallel on
 random loopback ports, with generated certificates and credentials. Each

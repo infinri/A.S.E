@@ -24,8 +24,10 @@ file and supply each secret through its named environment variable.
 ```
 
 Restart the API after rotating a credential or changing its scope. These
-credentials can read inventory, graph, lifecycle, correlation and update
-plans for the listed targets. Global endpoints and mutations return 403.
+credentials can read their role and grants through `GET /api/session`.
+For granted targets they can read inventory, graph, lifecycle, risk history,
+reachability evidence, correlation and update plans. Requests to other
+registered resources and mutations return 403.
 Keep account files with their database deployment since target IDs are local.
 
 ## API mutation audit

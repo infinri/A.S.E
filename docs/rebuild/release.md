@@ -74,9 +74,12 @@ command succeeds.
 2. Stop every worker and API writer. Back up the database. Check the restore
    point using the [SQLite rehearsal](local-providers.md) or [server restore
    drill](server-backup.md).
-3. Extract to a new private installation directory. Select the new executable,
-   run `ase doctor` with the existing profile and confirm target inventory and
-   worker health before resuming ordinary workloads.
+3. Extract to a new private installation directory and select the new executable.
+   With writers stopped and the backup verified, run
+   `ase --config /path/to/existing/ase.toml init` to apply pending migrations.
+   Run `ase --config /path/to/existing/ase.toml doctor` to inspect the migrated
+   schema and provider configuration. Confirm the selected inventory, then
+   resume monitoring and check worker health.
 4. If rollback is required, stop writers, preserve post-upgrade data for
    reconciliation, restore the verified backup into a separate destination,
    and select the previously verified binary and matching profile. Check

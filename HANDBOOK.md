@@ -38,11 +38,14 @@ The repository is a single Cargo package. Build and test from the root with
 
 | Directory | Contents |
 | --- | --- |
-| `src/`, `tests/` | Application, library modules, integration tests and test fixtures |
+| `src/main.rs`, `src/cli.rs`, `src/cli/dispatch.rs` | Process entry, argument definitions and CLI dispatch |
+| `src/api.rs`, `src/api/access.rs` | Loopback server, routes and request handlers, plus session authentication, authorization and mutation auditing |
+| `src/runtime.rs`, `src/store.rs`, `src/store/` | Backend selection, SQLite storage and domain persistence for all supported databases. Package behavior outbox queries live in `src/store/package_behavior/outbox.rs`. |
+| `tests/` | Integration tests and fixtures |
 | `dashboard/` | HTML, CSS and JavaScript embedded in the executable |
 | `migrations/`, `data/` | Database migrations and built-in policy data |
 | `providers/`, `integrations/` | Provider helpers and deployment integrations |
-| `packaging/`, `qualification/`, `bench/` | Native package assets, qualification scripts and benchmark harnesses |
+| `packaging/`, `qualification/`, `bench/` | Native package assets, release and verification scripts, packaged analysis-host collectors and benchmark harnesses |
 | `bin/` | Optional operator helpers |
 
 ## Operator and developer references
