@@ -7,12 +7,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::correlation::versioned_purl;
-use crate::evaluation::is_ghsa;
 use crate::grype;
 use crate::grype_remediation::{read_report, require_current_catalog};
-use crate::intelligence::is_cve;
 use crate::osv::{self, FixedAdvisory};
-use crate::providers::{AdvisoryProvider, Finding};
+use crate::providers::{AdvisoryProvider, Finding, is_cross_provider_id};
 use crate::store::{StoredScan, advisory::AdvisoryStore, remediation::RemediationCandidate};
 
 #[derive(Deserialize)]
@@ -38,14 +36,13 @@ pub fn package_key(purl: &PackageUrl<'_>) -> String {
     )
 }
 
-pub async fn verify<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn verify(
+    store: AdvisoryStore<'_>,
     target: i64,
     occurrence: i64,
     provider: &str,
     require_grype_check: bool,
 ) -> Result<Value> {
-    let store = store.into();
     let candidate = store.remediation_candidate(target, occurrence).await?;
     ensure!(
         candidate.provider == provider,
@@ -56,8 +53,7 @@ pub async fn verify<'a>(
         .await?
         .with_context(|| format!("target has no {provider} scan"))?;
     ensure!(
-        scan.current_inventory
-            && scan.current_provenance
+        scan.is_current()
             && scan.provenance.context == "deployed"
             && scan.provenance.id != candidate.affected_observation
             && scan.id > candidate.affected_scan,
@@ -122,8 +118,7 @@ pub async fn verify<'a>(
 }
 
 fn same_deployment(osv: &StoredScan, grype: &StoredScan) -> bool {
-    grype.current_inventory
-        && grype.current_provenance
+    grype.is_current()
         && grype.provenance.context == "deployed"
         && grype.snapshot_id == osv.snapshot_id
         && grype.provenance.id == osv.provenance.id
@@ -142,7 +137,7 @@ fn reject_grype_contradiction(
     );
     let identities = std::iter::once(advisory_id)
         .chain(aliases.iter().map(String::as_str))
-        .filter(|id| is_cve(id) || is_ghsa(id))
+        .filter(|id| is_cross_provider_id(id))
         .collect::<BTreeSet<_>>();
     ensure!(
         !identities.is_empty(),

@@ -42,7 +42,7 @@ fn evaluate(path: &Path, cve: &str, mission: Option<&str>) -> Result<Value> {
 pub(crate) fn evaluate_bytes(bytes: &[u8], cve: &str, mission: Option<&str>) -> Result<Value> {
     let record: Value = serde_json::from_slice(bytes)?;
     ensure!(
-        crate::intelligence::is_cve(cve)
+        crate::providers::is_cve(cve)
             && record["cveMetadata"]["cveId"] == cve
             && record["dataType"] == "CVE_RECORD"
             && record["dataVersion"]

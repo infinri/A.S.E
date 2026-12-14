@@ -9,10 +9,40 @@ macro_rules! with_store {
     };
 }
 
-// Keep both projections on the same head and observation joins. Metadata-only
-// callers must never fetch the SBOM, which can be many megabytes.
+macro_rules! snapshot_columns {
+    (sqlite) => {
+        snapshot_columns!(
+            "lower(hex(snapshot.digest))", "snapshot.created_at", "observation.origin",
+            "observation.context", "observation.first_recorded_at"
+        )
+    };
+    (postgres) => {
+        snapshot_columns!(
+            "encode(snapshot.digest, 'hex')", "snapshot.created_at", "observation.origin",
+            "observation.context", "observation.first_recorded_at"
+        )
+    };
+    (mysql) => {
+        snapshot_columns!(
+            "CAST(LOWER(HEX(snapshot.digest)) AS CHAR CHARACTER SET utf8mb4)",
+            "CONCAT(LEFT(DATE_FORMAT(snapshot.created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z')",
+            "CAST(observation.origin AS CHAR CHARACTER SET utf8mb4)",
+            "CAST(observation.context AS CHAR CHARACTER SET utf8mb4)",
+            "CONCAT(LEFT(DATE_FORMAT(observation.first_recorded_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z')"
+        )
+    };
+    ($digest:literal, $created:literal, $origin:literal, $context:literal, $recorded:literal) => {
+        concat!(
+            "snapshot.id, snapshot.target_id, ", $digest, " AS digest, snapshot.component_count, ",
+            $created, " AS created_at, observation.id AS observation_id, ", $origin, " AS origin, ",
+            $context, " AS context, ", $recorded, " AS first_recorded_at "
+        )
+    };
+}
+
+// Keep metadata-only reads from fetching the raw SBOM, which can be many megabytes.
 macro_rules! snapshot_reads {
-    ($row:ty, $bind:literal, $raw:literal, $fields:literal) => {
+    ($dialect:ident, $row:ty, $bind:literal, $selected_head:literal) => {
         pub async fn inventory_for_snapshot(&self, snapshot: i64) -> Result<Vec<u8>> {
             sqlx::query_scalar(concat!(
                 "SELECT raw FROM inventory_snapshots WHERE id = ",
@@ -34,20 +64,68 @@ macro_rules! snapshot_reads {
         }
 
         pub async fn current_snapshot(&self, target: i64) -> Result<Option<Snapshot>> {
-            self.selected_row(target, concat!("SELECT ", $fields))
-                .await?
-                .map(|row| Ok(Snapshot::from_row(&row)?))
-                .transpose()
+            self.selected_row(
+                target,
+                concat!("SELECT ", snapshot_columns!($dialect), $selected_head),
+            )
+            .await?
+            .map(|row| Ok(Snapshot::from_row(&row)?))
+            .transpose()
         }
 
         pub(super) async fn current_inventory(
             &self,
             target: i64,
         ) -> Result<Option<(Snapshot, Vec<u8>)>> {
-            self.selected_row(target, concat!("SELECT ", $raw, ", ", $fields))
-                .await?
-                .map(|row| Ok((Snapshot::from_row(&row)?, row.try_get("raw")?)))
-                .transpose()
+            self.selected_row(
+                target,
+                concat!(
+                    "SELECT snapshot.raw, ",
+                    snapshot_columns!($dialect),
+                    $selected_head
+                ),
+            )
+            .await?
+            .map(|row| Ok((Snapshot::from_row(&row)?, row.try_get("raw")?)))
+            .transpose()
+        }
+    };
+}
+
+macro_rules! record_observation {
+    (
+        $dialect:ident, $connection:ty, ($first:literal, $second:literal, $third:literal),
+        $conflict:literal $(, $error:literal)?
+    ) => {
+        async fn record_observation(
+            connection: &mut $connection,
+            snapshot: i64,
+            origin: InventoryOrigin,
+            context: InventoryContext,
+        ) -> Result<Snapshot> {
+            sqlx::query(concat!(
+                "INSERT INTO inventory_observations (snapshot_id, origin, context) VALUES (",
+                $first, ", ", $second, ", ", $third, ") ", $conflict
+            ))
+            .bind(snapshot)
+            .bind(origin.as_str())
+            .bind(context.as_str())
+            .execute(&mut *connection)
+            .await
+            $(.context($error))??;
+
+            Ok(sqlx::query_as(concat!(
+                "SELECT ", snapshot_columns!($dialect),
+                "FROM inventory_snapshots AS snapshot
+                 JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
+                 WHERE snapshot.id = ", $first, " AND observation.origin = ", $second,
+                 " AND observation.context = ", $third
+            ))
+            .bind(snapshot)
+            .bind(origin.as_str())
+            .bind(context.as_str())
+            .fetch_one(connection)
+            .await?)
         }
     };
 }
@@ -171,6 +249,12 @@ pub struct StoredScan {
     pub provenance: Provenance,
 }
 
+impl StoredScan {
+    pub(crate) fn is_current(&self) -> bool {
+        self.current_inventory && self.current_provenance
+    }
+}
+
 pub struct Store {
     pool: SqlitePool,
 }
@@ -185,41 +269,6 @@ pub(crate) fn page_cursor<T>(
     }
     rows.truncate(limit);
     rows.last().map(id)
-}
-
-pub(crate) async fn read_inventory(
-    config: &crate::Config,
-    path: Option<&Path>,
-    target: i64,
-) -> Result<(Snapshot, crate::inventory::Inventory)> {
-    use crate::runtime::Database;
-    let db = if let Some((_, settings)) = config.mysql() {
-        Database::Mysql(mysql::MysqlInventory {
-            pool: mysql::MysqlInventory::connect(&settings.url_env, settings.tls_ca.as_deref())
-                .await?,
-        })
-    } else if let Some(settings) = config.postgres() {
-        Database::Postgres(postgres::PostgresInventory {
-            pool: postgres::PostgresInventory::connect(
-                &settings.url_env,
-                settings.tls_ca.as_deref(),
-            )
-            .await?,
-        })
-    } else {
-        let options = SqliteConnectOptions::new()
-            .filename(path.unwrap_or(config.database_path()))
-            .read_only(true);
-        Database::Sqlite(Store {
-            pool: SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect_with(options)
-                .await?,
-        })
-    };
-    let store = db.advisory();
-    let (snapshot, raw) = crate::scan::require_inventory(store, target).await?;
-    Ok((snapshot, crate::parse_inventory(&raw)?))
 }
 
 impl advisory::AdvisoryStore<'_> {
@@ -288,6 +337,15 @@ impl Store {
         Self::connect(options)
             .await
             .with_context(|| format!("could not open database {}", path.display()))
+    }
+
+    pub(crate) async fn open_read_only(path: &Path) -> Result<Self> {
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        Ok(Self { pool })
     }
 
     async fn connect(options: SqliteConnectOptions) -> Result<Self> {
@@ -378,30 +436,7 @@ impl Store {
         .await?
         .with_context(|| format!("target {target_id} does not exist"))?;
 
-        sqlx::query(
-            "INSERT INTO inventory_observations (snapshot_id, origin, context) VALUES (?, ?, ?)
-             ON CONFLICT (snapshot_id, origin, context) DO NOTHING",
-        )
-        .bind(snapshot_id)
-        .bind(origin.as_str())
-        .bind(context.as_str())
-        .execute(&mut *connection)
-        .await
-        .context("could not record inventory provenance")?;
-
-        let snapshot = sqlx::query_as::<_, Snapshot>(
-            "SELECT snapshot.id, snapshot.target_id, lower(hex(snapshot.digest)) AS digest,
-                    snapshot.component_count, snapshot.created_at, observation.id AS observation_id,
-                    observation.origin, observation.context, observation.first_recorded_at
-             FROM inventory_snapshots AS snapshot
-             JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
-             WHERE snapshot.id = ? AND observation.origin = ? AND observation.context = ?",
-        )
-        .bind(snapshot_id)
-        .bind(origin.as_str())
-        .bind(context.as_str())
-        .fetch_one(&mut *connection)
-        .await?;
+        let snapshot = Self::record_observation(connection, snapshot_id, origin, context).await?;
 
         sqlx::query(
             "INSERT INTO inventory_heads (target_id, digest, observation_id, refreshed_at) VALUES (?, ?, ?, unixepoch())
@@ -420,16 +455,26 @@ impl Store {
         Ok(snapshot)
     }
 
-    snapshot_reads!(sqlx::sqlite::SqliteRow, "?", "snapshots.raw", "snapshots.id, snapshots.target_id, lower(hex(snapshots.digest)) AS digest,
-                    snapshots.component_count, snapshots.created_at, observation.id AS observation_id,
-                    observation.origin, observation.context, observation.first_recorded_at
-             FROM targets
+    record_observation!(
+        sqlite,
+        sqlx::SqliteConnection,
+        ("?", "?", "?"),
+        "ON CONFLICT (snapshot_id, origin, context) DO NOTHING",
+        "could not record inventory provenance"
+    );
+
+    snapshot_reads!(
+        sqlite,
+        sqlx::sqlite::SqliteRow,
+        "?",
+        "FROM targets
              LEFT JOIN inventory_heads AS heads ON heads.target_id = targets.id
-             LEFT JOIN inventory_snapshots AS snapshots
-                 ON snapshots.target_id = heads.target_id AND snapshots.digest = heads.digest
+             LEFT JOIN inventory_snapshots AS snapshot
+                 ON snapshot.target_id = heads.target_id AND snapshot.digest = heads.digest
              LEFT JOIN inventory_observations AS observation
-                 ON observation.id = heads.observation_id AND observation.snapshot_id = snapshots.id
-             WHERE targets.id = ?");
+                 ON observation.id = heads.observation_id AND observation.snapshot_id = snapshot.id
+             WHERE targets.id = ?"
+    );
 
     pub async fn record_scan(
         &self,

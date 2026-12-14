@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::NotificationRoutes;
 use crate::intelligence::{self, CveSignals, Intelligence};
 use crate::priority::{self, Assessment, Signals};
-use crate::providers::{Advisory, AdvisoryProvider, Finding};
+use crate::providers::{Advisory, AdvisoryProvider, Finding, is_cve, is_ghsa};
 use crate::store::advisory::AdvisoryStore;
 use crate::store::lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence};
 use crate::store::schedule::EvaluationLease;
@@ -81,21 +81,20 @@ pub struct EvaluationOutcome {
     pub report: Option<serde_json::Value>,
 }
 
-pub async fn evaluate<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn evaluate(
+    store: AdvisoryStore<'_>,
     target: i64,
     provider: &impl AdvisoryProvider,
     schedule: Option<(&EvaluationLease, &NotificationRoutes)>,
     active_policies: &[crate::risk_policy::Activation],
     expected_scan: Option<i64>,
 ) -> Result<EvaluationOutcome> {
-    let store = store.into();
     let scan = store
         .latest_scan(target, Some(provider.name()))
         .await?
         .context("target has no provider report; run scan first")?;
     ensure!(
-        scan.current_inventory && scan.current_provenance,
+        scan.is_current(),
         "the latest provider report describes a different inventory selection; run scan again"
     );
     ensure!(
@@ -152,8 +151,8 @@ pub async fn evaluate<'a>(
     let cves = details
         .iter()
         .filter(|advisory| !by_id[advisory.id.as_str()])
-        .flat_map(advisory_ids)
-        .filter(|id| intelligence::is_cve(id))
+        .flat_map(Advisory::identifiers)
+        .filter(|id| is_cve(id))
         .collect();
     let sources = intelligence::fetch_signals(cves).await?;
     let mut advisories = details
@@ -317,7 +316,7 @@ async fn apply_deployment_policies(
                             &store.inventory_for_snapshot(scan.snapshot_id).await?,
                         ));
                     }
-                    let identifiers = advisory_ids(entry.advisory);
+                    let identifiers = entry.advisory.identifiers();
                     let reachability = match (
                         binding.java_reachability_evidence,
                         binding.function_reachability_evidence,
@@ -370,15 +369,14 @@ async fn apply_deployment_policies(
     Ok(())
 }
 
-pub async fn lifecycle<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn lifecycle(
+    store: AdvisoryStore<'_>,
     target: i64,
     after: i64,
     limit: u16,
     include_report: bool,
 ) -> Result<serde_json::Value> {
     let (evaluation, mut rows) = store
-        .into()
         .lifecycle(target, after, limit, include_report)
         .await?;
     let next_after = crate::store::page_cursor(&mut rows, usize::from(limit), |row| row.id);
@@ -422,7 +420,7 @@ fn assess<'a>(
     sources: &Intelligence,
     withdrawn: bool,
 ) -> Result<AssessedAdvisory<'a>> {
-    let cves = identifiers(advisory, intelligence::is_cve);
+    let cves = identifiers(advisory, is_cve);
     let ghsas = identifiers(advisory, is_ghsa);
     let display_id = match (&cves[..], &ghsas[..]) {
         ([cve], _) => *cve,
@@ -481,27 +479,11 @@ fn assess<'a>(
     })
 }
 
-fn advisory_ids(advisory: &Advisory) -> impl Iterator<Item = &str> {
-    std::iter::once(advisory.id.as_str()).chain(advisory.aliases.iter().map(String::as_str))
-}
-
 fn identifiers(advisory: &Advisory, accepts: fn(&str) -> bool) -> Vec<&str> {
-    advisory_ids(advisory)
-        .filter(|id| accepts(id))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-pub(crate) fn is_ghsa(id: &str) -> bool {
-    const ALPHABET: &[u8] = b"23456789cfghjmpqrvwx";
-    id.strip_prefix("GHSA-").is_some_and(|suffix| {
-        let groups = suffix.split('-');
-        groups.clone().count() == 3
-            && groups
-                .into_iter()
-                .all(|part| part.len() == 4 && part.bytes().all(|byte| ALPHABET.contains(&byte)))
-    })
+    let mut ids: Vec<_> = advisory.identifiers().filter(|id| accepts(id)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 fn aggregate_signal(

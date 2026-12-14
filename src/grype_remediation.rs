@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::grype::{self, Finding, GrypeReport};
-use crate::intelligence::is_cve;
 use crate::inventory::{Inventory, parse_cyclonedx};
+use crate::providers::{is_cross_provider_id, is_cve};
 use crate::store::{
     StoredScan,
     advisory::AdvisoryStore,
@@ -136,7 +136,7 @@ pub(crate) fn direct_application_selector(
         )
         && same_name
         && purl.version() == Some(artifact.version.as_str())
-        && (is_cve(&advisory.id) || crate::evaluation::is_ghsa(&advisory.id)))
+        && is_cross_provider_id(&advisory.id))
     .then_some((purl, canonical))
 }
 
@@ -150,9 +150,7 @@ pub(crate) async fn evaluate_scan(
         .await?
         .context("target has no Grype report; run scan first")?;
     ensure!(
-        scan.current_inventory
-            && scan.current_provenance
-            && scheduled.is_none_or(|(_, expected)| scan.id == expected),
+        scan.is_current() && scheduled.is_none_or(|(_, expected)| scan.id == expected),
         "the Grype report describes a different inventory selection; run scan again"
     );
     let previous = store.evaluation_generation(scan.id).await?;

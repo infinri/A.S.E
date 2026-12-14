@@ -12,7 +12,7 @@ pub async fn record(
     selector: &Selector,
     report: &Value,
 ) -> Result<i64> {
-    let digest = selector.digest().to_vec();
+    let digest = selector.digest();
     let recorded_at = crate::runtime::unix_seconds()?;
     let report = serde_json::to_vec(report)?;
     macro_rules! save {
@@ -21,7 +21,7 @@ pub async fn record(
                 "INSERT INTO java_reachability (observation_id, selector_digest, recorded_at, report)
                  SELECT o.id,",
             );
-            query.push_bind(&digest).push(",").push_bind(recorded_at).push(",").push_bind(&report)
+            query.push_bind(digest.as_slice()).push(",").push_bind(recorded_at).push(",").push_bind(&report)
                 .push(" FROM inventory_observations o JOIN inventory_heads h ON h.observation_id = o.id
                         WHERE o.context = 'deployed' AND h.target_id = ").push_bind(snapshot.target_id)
                 .push(" AND o.id = ").push_bind(snapshot.provenance.id)
@@ -115,14 +115,14 @@ async fn fetch(
              WHERE r.observation_id = ",
         );
         query.push_bind(observation);
-        match lookup {
+        match &lookup {
             Lookup::Latest(digest) => {
                 query
                     .push(" AND r.selector_digest = ")
-                    .push_bind(digest.to_vec());
+                    .push_bind(digest.as_slice());
             }
             Lookup::Pinned(id) => {
-                query.push(" AND r.id = ").push_bind(id);
+                query.push(" AND r.id = ").push_bind(*id);
             }
         }
         query.push(" ORDER BY r.id DESC LIMIT 1");

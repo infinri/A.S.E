@@ -56,6 +56,15 @@ impl MysqlInventory {
             .map_err(|_| anyhow!("could not connect to MySQL or MariaDB over verified TLS"))
     }
 
+    pub(crate) async fn open_without_migrations(
+        url_env: &str,
+        tls_ca: Option<&Path>,
+    ) -> Result<Self> {
+        Ok(Self {
+            pool: Self::connect(url_env, tls_ca).await?,
+        })
+    }
+
     pub async fn open(url_env: &str, tls_ca: Option<&Path>) -> Result<Self> {
         let pool = Self::connect(url_env, tls_ca).await?;
         let mut migration = pool
@@ -154,33 +163,7 @@ impl MysqlInventory {
         .fetch_one(&mut *connection)
         .await?;
 
-        sqlx::query(
-            "INSERT INTO inventory_observations (snapshot_id, origin, context)
-             VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE id = id",
-        )
-        .bind(snapshot_id)
-        .bind(origin.as_str())
-        .bind(context.as_str())
-        .execute(&mut *connection)
-        .await?;
-        let snapshot: Snapshot = sqlx::query_as(
-            "SELECT snapshot.id, snapshot.target_id,
-                    CAST(LOWER(HEX(snapshot.digest)) AS CHAR CHARACTER SET utf8mb4) AS digest,
-                    snapshot.component_count,
-                    CONCAT(LEFT(DATE_FORMAT(snapshot.created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at,
-                    observation.id AS observation_id,
-                    CAST(observation.origin AS CHAR CHARACTER SET utf8mb4) AS origin,
-                    CAST(observation.context AS CHAR CHARACTER SET utf8mb4) AS context,
-                    CONCAT(LEFT(DATE_FORMAT(observation.first_recorded_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS first_recorded_at
-             FROM inventory_snapshots AS snapshot
-             JOIN inventory_observations AS observation ON observation.snapshot_id = snapshot.id
-             WHERE snapshot.id = ? AND observation.origin = ? AND observation.context = ?",
-        )
-        .bind(snapshot_id)
-        .bind(origin.as_str())
-        .bind(context.as_str())
-        .fetch_one(&mut *connection)
-        .await?;
+        let snapshot = Self::record_observation(connection, snapshot_id, origin, context).await?;
 
         sqlx::query(
             "INSERT INTO inventory_heads (target_id, snapshot_id, observation_id, refreshed_at) VALUES (?, ?, ?, UNIX_TIMESTAMP())
@@ -198,21 +181,25 @@ impl MysqlInventory {
         Ok(snapshot)
     }
 
-    snapshot_reads!(sqlx::mysql::MySqlRow, "?", "snapshot.raw", "snapshot.id, snapshot.target_id,
-                    CAST(LOWER(HEX(snapshot.digest)) AS CHAR CHARACTER SET utf8mb4) AS digest,
-                    snapshot.component_count,
-                    CONCAT(LEFT(DATE_FORMAT(snapshot.created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at,
-                    observation.id AS observation_id,
-                    CAST(observation.origin AS CHAR CHARACTER SET utf8mb4) AS origin,
-                    CAST(observation.context AS CHAR CHARACTER SET utf8mb4) AS context,
-                    CONCAT(LEFT(DATE_FORMAT(observation.first_recorded_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS first_recorded_at
-             FROM targets
+    record_observation!(
+        mysql,
+        MySqlConnection,
+        ("?", "?", "?"),
+        "ON DUPLICATE KEY UPDATE id = id"
+    );
+
+    snapshot_reads!(
+        mysql,
+        sqlx::mysql::MySqlRow,
+        "?",
+        "FROM targets
              LEFT JOIN inventory_heads AS head ON head.target_id = targets.id
              LEFT JOIN inventory_snapshots AS snapshot
                ON snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id
              LEFT JOIN inventory_observations AS observation
                ON observation.id = head.observation_id AND observation.snapshot_id = snapshot.id
-             WHERE targets.id = ?");
+             WHERE targets.id = ?"
+    );
 }
 
 async fn lock_target(connection: &mut MySqlConnection, target: i64) -> Result<()> {

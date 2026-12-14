@@ -7,7 +7,7 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::inventory::{Component, Inventory};
+use crate::inventory::Inventory;
 
 #[derive(Args)]
 pub struct Options {
@@ -69,18 +69,16 @@ struct Affected {
     versions: Option<Vec<Value>>,
 }
 
-fn identities(inventory: &Inventory) -> impl Iterator<Item = &Component> {
-    inventory.subject.iter().chain(&inventory.components)
-}
-
 pub fn evaluate(inventory: &Inventory, raw: &[u8], advisory: &str) -> Result<Value> {
     ensure!(!advisory.trim().is_empty(), "select an advisory identifier");
     let declared = crate::inventory::parse_cyclonedx(raw)?;
     let statements: Statements = serde_json::from_slice(raw)?;
-    let targets = identities(inventory)
+    let targets = inventory
+        .components_including_subject()
         .filter_map(|c| c.purl.as_deref())
         .collect::<BTreeSet<_>>();
-    let references = identities(&declared)
+    let references = declared
+        .components_including_subject()
         .filter_map(|c| Some((c.bom_ref.as_deref()?, c.purl.as_deref()?)))
         .collect::<BTreeMap<_, _>>();
     let subject = inventory.subject.as_ref().and_then(|c| c.purl.as_deref());

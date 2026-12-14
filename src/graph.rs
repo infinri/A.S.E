@@ -144,7 +144,7 @@ pub(crate) fn analyze<'a>(inventory: &'a Inventory, query: &Query) -> Result<Rep
     let mut graph = DiGraphMap::<&str, ()>::new();
     let mut components = HashMap::<&str, &Component>::with_capacity(inventory.components.len());
     let mut components_without_reference = 0;
-    for item in inventory.subject.iter().chain(&inventory.components) {
+    for item in inventory.components_including_subject() {
         if let Some(reference) = item.bom_ref.as_deref() {
             graph.add_node(reference);
             components.insert(reference, item);

@@ -7,7 +7,9 @@ use spdx_rs::models::{
     RelationshipType, SPDX,
 };
 
-use crate::inventory::{Component, Dependency, Generator, Inventory, usable_purl};
+use crate::inventory::{
+    Component, Dependency, Generator, Inventory, normalize_package_identity, usable_purl,
+};
 
 pub fn parse_spdx(raw: &[u8]) -> Result<Inventory> {
     let document: SPDX = serde_json::from_slice(raw).context("invalid SPDX JSON document")?;
@@ -259,7 +261,7 @@ fn normalize_package(
     parent_ref: Option<String>,
     scope: Option<String>,
 ) -> Component {
-    let mut version = package.package_version;
+    let version = package.package_version;
     let mut cpe = BTreeSet::new();
     let mut reported = BTreeSet::new();
     for reference in package.external_reference {
@@ -281,15 +283,7 @@ fn normalize_package(
     } else {
         package_purl(&reported, version.as_deref())
     };
-    let (purl, coverage_warning) = match usable {
-        Ok(purl) => {
-            if version.is_none() {
-                version = purl.version().map(str::to_owned);
-            }
-            (Some(purl.to_string()), None)
-        }
-        Err(reason) => (None, Some(reason.to_owned())),
-    };
+    let (version, purl, coverage_warning) = normalize_package_identity(version, usable);
     Component {
         name: package.package_name,
         version,

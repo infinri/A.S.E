@@ -373,8 +373,7 @@ pub async fn work(
         }
         if check_delivery && !start.deliver_to.is_empty() {
             let delivery =
-                crate::notify::deliver(db.advisory(), config, start.deliver_to.clone(), BATCH)
-                    .await?;
+                crate::notify::deliver(db.advisory(), config, &start.deliver_to, BATCH).await?;
             let succeeded = delivery.clean();
             clean &= succeeded;
             more_deliveries = succeeded && delivery.attempt_count() == usize::from(BATCH);

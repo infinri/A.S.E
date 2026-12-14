@@ -242,12 +242,12 @@ async fn verified_content(
     Ok(raw)
 }
 
-pub(super) async fn tags(
+pub(super) async fn tags<'a>(
     client: &Client,
-    source: &str,
+    source: &'a str,
     reference: &Reference,
-    after: Option<&str>,
-) -> Result<serde_json::Value> {
+    after: Option<&'a str>,
+) -> Result<super::CatalogPage<'a>> {
     #[derive(serde::Deserialize)]
     struct Tags {
         name: String,
@@ -270,7 +270,7 @@ pub(super) async fn tags(
         response.name == reference.repository(),
         "registry returned tags for another repository"
     );
-    let tags = response.tags.unwrap_or_default();
+    let mut tags = response.tags.unwrap_or_default();
     ensure!(
         tags.len() <= super::PAGE_SIZE,
         "unexpected registry page size"
@@ -288,9 +288,12 @@ pub(super) async fn tags(
         next.is_none() || next.map(String::as_str) != after,
         "registry returned an unchanged continuation"
     );
-    Ok(
-        serde_json::json!({"source":source,"after_tag":after,"next_after_tag":next,"sources":sources}),
-    )
+    Ok(super::CatalogPage::Tags {
+        after_tag: after,
+        next_after_tag: tags.pop(),
+        source,
+        sources,
+    })
 }
 
 pub(super) async fn resolve_tag(client: &Client, reference: &Reference) -> Result<Reference> {

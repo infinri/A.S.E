@@ -29,6 +29,44 @@ pub struct Advisory {
     pub published_fixes: std::collections::BTreeMap<String, String>,
 }
 
+impl Advisory {
+    pub(crate) fn identifiers(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.id.as_str()).chain(self.aliases.iter().map(String::as_str))
+    }
+
+    pub(crate) fn identifies(&self, id: &str) -> bool {
+        self.identifiers().any(|identifier| identifier == id)
+    }
+}
+
+pub(crate) fn is_cve(cve: &str) -> bool {
+    cve.strip_prefix("CVE-")
+        .and_then(|remainder| remainder.split_once('-'))
+        .is_some_and(|(year, sequence)| {
+            year.len() == 4
+                && (4..=19).contains(&sequence.len())
+                && year
+                    .bytes()
+                    .chain(sequence.bytes())
+                    .all(|b| b.is_ascii_digit())
+        })
+}
+
+pub(crate) fn is_ghsa(id: &str) -> bool {
+    const ALPHABET: &[u8] = b"23456789cfghjmpqrvwx";
+    id.strip_prefix("GHSA-").is_some_and(|suffix| {
+        let groups = suffix.split('-');
+        groups.clone().count() == 3
+            && groups
+                .into_iter()
+                .all(|part| part.len() == 4 && part.bytes().all(|byte| ALPHABET.contains(&byte)))
+    })
+}
+
+pub(crate) fn is_cross_provider_id(id: &str) -> bool {
+    is_cve(id) || is_ghsa(id)
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 pub struct AdvisorySeverity {
     pub kind: String,

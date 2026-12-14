@@ -5,7 +5,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use crate::input::read_json;
+use crate::{input::read_json, providers::is_cve};
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -128,19 +128,6 @@ fn validated_cves(cves: BTreeSet<&str>) -> Result<Vec<&str>> {
         ensure!(is_cve(cve), "invalid CVE ID at position {}", index + 1);
     }
     Ok(cves.into_iter().collect())
-}
-
-pub(crate) fn is_cve(cve: &str) -> bool {
-    cve.strip_prefix("CVE-")
-        .and_then(|remainder| remainder.split_once('-'))
-        .is_some_and(|(year, sequence)| {
-            year.len() == 4
-                && (4..=19).contains(&sequence.len())
-                && year
-                    .bytes()
-                    .chain(sequence.bytes())
-                    .all(|b| b.is_ascii_digit())
-        })
 }
 
 fn unix_seconds() -> Option<u64> {

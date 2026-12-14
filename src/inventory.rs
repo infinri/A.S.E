@@ -29,6 +29,12 @@ pub struct Inventory {
     pub(crate) unmapped_dependencies: usize,
 }
 
+impl Inventory {
+    pub(crate) fn components_including_subject(&self) -> impl Iterator<Item = &Component> {
+        self.subject.iter().chain(&self.components)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Generator {
     pub name: Option<String>,
@@ -197,20 +203,13 @@ fn collect_component(
     let bom_ref = input.bom_ref;
     register_ref(bom_ref.as_deref(), refs)?;
     let reported_purl = input.purl.map(|value| value.as_ref().to_owned());
-    let mut version = input.version.map(String::from);
-    let (purl, coverage_warning) = match usable_purl(
+    let version = input.version.map(String::from);
+    let usable = usable_purl(
         reported_purl.as_deref(),
         version.as_deref(),
         input.version_range.is_some(),
-    ) {
-        Ok(url) => {
-            if version.is_none() {
-                version = url.version().map(str::to_owned);
-            }
-            (Some(url.to_string()), None)
-        }
-        Err(reason) => (None, Some(reason.to_owned())),
-    };
+    );
+    let (version, purl, coverage_warning) = normalize_package_identity(version, usable);
     use cyclonedx_bom::models::license::{LicenseChoice, LicenseIdentifier};
     let licenses = input
         .licenses
@@ -345,6 +344,28 @@ pub(crate) fn registry_name<'a>(ecosystem: &str, name: &'a str) -> std::borrow::
             .to_ascii_lowercase()
             .into(),
         _ => name.into(),
+    }
+}
+
+pub(super) fn normalize_package_identity(
+    version: Option<String>,
+    usable: std::result::Result<PackageUrl<'_>, &'static str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    match usable {
+        Ok(purl) => (
+            version.or_else(|| purl.version().map(str::to_owned)),
+            Some(purl.to_string()),
+            None,
+        ),
+        Err(reason) => (version, None, Some(reason.to_owned())),
+    }
+}
+
+pub(crate) fn comparison_version<'a>(ecosystem: &str, version: &'a str) -> &'a str {
+    if ecosystem == "golang" {
+        version.strip_prefix('v').unwrap_or(version)
+    } else {
+        version
     }
 }
 

@@ -1,10 +1,10 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sqlx::{FromRow, Row};
 
 use super::{PostgresInventory, lock_target};
 use crate::store::{
     Snapshot, StoredScan,
-    lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence, validate_page},
+    lifecycle::{EvaluationEvidence, EvaluationRecord, Occurrence, validate_page, validate_report},
     schedule::EvaluationLease,
 };
 
@@ -103,10 +103,7 @@ impl PostgresInventory {
         evidence: EvaluationEvidence<'_>,
         lease: Option<&EvaluationLease>,
     ) -> Result<i64> {
-        ensure!(
-            report.len() <= 16 * 1024 * 1024,
-            "evaluation report exceeds 16 MiB"
-        );
+        validate_report(report)?;
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, target).await?;
         if let Some(lease) = lease {
@@ -165,10 +162,7 @@ impl PostgresInventory {
             .await?;
         }
         super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
-        if let Some(routing) = evidence.routing
-            && !routing.priorities.is_empty()
-            && !routing.routes.is_empty()
-        {
+        if let Some(routing) = evidence.routing() {
             super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
         }
         transaction.commit().await?;

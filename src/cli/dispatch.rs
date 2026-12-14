@@ -29,6 +29,16 @@ use crate::{
     ticket, ticket_sync, vex,
 };
 
+async fn read_inventory(
+    config: &Config,
+    path: Option<&Path>,
+    target: i64,
+) -> Result<(Snapshot, Inventory)> {
+    let db = runtime::Database::open_without_migrations(config, path).await?;
+    let (snapshot, raw) = scan::require_inventory(db.advisory(), target).await?;
+    Ok((snapshot, parse_inventory(&raw)?))
+}
+
 async fn save_inventory(
     store: AdvisoryStore<'_>,
     target: i64,
@@ -41,18 +51,6 @@ async fn save_inventory(
         .import_inventory(target, raw, count, origin, context)
         .await?;
     print_json(&snapshot)
-}
-
-async fn persist_scan(
-    store: AdvisoryStore<'_>,
-    snapshot: &Snapshot,
-    provider: &str,
-    report: serde_json::Value,
-) -> Result<()> {
-    let scan_id = store
-        .record_scan(snapshot, provider, &serde_json::to_vec(&report)?)
-        .await?;
-    print_json(&serde_json::json!({ "scan_id": scan_id, "report": report }))
 }
 
 // Check permission before profile discovery or opening any database.
@@ -266,15 +264,14 @@ async fn run_with_config(
         return ci::run(options, &config.providers).await;
     }
     if let Command::Graph { target, query } = command {
-        let (snapshot, inventory) =
-            store::read_inventory(&config, database.as_deref(), target).await?;
+        let (snapshot, inventory) = read_inventory(&config, database.as_deref(), target).await?;
         return print_json(
             &serde_json::json!({"snapshot": snapshot, "graph": graph::analyze(&inventory, &query)?}),
         );
     }
     if let Command::Vex(options) = command {
         let (snapshot, inventory) =
-            store::read_inventory(&config, database.as_deref(), options.target).await?;
+            read_inventory(&config, database.as_deref(), options.target).await?;
         let raw = input::read_limited(&options.document, MAX_SBOM_BYTES)?;
         let mut report = vex::evaluate(&inventory, &raw, &options.advisory)?;
         if let (Some(key), Some(path)) = (&options.trusted_key, &options.signature) {
@@ -304,8 +301,7 @@ async fn run_with_config(
         as_of,
     }) = command
     {
-        let (snapshot, inventory) =
-            store::read_inventory(&config, database.as_deref(), target).await?;
+        let (snapshot, inventory) = read_inventory(&config, database.as_deref(), target).await?;
         let bytes = input::read_limited(&policy, 1024 * 1024)?;
         let report = inventory_policy::evaluate(&snapshot, &inventory, &bytes, as_of, gate)?;
         print_json(&report)?;
@@ -541,7 +537,7 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
                 max_jobs,
                 ..
             } => {
-                let result = notify::deliver(store, config, destination, max_jobs).await?;
+                let result = notify::deliver(store, config, &destination, max_jobs).await?;
                 print_json(&result)?;
                 ensure!(
                     result.clean(),
@@ -670,7 +666,10 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             let cache = config.providers.grype_cache(grype_db_cache.as_deref())?;
             let (snapshot, raw) = scan::require_inventory(store, target).await?;
             let report = scan::grype_report(raw, &snapshot, grype, grype_sha256, cache).await?;
-            persist_scan(store, &snapshot, grype::NAME, report).await
+            let scan_id = store
+                .record_scan(&snapshot, grype::NAME, &serde_json::to_vec(&report)?)
+                .await?;
+            print_json(&serde_json::json!({ "scan_id": scan_id, "report": report }))
         }
         Command::Scan(ScanArgs {
             target,

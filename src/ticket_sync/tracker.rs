@@ -68,7 +68,7 @@ fn secret(name: &str) -> Result<String> {
     );
     let value = std::env::var(name).unwrap_or_default();
     ensure!(
-        (1..=8192).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()),
+        crate::input::is_visible_ascii(&value, 1..=8192),
         "missing or invalid tracker credential"
     );
     Ok(value)

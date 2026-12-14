@@ -148,9 +148,7 @@ fn source_client(source: &str) -> Result<Client> {
         );
         let token = token.to_str().context("source token must be ASCII")?;
         ensure!(
-            !token.is_empty()
-                && token.len() <= 16384
-                && token.bytes().all(|b| b.is_ascii_graphic()),
+            crate::input::is_visible_ascii(token, 1..=16384),
             "invalid source bearer token"
         );
         let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
@@ -378,12 +376,29 @@ pub(crate) async fn resolve_image(source: &str) -> Result<Value> {
     Ok(json!({"source": source, "sources": [format!("container:{identity}")]}))
 }
 
-pub(crate) async fn catalog(
-    source: &str,
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum CatalogPage<'a> {
+    Numbered {
+        next_page: Option<u32>,
+        page: u32,
+        source: &'a str,
+        sources: Vec<String>,
+    },
+    Tags {
+        after_tag: Option<&'a str>,
+        next_after_tag: Option<String>,
+        source: &'a str,
+        sources: Vec<String>,
+    },
+}
+
+pub(crate) async fn catalog<'a>(
+    source: &'a str,
     page: u32,
-    after_tag: Option<&str>,
+    after_tag: Option<&'a str>,
     include_subgroups: bool,
-) -> Result<Value> {
+) -> Result<CatalogPage<'a>> {
     ensure!(
         !include_subgroups || source.starts_with("gitlab:"),
         "--include-subgroups requires a GitLab group"
@@ -394,7 +409,7 @@ pub(crate) async fn catalog(
     );
     let client = source_client(source)?;
     let authenticated = std::env::var_os("ASE_SOURCE_BEARER_TOKEN").is_some();
-    if let Some(org) = source.strip_prefix("github:") {
+    let (sources, next_page) = if let Some(org) = source.strip_prefix("github:") {
         ensure!(segment(org), "expected github:ORGANIZATION");
         let visibility = if authenticated { "all" } else { "public" };
         let url = format!(
@@ -417,19 +432,12 @@ pub(crate) async fn catalog(
             );
             sources.push(source);
         }
-        return Ok(
-            json!({"source": source, "page":page, "next_page":next_page, "sources":sources}),
-        );
-    }
-    if let Some(workspace) = source.strip_prefix("bitbucket:") {
-        let (sources, next_page) = bitbucket_catalog(&client, workspace, page).await?;
-        return Ok(json!({"source":source, "page":page, "next_page":next_page, "sources":sources}));
-    }
-    if let Some(scope) = source.strip_prefix("azure:") {
-        let sources = azure_catalog(&client, scope, page).await?;
-        return Ok(json!({"source":source, "page":page, "next_page":null, "sources":sources}));
-    }
-    if let Some(group) = source.strip_prefix("gitlab:") {
+        (sources, next_page)
+    } else if let Some(workspace) = source.strip_prefix("bitbucket:") {
+        bitbucket_catalog(&client, workspace, page).await?
+    } else if let Some(scope) = source.strip_prefix("azure:") {
+        (azure_catalog(&client, scope, page).await?, None)
+    } else if let Some(group) = source.strip_prefix("gitlab:") {
         ensure!(
             group.len() <= 255 && group.split('/').all(segment),
             "expected gitlab:GROUP[/SUBGROUP]"
@@ -481,11 +489,8 @@ pub(crate) async fn catalog(
             );
             sources.push(format!("gitlab:{namespace}/{project}"));
         }
-        return Ok(
-            json!({"source": source, "page":page, "next_page":next_page, "sources":sources}),
-        );
-    }
-    if let Some(image) = source.strip_prefix("container:") {
+        (sources, next_page)
+    } else if let Some(image) = source.strip_prefix("container:") {
         let reference: Reference = image.parse().context("invalid OCI repository")?;
         if reference.registry() != "docker.io" || authenticated || after_tag.is_some() {
             ensure!(page == 1, "use --after-tag for OCI registry continuation");
@@ -534,11 +539,16 @@ pub(crate) async fn catalog(
                 .context("invalid image identity in registry metadata")?;
             images.push(format!("container:{image}"));
         }
-        return Ok(
-            json!({"source":source, "page":page, "next_page":tags.next.map(|_| page+1), "sources":images}),
-        );
-    }
-    bail!(
-        "use github:ORGANIZATION, gitlab:GROUP, bitbucket:WORKSPACE, azure:ORGANIZATION[/PROJECT], or container:docker.io/NAMESPACE/REPOSITORY"
-    )
+        (images, tags.next.map(|_| page + 1))
+    } else {
+        bail!(
+            "use github:ORGANIZATION, gitlab:GROUP, bitbucket:WORKSPACE, azure:ORGANIZATION[/PROJECT], or container:docker.io/NAMESPACE/REPOSITORY"
+        )
+    };
+    Ok(CatalogPage::Numbered {
+        next_page,
+        page,
+        source,
+        sources,
+    })
 }
