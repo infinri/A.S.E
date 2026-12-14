@@ -561,7 +561,6 @@ async fn foreground_worker_continues_past_one_full_batch() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("worker.db");
     let store = Store::open(&path).await?;
-    let config = Config::default();
     let report = br#"{"status":"queried","coverage":{"package_queries":1,"skipped":[]},"provider_report":{"findings":[]}}"#;
     // Four jobs for --once, then a full batch and one remaining job.
     for n in 1..=9 {
@@ -586,12 +585,12 @@ async fn foreground_worker_continues_past_one_full_batch() -> Result<()> {
             "--poll-seconds",
             "3600",
         ];
-        let crate::Command::Start(options) =
-            crate::Cli::try_parse_from(args.iter().chain(extra))?.command
-        else {
-            unreachable!()
-        };
-        Ok(crate::onboarding::work(&config, Some(&path), None, options))
+        let args = args
+            .into_iter()
+            .chain(extra.iter().copied())
+            .map(std::ffi::OsStr::new)
+            .chain([std::ffi::OsStr::new("--database"), path.as_os_str()]);
+        Ok(crate::cli::run(crate::cli::Cli::try_parse_from(args)?))
     };
     start(&["--once"])?.await?;
     assert!(
