@@ -673,7 +673,8 @@ async function listBehavior(after = 0) {
   return true;
 }
 el("behaviorLoad").addEventListener("click", () => {
-  listBehavior();
+  const current = generation;
+  listBehavior().catch(error => { if (current === generation) el("status").textContent = error.message; });
 });
 el("behaviorImport").addEventListener("submit", async event => {
   event.preventDefault();

@@ -1,4 +1,4 @@
-/* Verify the authenticated local deployment receipt through the dashboard controls. */
+/* Qualify receipt navigation and the authenticated local deployment view. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
