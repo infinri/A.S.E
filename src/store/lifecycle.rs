@@ -75,15 +75,6 @@ pub struct EvaluationRecord {
 }
 
 impl Store {
-    pub async fn evaluation_generation(&self, scan_id: i64) -> Result<i64> {
-        Ok(sqlx::query_scalar::<_, i64>(
-            "SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = ?",
-        )
-        .bind(scan_id)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
     pub async fn record_evaluation(
         &self,
         target: i64,

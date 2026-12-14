@@ -9,6 +9,8 @@ use crate::store::{
 };
 
 impl PostgresInventory {
+    crate::store::advisory::advisory_reads!("$1");
+
     pub async fn latest_scan(
         &self,
         target: i64,
@@ -40,15 +42,6 @@ impl PostgresInventory {
         } else {
             Ok(None)
         }
-    }
-
-    pub async fn latest_osv_scan_id(&self, observation: i64) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar(
-            "SELECT max(id) FROM provider_scans WHERE observation_id = $1 AND provider = 'OSV'",
-        )
-        .bind(observation)
-        .fetch_one(&self.pool)
-        .await?)
     }
 
     pub(crate) async fn record_current_scan(
@@ -99,15 +92,6 @@ impl PostgresInventory {
         .context("inventory selection or provider scan changed during matching")?;
         transaction.commit().await?;
         Ok(id)
-    }
-
-    pub async fn evaluation_generation(&self, scan: i64) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = $1",
-        )
-        .bind(scan)
-        .fetch_one(&self.pool)
-        .await?)
     }
 
     pub async fn record_evaluation(
