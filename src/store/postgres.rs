@@ -177,11 +177,6 @@ impl PostgresInventory {
 }
 
 async fn lock_target(connection: &mut PgConnection, target: i64) -> Result<()> {
-    // A writer waiting on the target row must see the preceding writer's
-    // snapshot and advisory updates, even with a stricter server default.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *connection)
-        .await?;
     sqlx::query_scalar::<_, i64>("SELECT id FROM targets WHERE id = $1 FOR UPDATE")
         .bind(target)
         .fetch_optional(connection)
@@ -201,6 +196,10 @@ fn connection_options(dsn: &str) -> Result<PgConnectOptions> {
         .ssl_mode(PgSslMode::VerifyFull)
         .application_name("ase")
         .options([
+            // A target writer must see its predecessor's updates after waiting
+            // for the target lock, including when registration already inserted
+            // the target in the same transaction.
+            ("default_transaction_isolation", "read committed"),
             ("search_path", "public"),
             ("statement_timeout", "15s"),
             ("lock_timeout", "5s"),

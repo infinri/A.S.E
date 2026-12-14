@@ -69,6 +69,10 @@ qualify() (
                 sql+="; GRANT ALL ON $fresh.* TO 'ase'@'%'"
             fi
             docker exec "$container" "${admin[@]}" "$sql"
+            if [[ $engine == postgres && $test_name == postgres_inventory_database_contract ]]; then
+                docker exec "$container" "${admin[@]}" \
+                    "ALTER DATABASE $fresh SET default_transaction_isolation TO 'repeatable read'"
+            fi
             export "$url_var=$scheme://ase:$password@$address/$fresh"
             "$suite" --ignored --exact "$test_name"
             if [[ $test_name == *outbox_routing_and_retry_contract ]]; then
