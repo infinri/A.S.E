@@ -190,15 +190,8 @@ fn check_kev(catalog: KevCatalog, endpoint: &'static str) -> Result<CheckedKev> 
             && catalog
                 .date_released
                 .split_once('T')
-                .is_some_and(|(date, time)| {
-                    is_date(date)
-                        && time.strip_suffix('Z').is_some_and(|value| {
-                            !value.is_empty()
-                                && value
-                                    .bytes()
-                                    .all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.'))
-                        })
-                }),
+                .is_some_and(|(date, time)| is_date(date) && time.ends_with('Z'))
+            && chrono::DateTime::parse_from_rfc3339(&catalog.date_released).is_ok(),
         "CISA KEV release metadata is invalid"
     );
     ensure!(
@@ -321,8 +314,7 @@ fn is_date(value: &str) -> bool {
             .chain(&bytes[5..7])
             .chain(&bytes[8..])
             .all(u8::is_ascii_digit)
-        && (&b"01"[..]..=&b"12"[..]).contains(&&bytes[5..7])
-        && (&b"01"[..]..=&b"31"[..]).contains(&&bytes[8..])
+        && chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
 }
 
 fn merge_signals(
@@ -478,6 +470,18 @@ mod tests {
         let mut paginated = epss_reply("0.25");
         paginated.total += 1;
         assert!(check_epss(paginated, &[KNOWN, ABSENT]).is_err());
+    }
+
+    #[test]
+    fn rejects_impossible_provider_dates() {
+        let mut kev = catalog();
+        kev.date_released = "2026-12-03T25:00:00Z".into();
+        assert!(check_kev(kev, KEV_URL).is_err());
+
+        let mut epss = epss_reply("0.25");
+        epss.data[0].date = "2026-02-29".into();
+        assert!(check_epss(epss, &[ABSENT]).is_err());
+        assert!(is_date("2024-02-29"));
     }
 
     #[test]

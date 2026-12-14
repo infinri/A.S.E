@@ -31,7 +31,11 @@ def run(command, cwd, env=None):
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(256 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
 
 
 def archive(path, files):
