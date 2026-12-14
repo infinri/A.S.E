@@ -549,13 +549,8 @@ impl Store {
         .bind(provider)
         .bind(target_id)
         .fetch_optional(&self.pool)
-        .await?
-        .with_context(|| format!("target {target_id} does not exist"))?;
-
-        if row.try_get::<Option<i64>, _>("id")?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(StoredScan::from_row(&row)?))
+        .await?;
+        advisory::decode_latest_scan(row, target_id)
     }
 }
 

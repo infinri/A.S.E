@@ -276,14 +276,14 @@ async fn apply_deployment_policies(
                     .get(entry.advisory.id.as_str())
                     .is_some_and(|ps| ps.contains(p))
             }) {
-                reviews.entry(purl).or_default().push(binding);
+                reviews.entry(purl).or_default().push(binding.review());
             }
         }
         let exposure = if matched_packages.contains_key(entry.advisory.id.as_str())
             && reviews
-                .values()
+                .values_mut()
                 .flatten()
-                .any(|binding| binding.uses_portfolio())
+                .any(|review| review.uses_portfolio())
         {
             Some(crate::store::exposure::confirmed(store, &entry.advisory.id, target, scan).await)
         } else {
@@ -291,8 +291,8 @@ async fn apply_deployment_policies(
         };
         let duplicate = || serde_json::json!({"status":"unapplied","reason":"duplicate review for the same deployment scope"});
         if let Some(target_reviews) = reviews.remove(&None) {
-            entry.business_policy = Some(match target_reviews.as_slice() {
-                [binding] => binding.apply(
+            entry.business_policy = Some(match <[_; 1]>::try_from(target_reviews) {
+                Ok([review]) => review.apply(
                     scan,
                     observed_at_signed,
                     entry.advisory,
@@ -309,18 +309,15 @@ async fn apply_deployment_policies(
         for (package, bindings) in reviews {
             let Some(purl) = package else { continue };
             let mut effective = assessment.clone();
-            let policy = match bindings.as_slice() {
-                [binding] => {
+            let policy = match <[_; 1]>::try_from(bindings) {
+                Ok([review]) => {
                     if deployment_inventory.is_none() {
                         deployment_inventory = Some(crate::risk_policy::ReviewedInventory::parse(
                             &store.inventory_for_snapshot(scan.snapshot_id).await?,
                         ));
                     }
                     let identifiers = entry.advisory.identifiers();
-                    let reachability = match (
-                        binding.java_reachability_evidence,
-                        binding.function_reachability_evidence,
-                    ) {
+                    let reachability = match review.reachability_evidence_ids() {
                         (Some(id), _) => {
                             crate::java_reachability::for_policy(
                                 store,
@@ -343,7 +340,7 @@ async fn apply_deployment_policies(
                         }
                         (None, None) => None,
                     };
-                    binding.apply(
+                    review.apply(
                         scan,
                         observed_at_signed,
                         entry.advisory,

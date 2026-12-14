@@ -20,7 +20,7 @@ use crate::{
     inventory_policy, java_reachability, notify, onboarding,
     osv::Osv,
     package_observations, priority, profile,
-    provider_setup::{self, LocalProvider},
+    provider_setup::LocalProvider,
     reachability, reachability_osv, reachability_semgrep, remediation, remediation_plan, renovate,
     risk_policy, runtime, scan,
     schedule::{self, ScheduleCommand},
@@ -174,9 +174,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
             if resolve_digest {
                 return print_json(&discovery_sources::resolve_image(&source).await?);
             }
-            print_json(
-                &discovery_sources::catalog(&source, page, after_tag.as_deref(), false).await?,
-            )
+            print_json(&discovery_sources::catalog(&source, page, after_tag.as_deref()).await?)
         }
         Command::Prioritize(PrioritizeArgs {
             cvss,
@@ -356,10 +354,7 @@ async fn run_with_config(
         })
     ) {
         for provider in [LocalProvider::Syft, LocalProvider::Grype] {
-            config
-                .providers
-                .execute(provider_setup::ProviderCommand::Verify { provider })
-                .await?;
+            config.providers.verify_configured(provider).await?;
         }
     }
     if let Command::Provider { command } = command {

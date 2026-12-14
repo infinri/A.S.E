@@ -748,8 +748,8 @@ macro_rules! exercise_remediation {
             assert_eq!(episode["id"], guarded);
             if reopen {
                 assert_eq!(
-                    episode["reopened_evaluation_id"],
-                    evaluation["evaluation_id"]
+                    episode["reopened_evaluation_id"].as_i64(),
+                    Some(evaluation.evaluation_id)
                 );
             } else {
                 assert!(episode["reopened_evaluation_id"].is_null());

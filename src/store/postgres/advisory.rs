@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use sqlx::{FromRow, Row};
 
 use super::{PostgresInventory, lock_target};
 use crate::store::{
@@ -34,14 +33,11 @@ impl PostgresInventory {
              LEFT JOIN inventory_observations AS observation ON observation.id = scan.observation_id
              WHERE targets.id = $1",
         )
-        .bind(target).bind(provider)
-        .fetch_optional(&self.pool).await?
-        .with_context(|| format!("target {target} does not exist"))?;
-        if row.try_get::<Option<i64>, _>("id")?.is_some() {
-            Ok(Some(StoredScan::from_row(&row)?))
-        } else {
-            Ok(None)
-        }
+        .bind(target)
+        .bind(provider)
+        .fetch_optional(&self.pool)
+        .await?;
+        crate::store::advisory::decode_latest_scan(row, target)
     }
 
     pub(in crate::store) async fn record_current_scan(

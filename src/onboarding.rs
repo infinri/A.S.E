@@ -10,18 +10,9 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 use crate::{
-    Config, discovery, doctor, grype, provider_install, provider_setup::LocalProvider,
-    runtime::Database,
+    Config, config::Driver, discovery, doctor, grype, provider_install,
+    provider_setup::LocalProvider, runtime::Database,
 };
-
-#[derive(Clone, Copy, Default, ValueEnum)]
-enum Driver {
-    #[default]
-    Sqlite,
-    Postgresql,
-    Mysql,
-    Mariadb,
-}
 
 #[derive(Args)]
 pub struct Setup {

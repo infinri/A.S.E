@@ -55,6 +55,7 @@ async fn findings_context(
         return Ok(Vec::new());
     };
     let report: Value = serde_json::from_slice(&raw)?;
+    drop(raw);
     let Some(rows) = report["provider_report"]["findings"].as_array() else {
         return Ok(Vec::new());
     };
@@ -63,9 +64,7 @@ async fn findings_context(
     }
     let evaluation: Value = if provider == "OSV" {
         serde_json::from_slice(
-            evaluation
-                .as_deref()
-                .context("OSV notification is missing its evaluation report")?,
+            &evaluation.context("OSV notification is missing its evaluation report")?,
         )?
     } else {
         Value::Null

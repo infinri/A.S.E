@@ -66,9 +66,9 @@ struct Database {
     mysql: Option<ServerDatabaseConfig>,
 }
 
-#[derive(Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
-enum Driver {
+pub(crate) enum Driver {
     #[default]
     Sqlite,
     Postgresql,

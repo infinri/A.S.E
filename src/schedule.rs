@@ -195,14 +195,13 @@ pub struct Attempt {
     error: Option<String>,
 }
 
-pub async fn run_due<'a>(
-    store: impl Into<AdvisoryStore<'a>>,
+pub(crate) async fn run_due(
+    store: AdvisoryStore<'_>,
     limit: u8,
     permissions: &WorkerPermissions<'_>,
     provider: &impl AdvisoryProvider,
     config: &Config,
 ) -> Result<RunSummary> {
-    let store = store.into();
     let mut attempts = Vec::new();
     for _ in 0..limit {
         let Some(lease) = store
@@ -412,12 +411,7 @@ async fn scan_grype(
     let mut lease = lease.clone();
     lease.grype_selection_generation = Some(generation);
     let receipt = grype_remediation::evaluate_scan(store, target, Some((&lease, scan_id))).await?;
-    Ok((
-        scan_id,
-        receipt["evaluation_id"]
-            .as_i64()
-            .context("missing Grype evaluation receipt")?,
-    ))
+    Ok((scan_id, receipt.evaluation_id))
 }
 
 #[cfg(test)]

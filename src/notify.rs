@@ -385,11 +385,16 @@ async fn send_http(
     let status = response.status().as_u16();
     let outcome = classify(status, retry);
     if matches!(provider, HttpProvider::Slack) && matches!(outcome, DeliveryOutcome::Delivered) {
-        let mut body = Vec::new();
+        let mut body = [0; 16];
+        let mut used = 0;
         loop {
             match response.chunk().await {
-                Ok(Some(chunk)) if chunk.len() <= 16 - body.len() => body.extend_from_slice(&chunk),
-                Ok(None) if body.trim_ascii() == b"ok" => break,
+                Ok(Some(chunk)) if chunk.len() <= body.len() - used => {
+                    let end = used + chunk.len();
+                    body[used..end].copy_from_slice(&chunk);
+                    used = end;
+                }
+                Ok(None) if body[..used].trim_ascii() == b"ok" => break,
                 _ => return DeliveryOutcome::Retry { retry_after: retry },
             }
         }
@@ -422,6 +427,28 @@ fn classify(status: u16, retry_after: Option<u32>) -> DeliveryOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn receive_request(stream: &mut TcpStream) -> std::io::Result<(String, String)> {
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut reader = BufReader::new(stream);
+        let mut headers = String::new();
+        let mut content_length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = length.trim().parse::<usize>().unwrap();
+            }
+            headers.push_str(&line);
+        }
+        let mut body = vec![0; content_length];
+        reader.read_exact(&mut body)?;
+        Ok((headers, String::from_utf8(body).unwrap()))
+    }
 
     #[test]
     fn sends_only_to_the_exact_approved_tls_authority() {
@@ -486,31 +513,13 @@ mod tests {
 
     #[tokio::test]
     async fn delivers_expected_request_to_an_inert_receiving_server() -> Result<()> {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
-
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = Url::parse(&format!("http://{}/fixture", listener.local_addr()?))?;
         let server = std::thread::spawn(move || -> std::io::Result<(String, String)> {
             let (mut stream, _) = listener.accept()?;
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-            let mut reader = BufReader::new(&mut stream);
-            let mut headers = String::new();
-            let mut content_length = 0;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line)? == 0 || line == "\r\n" {
-                    break;
-                }
-                if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    content_length = length.trim().parse::<usize>().unwrap();
-                }
-                headers.push_str(&line);
-            }
-            let mut body = vec![0; content_length];
-            reader.read_exact(&mut body)?;
+            let request = receive_request(&mut stream)?;
             stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 45\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
-            Ok((headers, String::from_utf8(body).unwrap()))
+            Ok(request)
         });
         let lease = DeliveryLease {
             id: 9,
@@ -550,6 +559,80 @@ mod tests {
                 .contains("idempotency-key: test-stable-key")
         );
         assert_eq!(serde_json::from_str::<Value>(&body)?["evaluation_id"], 11);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn slack_requires_a_complete_acknowledgment_within_the_body_limit() -> Result<()> {
+        let cases = [
+            (
+                "chunked ok",
+                "Transfer-Encoding: chunked",
+                "1\r\no\r\n1\r\nk\r\n0\r\n\r\n",
+                true,
+            ),
+            (
+                "exact limit",
+                "Content-Length: 16",
+                "       ok       ",
+                true,
+            ),
+            (
+                "over limit",
+                "Content-Length: 17",
+                "        ok       ",
+                false,
+            ),
+            ("truncated after ok", "Content-Length: 3", "ok", false),
+            ("empty", "Content-Length: 0", "", false),
+            ("unexpected text", "Content-Length: 3", "no!", false),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = Url::parse(&format!("http://{}/fixture", listener.local_addr()?))?;
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            for (_, framing, body, _) in cases {
+                let (mut stream, _) = listener.accept()?;
+                receive_request(&mut stream)?;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nRetry-After: 45\r\n{framing}\r\nConnection: close\r\n\r\n{body}"
+                )?;
+            }
+            Ok(())
+        });
+        let lease = DeliveryLease {
+            id: 1,
+            destination: "inert".into(),
+            evaluation_id: 2,
+            target_id: 3,
+            attempt: 1,
+            expires_at: 100,
+            urgent_priority: None,
+            idempotency_key: "test-stable-key".into(),
+        };
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        let provider = HttpProvider::Slack;
+        let payload = provider.payload(&lease, NotificationKind::Advisory);
+        for (name, _, _, delivered) in cases {
+            let outcome = send_http(&client, &provider, &url, &lease, &payload).await;
+            assert!(
+                matches!(
+                    (delivered, outcome),
+                    (true, DeliveryOutcome::Delivered)
+                        | (
+                            false,
+                            DeliveryOutcome::Retry {
+                                retry_after: Some(45)
+                            }
+                        )
+                ),
+                "{name}"
+            );
+        }
+        server.join().unwrap()?;
         Ok(())
     }
 
