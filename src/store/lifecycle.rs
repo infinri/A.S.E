@@ -121,9 +121,9 @@ pub(super) use occurrence_updates;
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Occurrence {
     pub id: i64,
-    provider: String,
-    purl: String,
-    advisory_id: String,
+    pub(crate) provider: String,
+    pub(crate) purl: String,
+    pub(crate) advisory_id: String,
     state: String,
     first_evaluation_id: i64,
     last_match_evaluation_id: i64,
@@ -133,9 +133,9 @@ pub struct Occurrence {
     #[serde(skip_serializing_if = "Option::is_none")]
     exception_expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    latest_remediation_id: Option<i64>,
+    pub(crate) latest_remediation_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    remediation_status: Option<String>,
+    pub(crate) remediation_status: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]

@@ -85,17 +85,16 @@ async fn ticket(db: &Database, options: &Options) -> Result<Ticket> {
         .first()
         .filter(|r| r.id == options.occurrence)
         .context("occurrence is absent from the selected target")?;
-    let row = serde_json::to_value(row)?;
     let digest = crate::input::sha256_hex(serde_json::to_vec(&(
         repo.to_ascii_lowercase(),
         options.issue,
         options.target,
         options.occurrence,
-        &row["provider"],
-        &row["purl"],
-        &row["advisory_id"],
+        &row.provider,
+        &row.purl,
+        &row.advisory_id,
     ))?);
-    let resolved = match row["remediation_status"].as_str() {
+    let resolved = match row.remediation_status.as_deref() {
         Some("resolved") => Some(true),
         Some("reopened") => Some(false),
         _ => None,
@@ -103,7 +102,7 @@ async fn ticket(db: &Database, options: &Options) -> Result<Ticket> {
     Ok(Ticket {
         repo: repo.to_owned(),
         marker: format!("{BINDING_PREFIX}{digest} -->"),
-        episode: row["latest_remediation_id"].as_i64(),
+        episode: row.latest_remediation_id,
         resolved,
     })
 }

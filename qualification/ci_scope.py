@@ -23,9 +23,10 @@ def classify(event, paths):
 
 def matrix_for(tier):
     platforms = PR_RUNNERS if tier == "standard" else FULL_RUNNERS
+    macos_runner = "macos-26" if tier == "standard" else "macos-15"
     return {
         "include": [
-            {"os": platform, "runner": "macos-15" if platform == "macos-latest" else platform}
+            {"os": platform, "runner": macos_runner if platform == "macos-latest" else platform}
             for platform in platforms
         ]
     }

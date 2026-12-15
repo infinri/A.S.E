@@ -6,7 +6,7 @@ use crate::store::{
     lifecycle::RoutingEvidence,
     notifications::{
         DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
-        enqueue_destinations, push_due_filter, validate_destinations, validate_timestamp,
+        enqueue_destinations, push_due_filter, validate_destinations,
     },
 };
 
@@ -53,8 +53,7 @@ impl MysqlInventory {
         now: i64,
         destinations: &[String],
     ) -> Result<Option<DeliveryLease>> {
-        validate_timestamp(now)?;
-        let destinations = validate_destinations(destinations)?;
+        let destinations = validate_destinations(destinations, now)?;
         self.retire_expired_notifications(now).await?;
         if destinations.is_empty() {
             return Ok(None);

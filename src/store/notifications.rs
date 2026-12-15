@@ -127,8 +127,7 @@ impl Store {
         now: i64,
         enabled_destinations: &[String],
     ) -> Result<Option<DeliveryLease>> {
-        validate_timestamp(now)?;
-        let enabled = validate_destinations(enabled_destinations)?;
+        let enabled = validate_destinations(enabled_destinations, now)?;
         let mut transaction = self.pool.begin().await?;
         // Completing or dropping a process may leave the final attempt in
         // flight. Its expired lease is terminal even if its route is disabled.
@@ -400,8 +399,7 @@ pub(crate) fn is_destination_name(destination: &str) -> bool {
 }
 
 pub(super) fn enqueue_destinations(destinations: &[String], now: i64) -> Result<Vec<&str>> {
-    validate_timestamp(now)?;
-    let destinations = validate_destinations(destinations)?;
+    let destinations = validate_destinations(destinations, now)?;
     ensure!(
         !destinations.is_empty(),
         "at least one notification destination is required"
@@ -409,7 +407,8 @@ pub(super) fn enqueue_destinations(destinations: &[String], now: i64) -> Result<
     Ok(destinations)
 }
 
-pub(super) fn validate_destinations(destinations: &[String]) -> Result<Vec<&str>> {
+pub(super) fn validate_destinations(destinations: &[String], now: i64) -> Result<Vec<&str>> {
+    validate_timestamp(now)?;
     ensure!(
         destinations.len() <= MAX_DESTINATIONS,
         "notification destination list exceeds {MAX_DESTINATIONS} entries"

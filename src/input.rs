@@ -55,6 +55,10 @@ pub(crate) fn is_visible_ascii(value: &str, length: RangeInclusive<usize>) -> bo
     length.contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
+pub(crate) fn is_git_revision(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn is_sha256_hex(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

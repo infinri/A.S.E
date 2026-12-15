@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::config::{Config, MAX_CONFIG_BYTES, OwnerRoute};
-use crate::provider_setup::LocalProvider;
+use crate::input::sha256_hex;
+use crate::provider_setup::{LocalProvider, verify_local};
 
 #[derive(Debug)]
 pub struct Conflict(pub &'static str);
@@ -72,10 +73,6 @@ fn table<'a>(document: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn Tab
         .context("invalid profile section")
 }
 
-pub(crate) fn revision(bytes: &[u8]) -> String {
-    crate::input::sha256_hex(bytes)
-}
-
 pub(crate) fn describe(config: &Config, revision: &str) -> Value {
     json!({
         "revision": revision,
@@ -97,10 +94,11 @@ fn apply(document: &mut DocumentMut, config: &Config, change: Change) -> Result<
                 let mut configured = false;
                 for provider in [LocalProvider::Syft, LocalProvider::Grype] {
                     if let Some((path, digest)) = config.providers.configured_executable(provider) {
-                        crate::discovery::verify_provider(path, digest, provider.name())?;
-                        if matches!(provider, LocalProvider::Grype) {
-                            crate::grype::resolve_cache(config.providers.grype_cache(None)?)?;
-                        }
+                        let cache = match provider {
+                            LocalProvider::Syft => None,
+                            LocalProvider::Grype => Some(config.providers.grype_cache(None)?),
+                        };
+                        verify_local(provider, path, digest, cache)?;
                         configured = true;
                     }
                 }
@@ -168,7 +166,7 @@ pub(crate) fn update(
     }
     if let Some(expected) = expected {
         ensure!(
-            expected == revision(&bytes),
+            expected == sha256_hex(&bytes),
             Conflict("profile changed; refresh and retry")
         );
     }
@@ -213,7 +211,7 @@ pub(crate) fn update(
     temp.write_all(&bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path)?;
-    Ok(describe(&config, &revision(&bytes)))
+    Ok(describe(&config, &sha256_hex(&bytes)))
 }
 
 #[cfg(windows)]
@@ -249,7 +247,7 @@ pub fn execute(path: &Path, command: ProfileCommand) -> Result<Value> {
     match command {
         ProfileCommand::Show => {
             let bytes = crate::input::read_limited(path, MAX_CONFIG_BYTES)?;
-            Ok(describe(&Config::parse(&bytes, path)?, &revision(&bytes)))
+            Ok(describe(&Config::parse(&bytes, path)?, &sha256_hex(&bytes)))
         }
         ProfileCommand::Edit(edit) => update(path, None, None, edit),
     }

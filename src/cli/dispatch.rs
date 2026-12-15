@@ -258,28 +258,6 @@ async fn run_with_config(
     profile: Option<PathBuf>,
     mut command: Command,
 ) -> Result<()> {
-    if let Command::Ci(options) = command {
-        return ci::run(options, &config.providers).await;
-    }
-    if let Command::Graph { target, query } = command {
-        let (snapshot, inventory) = read_inventory(&config, database.as_deref(), target).await?;
-        return print_json(
-            &serde_json::json!({"snapshot": snapshot, "graph": graph::analyze(&inventory, &query)?}),
-        );
-    }
-    if let Command::Vex(options) = command {
-        let (snapshot, inventory) =
-            read_inventory(&config, database.as_deref(), options.target).await?;
-        let raw = input::read_limited(&options.document, MAX_SBOM_BYTES)?;
-        let mut report = vex::evaluate(&inventory, &raw, &options.advisory)?;
-        if let (Some(key), Some(path)) = (&options.trusted_key, &options.signature) {
-            let signature = input::read_limited(path, 64)?;
-            let fingerprint = vex::authenticate(&raw, key, &signature)?;
-            report["authority"] = serde_json::json!("operator_pinned_ed25519");
-            report["public_key_sha256"] = serde_json::json!(fingerprint);
-        }
-        return print_json(&serde_json::json!({"snapshot":snapshot, "evidence":report}));
-    }
     if let Command::Add(AddArgs {
         registration,
         source_kind: None,
@@ -292,76 +270,96 @@ async fn run_with_config(
     {
         *monitor_local = onboarding::offer_monitor(&registration.source)?;
     }
-    if let Command::InventoryPolicy(InventoryPolicyArgs {
-        gate,
-        target,
-        policy,
-        as_of,
-    }) = command
-    {
-        let (snapshot, inventory) = read_inventory(&config, database.as_deref(), target).await?;
-        let bytes = input::read_limited(&policy, 1024 * 1024)?;
-        let report = inventory_policy::evaluate(&snapshot, &inventory, &bytes, as_of, gate)?;
-        print_json(&report)?;
-        ensure!(
-            gate.is_none() || report["gate"]["passed"] == true,
-            "inventory policy gate blocked"
-        );
-        return Ok(());
-    }
-    if let Command::MigrateDatabase {
-        to_config,
-        verify_only,
-    } = command
-    {
-        if config.is_sqlite() {
+    match command {
+        Command::Ci(options) => ci::run(options, &config.providers).await,
+        Command::Graph { target, query } => {
+            let (snapshot, inventory) =
+                read_inventory(&config, database.as_deref(), target).await?;
+            print_json(
+                &serde_json::json!({"snapshot": snapshot, "graph": graph::analyze(&inventory, &query)?}),
+            )
+        }
+        Command::Vex(options) => {
+            let (snapshot, inventory) =
+                read_inventory(&config, database.as_deref(), options.target).await?;
+            let raw = input::read_limited(&options.document, MAX_SBOM_BYTES)?;
+            let mut report = vex::evaluate(&inventory, &raw, &options.advisory)?;
+            if let (Some(key), Some(path)) = (&options.trusted_key, &options.signature) {
+                let signature = input::read_limited(path, 64)?;
+                let fingerprint = vex::authenticate(&raw, key, &signature)?;
+                report["authority"] = serde_json::json!("operator_pinned_ed25519");
+                report["public_key_sha256"] = serde_json::json!(fingerprint);
+            }
+            print_json(&serde_json::json!({"snapshot":snapshot, "evidence":report}))
+        }
+        Command::InventoryPolicy(InventoryPolicyArgs {
+            gate,
+            target,
+            policy,
+            as_of,
+        }) => {
+            let (snapshot, inventory) =
+                read_inventory(&config, database.as_deref(), target).await?;
+            let bytes = input::read_limited(&policy, 1024 * 1024)?;
+            let report = inventory_policy::evaluate(&snapshot, &inventory, &bytes, as_of, gate)?;
+            print_json(&report)?;
             ensure!(
-                database
-                    .as_deref()
-                    .unwrap_or(config.database_path())
-                    .is_file(),
-                "source SQLite database must already exist"
+                gate.is_none() || report["gate"]["passed"] == true,
+                "inventory policy gate blocked"
             );
+            Ok(())
         }
-        let destination = Config::load(Some(&to_config))?;
-        if verify_only && destination.is_sqlite() {
-            ensure!(
-                destination.database_path().is_file(),
-                "verification requires an existing destination SQLite database"
-            );
+        Command::MigrateDatabase {
+            to_config,
+            verify_only,
+        } => {
+            if config.is_sqlite() {
+                ensure!(
+                    database
+                        .as_deref()
+                        .unwrap_or(config.database_path())
+                        .is_file(),
+                    "source SQLite database must already exist"
+                );
+            }
+            let destination = Config::load(Some(&to_config))?;
+            if verify_only && destination.is_sqlite() {
+                ensure!(
+                    destination.database_path().is_file(),
+                    "verification requires an existing destination SQLite database"
+                );
+            }
+            let source = runtime::Database::open(&config, database.as_deref()).await?;
+            let destination = runtime::Database::open(&destination, None).await?;
+            print_json(&store::portable::transfer(&source, &destination, verify_only).await?)
         }
-        let source = runtime::Database::open(&config, database.as_deref()).await?;
-        let destination = runtime::Database::open(&destination, None).await?;
-        return print_json(&store::portable::transfer(&source, &destination, verify_only).await?);
-    }
-    if let Command::Start(start) = command {
-        return onboarding::work(&config, database.as_deref(), profile.as_deref(), start).await;
-    }
-    if let Command::Serve { port } = command {
-        return api::serve(config, database, profile, port).await;
-    }
-    if matches!(command, Command::Doctor) {
-        let report = doctor::inspect(&config, database.as_deref()).await;
-        print_json(&report)?;
-        ensure!(report.checks_passed, "doctor found a failed check");
-        return Ok(());
-    }
-    if matches!(
-        command,
-        Command::Add(AddArgs {
-            monitor_local: true,
-            ..
-        })
-    ) {
-        for provider in [LocalProvider::Syft, LocalProvider::Grype] {
-            config.providers.verify_configured(provider).await?;
+        Command::Start(start) => {
+            onboarding::work(&config, database.as_deref(), profile.as_deref(), start).await
+        }
+        Command::Serve { port } => api::serve(config, database, profile, port).await,
+        Command::Doctor => {
+            let report = doctor::inspect(&config, database.as_deref()).await;
+            print_json(&report)?;
+            ensure!(report.checks_passed, "doctor found a failed check");
+            Ok(())
+        }
+        Command::Provider { command } => print_json(&config.providers.execute(command).await?),
+        command => {
+            if matches!(
+                command,
+                Command::Add(AddArgs {
+                    monitor_local: true,
+                    ..
+                })
+            ) {
+                for provider in [LocalProvider::Syft, LocalProvider::Grype] {
+                    config.providers.verify_configured(provider).await?;
+                }
+            }
+            let db = runtime::Database::open(&config, database.as_deref()).await?;
+            run_with_database(&db, &config, database.as_deref(), command).await
         }
     }
-    if let Command::Provider { command } = command {
-        return print_json(&config.providers.execute(command).await?);
-    }
-    let db = runtime::Database::open(&config, database.as_deref()).await?;
-    run_with_database(&db, &config, database.as_deref(), command).await
 }
 
 async fn run_with_database(

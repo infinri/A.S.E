@@ -347,6 +347,7 @@ async fn correlate(
     let key = registry_key(&package);
     let release = Sha256::digest(purl.as_bytes()).into();
     let known = cache.known(release);
+    const TARGET_PAGE_SIZE: usize = 50;
     let mut out = Exposure {
         selected_inventories: 0,
         matched: 0,
@@ -396,16 +397,13 @@ async fn correlate(
             if found {
                 out.matched += 1;
                 out.deployed += u64::from(selection.context == "deployed");
-                if selection.target_id > after_target {
-                    if out.targets.len() < 50 {
-                        out.targets.push(selection);
-                    } else {
-                        out.next = out.targets.last().map(|entry| entry.target_id);
-                    }
+                if selection.target_id > after_target && out.targets.len() <= TARGET_PAGE_SIZE {
+                    out.targets.push(selection);
                 }
             }
         }
     });
+    out.next = super::page_cursor(&mut out.targets, TARGET_PAGE_SIZE, |entry| entry.target_id);
     Ok(out)
 }
 

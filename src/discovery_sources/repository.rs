@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::input::{read_json, read_response};
 
-enum Repository<'a> {
+pub(super) enum Repository<'a> {
     Gitlab(&'a str),
     Bitbucket(&'a str),
     Azure {
@@ -14,7 +14,7 @@ enum Repository<'a> {
     },
 }
 
-fn identify(source: &str) -> Result<Repository<'_>> {
+pub(super) fn identify(source: &str) -> Result<Repository<'_>> {
     if let Some(path) = source.strip_prefix("git+https://gitlab.com/") {
         let path = path.trim_end_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
@@ -52,12 +52,8 @@ fn identify(source: &str) -> Result<Repository<'_>> {
     )
 }
 
-pub(super) fn validate(source: &str) -> Result<()> {
-    identify(source).map(|_| ())
-}
-
-pub(super) async fn inventory(client: &Client, source: &str) -> Result<Vec<u8>> {
-    let url = match identify(source)? {
+pub(super) async fn inventory(client: &Client, repository: Repository<'_>) -> Result<Vec<u8>> {
+    let url = match repository {
         Repository::Gitlab(path) => {
             let mut url = Url::parse("https://gitlab.com/api/v4/projects/")?;
             url.path_segments_mut()

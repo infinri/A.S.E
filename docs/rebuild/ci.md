@@ -138,6 +138,12 @@ proposed merge result.
 | Push to master | The same classified checks on the integrated commit. |
 | Manual release qualification | Four hosted native platforms, packaged installation, restart, provider and cross-platform fixtures, signed upgrade and restore. Supply the full SHA of the previous reviewed revision as the baseline. |
 
+Changes to persistence, migrations, correlation or scheduling can also
+trigger the separate **Server database contracts** workflow. It runs live,
+certificate-verified PostgreSQL 17, MySQL 8.4 and MariaDB 11.8 fixtures.
+SQLite contracts run in the locked Rust suite. Check the server workflow
+separately when it applies to the proposed change.
+
 Ordinary test and lint jobs cache Cargo downloads and debug build artifacts
 by runner, architecture, toolchain and lockfile. Release builds retain their
 clean, commit-specific target directories. Superseded PR jobs are canceled.

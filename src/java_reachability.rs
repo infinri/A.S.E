@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::deployed_reachability::{
-    Artifact, Selector, is_git_revision, read_signed, selected, show_selected, verify_inventory,
+    Artifact, Selector, read_signed, selected, show_selected, verify_inventory,
 };
+use crate::input::is_git_revision;
 use crate::inventory::usable_purl;
 use crate::store::{advisory::AdvisoryStore, java_reachability as storage};
 

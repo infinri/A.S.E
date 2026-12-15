@@ -105,7 +105,7 @@ fn valid_checkers(covered: usize, unavailable: &[String]) -> bool {
         && unavailable.iter().collect::<BTreeSet<_>>().len() == unavailable.len()
 }
 
-fn normalize(signatures: Vec<Signature>) -> Vec<Candidate> {
+fn normalize(signatures: impl IntoIterator<Item = Signature>) -> Vec<Candidate> {
     let signatures: BTreeSet<_> = signatures.into_iter().collect();
     let mut checker_labels = BTreeMap::<_, BTreeSet<_>>::new();
     let mut versions = BTreeMap::<_, BTreeSet<_>>::new();
@@ -191,8 +191,7 @@ pub fn from_subject(component: &Component) -> Option<Report> {
             report
                 .candidates
                 .into_iter()
-                .map(|candidate| candidate.signature)
-                .collect(),
+                .map(|candidate| candidate.signature),
         ),
         ..report
     })

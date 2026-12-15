@@ -17,6 +17,12 @@ use serde_json::{Value, json, value::RawValue};
 use crate::input::read_json;
 
 const PAGE_SIZE: usize = 100;
+const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct RepositoryName {
+    full_name: String,
+}
 
 fn segment(text: &str) -> bool {
     !text.is_empty()
@@ -213,8 +219,8 @@ pub(crate) async fn repository_inventory(
         return registry::inventory(&client, image, providers).await;
     }
     let (git_url, published) = if let Some(url) = registered.strip_prefix("git+") {
-        let published = if repository::validate(&registered).is_ok() {
-            Some(repository::inventory(&client, &registered).await)
+        let published = if let Ok(repository) = repository::identify(&registered) {
+            Some(repository::inventory(&client, repository).await)
         } else {
             None
         };
@@ -261,18 +267,14 @@ async fn bitbucket_catalog(
     page: u32,
 ) -> Result<(Vec<String>, Option<u32>)> {
     #[derive(Deserialize)]
-    struct Repo {
-        full_name: String,
-    }
-    #[derive(Deserialize)]
     struct Repos {
         next: Option<String>,
-        values: Vec<Repo>,
+        values: Vec<RepositoryName>,
     }
     ensure!(segment(workspace), "expected bitbucket:WORKSPACE");
     let endpoint = format!("https://api.bitbucket.org/2.0/repositories/{workspace}");
     let url = format!("{endpoint}?pagelen={PAGE_SIZE}&fields=next,values.full_name&page={page}");
-    let repos: Repos = read_json(client.get(url), 4 * 1024 * 1024).await?;
+    let repos: Repos = read_json(client.get(url), MAX_CATALOG_BYTES).await?;
     ensure!(
         repos.values.len() <= PAGE_SIZE,
         "unexpected Bitbucket page size"
@@ -344,7 +346,7 @@ async fn azure_catalog(client: &Client, scope: &str, page: u32) -> Result<Vec<St
         path.extend(["_apis", "git", "repositories"]);
     }
     url.query_pairs_mut().append_pair("api-version", "7.1");
-    let repos: Repositories = read_json(client.get(url), 4 * 1024 * 1024).await?;
+    let repos: Repositories = read_json(client.get(url), MAX_CATALOG_BYTES).await?;
     ensure!(
         repos.count == repos.value.len(),
         "incomplete Azure DevOps repositories response"
@@ -410,11 +412,7 @@ pub(crate) async fn organization_catalog(
         let url = format!(
             "https://api.github.com/orgs/{org}/repos?type={visibility}&sort=full_name&per_page={PAGE_SIZE}&page={page}"
         );
-        #[derive(Deserialize)]
-        struct Repo {
-            full_name: String,
-        }
-        let repos: Vec<Repo> = read_json(client.get(url), 4 * 1024 * 1024).await?;
+        let repos: Vec<RepositoryName> = read_json(client.get(url), MAX_CATALOG_BYTES).await?;
         ensure!(repos.len() <= PAGE_SIZE, "unexpected repository page size");
         let next_page = (repos.len() == PAGE_SIZE).then_some(page + 1);
         let mut sources = Vec::new();
@@ -460,7 +458,7 @@ pub(crate) async fn organization_catalog(
         struct Project {
             path_with_namespace: String,
         }
-        let projects: Vec<Project> = read_json(client.get(url), 4 * 1024 * 1024).await?;
+        let projects: Vec<Project> = read_json(client.get(url), MAX_CATALOG_BYTES).await?;
         ensure!(projects.len() <= PAGE_SIZE, "unexpected project page size");
         let next_page = (projects.len() == PAGE_SIZE).then_some(page + 1);
         let mut sources = Vec::new();
@@ -535,7 +533,7 @@ pub(crate) async fn catalog<'a>(
             name: String,
             digest: Option<String>,
         }
-        let tags: Tags = read_json(client.get(url), 4 * 1024 * 1024).await?;
+        let tags: Tags = read_json(client.get(url), MAX_CATALOG_BYTES).await?;
         ensure!(
             tags.results.len() <= PAGE_SIZE,
             "unexpected registry page size"

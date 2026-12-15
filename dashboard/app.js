@@ -264,7 +264,8 @@ async function detail() {
           const plan = await api("targets/" + target + "/remediation-plan?" + query);
           if (current === generation) evidence(history, "Dependency update plan", plan);
         });
-        if (reachabilityRoute(row.purl)) button(action, row.purl.startsWith("pkg:maven/") ? "Java reachability" : "Function reachability", async () => {
+        const route = reachabilityRoute(row.purl);
+        if (route) button(action, route === "java-reachability" ? "Java reachability" : "Function reachability", async () => {
           const report = await reachabilityReport(target, row.advisory_id, row.purl);
           if (current === generation) evidence(history, "Function reachability for " + row.advisory_id, report);
         });
@@ -333,14 +334,10 @@ async function detail() {
       container.append(controls);
     }
     if (schedule?.enabled && role === "operator") {
-      const pause = document.createElement("button");
-      pause.textContent = "Pause schedule";
-      pause.addEventListener("click", async () => {
-        pause.disabled = true;
-        try { await api("targets/" + target + "/schedule/pause", {method:"POST"}); if (current === generation) await detail(); }
-        catch (error) { if (current === generation) { el("status").textContent = error.message; pause.disabled = false; } }
+      button(container, "Pause schedule", async () => {
+        await api("targets/" + target + "/schedule/pause", {method:"POST"});
+        if (current === generation) await detail();
       });
-      container.append(pause);
     }
     if (life.evaluation && role !== "project_auditor") {
       const deliveryPath = "evaluations/" + life.evaluation.id + "/deliveries";

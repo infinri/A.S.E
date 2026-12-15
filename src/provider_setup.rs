@@ -131,15 +131,7 @@ impl LocalProviders {
             LocalProvider::Grype => Some(self.grype_cache(None)?.to_owned()),
         };
         tokio::task::spawn_blocking(move || {
-            discovery::verify_provider(&path, &expected, name)?;
-            if let Some(cache) = cache {
-                grype::resolve_cache(&cache)?;
-            }
-            Ok(Verification {
-                provider: name,
-                sha256_verified: true,
-                grype_cache_layout_checked: matches!(provider, LocalProvider::Grype),
-            })
+            verify_local(provider, &path, &expected, cache.as_deref())
         })
         .await
         .context("checking local provider")?
@@ -165,4 +157,21 @@ impl LocalProviders {
             }
         }
     }
+}
+
+pub(crate) fn verify_local(
+    provider: LocalProvider,
+    path: &Path,
+    expected: &str,
+    cache: Option<&Path>,
+) -> Result<Verification> {
+    discovery::verify_provider(path, expected, provider.name())?;
+    if let Some(cache) = cache {
+        grype::resolve_cache(cache)?;
+    }
+    Ok(Verification {
+        provider: provider.name(),
+        sha256_verified: true,
+        grype_cache_layout_checked: cache.is_some(),
+    })
 }
