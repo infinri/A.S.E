@@ -15,7 +15,7 @@ class CoverageTiers(unittest.TestCase):
         self.assertEqual(tuple(row["os"] for row in runners), PR_RUNNERS)
         self.assertEqual(
             [row["runner"] for row in runners],
-            ["ubuntu-24.04", "windows-latest", "macos-15"],
+            ["ubuntu-24.04", "windows-latest", "macos-26"],
         )
 
     def test_release_qualification_is_explicit(self):
