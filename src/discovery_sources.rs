@@ -9,10 +9,11 @@ use reqwest::{
 
 mod git;
 pub(crate) use git::stage_manifests;
+mod github;
 mod registry;
 mod repository;
 use serde::Deserialize;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, json};
 
 use crate::input::read_json;
 
@@ -204,10 +205,6 @@ pub(crate) async fn repository_inventory(
     providers: Option<&crate::provider_setup::LocalProviders>,
 ) -> Result<(Vec<u8>, crate::store::InventoryOrigin)> {
     use crate::store::InventoryOrigin;
-    #[derive(Deserialize)]
-    struct Export {
-        sbom: Box<RawValue>,
-    }
     let registered = registered_remote(source)?
         .context("register a GitHub repository or OCI image before fetching its SBOM")?;
     let client = source_client(&registered)?;
@@ -227,10 +224,8 @@ pub(crate) async fn repository_inventory(
         (url.to_owned(), published)
     } else {
         let (owner, repo) = github_repository(&registered)?;
-        let url = format!("https://api.github.com/repos/{owner}/{repo}/dependency-graph/sbom");
-        let published = read_json::<Export>(client.get(url), crate::MAX_SBOM_BYTES).await
-            .context("could not fetch the GitHub dependency graph SBOM; check repository visibility and dependency graph availability")
-            .map(|value| value.sbom.get().as_bytes().to_vec());
+        let published = github::inventory(&client, owner, repo).await
+            .context("could not fetch the GitHub dependency graph SBOM; check repository visibility and dependency graph availability");
         (
             format!("https://github.com/{owner}/{repo}.git"),
             Some(published),
