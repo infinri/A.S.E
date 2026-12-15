@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::inventory::Inventory;
-use crate::priority::Assessment;
+use crate::priority::{Assessment, Priority};
 use crate::store::StoredScan;
 
 #[derive(Args)]
@@ -258,11 +258,11 @@ fn evaluate(
     vex: &Value,
 ) -> Result<Value> {
     ensure!(!policy.version.trim().is_empty(), "supply a policy version");
-    let decision: Option<Decision> = serde_json::from_value(ssvc["decision"].clone())?;
-    let mut urgency = match baseline.urgent_rank() {
-        Some(2) => Some(Urgency::P0),
-        Some(1) => Some(Urgency::P1),
-        _ => None,
+    let decision: Option<Decision> = Option::deserialize(&ssvc["decision"])?;
+    let mut urgency = match baseline.priority {
+        Priority::P0 => Some(Urgency::P0),
+        Priority::P1 => Some(Urgency::P1),
+        Priority::BelowThreshold | Priority::Undetermined => None,
     };
     let publisher_reports_exploitable = vex["publisher_reports_exploitable"].as_bool();
     let mut pending = None;
@@ -350,7 +350,7 @@ fn evaluate(
     let priority = match urgency {
         Some(level) => json!(level),
         None if pending.is_some() => json!("undetermined"),
-        None => serde_json::to_value(baseline)?["priority"].clone(),
+        None => json!(baseline.priority),
     };
     Ok(
         json!({"baseline":baseline,"policy_version":policy.version,"evidence":evidence,

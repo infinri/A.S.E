@@ -394,7 +394,7 @@ impl Store {
         source: &str,
         owner: Option<&str>,
     ) -> Result<Target> {
-        let target = sqlx::query_as::<_, Target>(
+        sqlx::query_as::<_, Target>(
             "INSERT INTO targets (name, source, owner) VALUES (?, ?, ?)
              RETURNING id, name, source, owner, created_at",
         )
@@ -403,8 +403,7 @@ impl Store {
         .bind(owner)
         .fetch_one(connection)
         .await
-        .context("could not register target")?;
-        Ok(target)
+        .context("could not register target")
     }
 
     async fn import_inventory_in(

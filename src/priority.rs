@@ -16,7 +16,7 @@ pub struct Signals {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Priority {
+pub(crate) enum Priority {
     P0,
     P1,
     BelowThreshold,
@@ -25,7 +25,7 @@ enum Priority {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Assessment {
-    priority: Priority,
+    pub(crate) priority: Priority,
     reason: &'static str,
     cvss: Option<f64>,
     epss: Option<f64>,

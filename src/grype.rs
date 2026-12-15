@@ -81,6 +81,12 @@ pub struct Finding {
     pub direct_package_name: Option<String>,
 }
 
+impl Finding {
+    pub(crate) fn is_exact_direct_match(&self) -> bool {
+        self.match_types.len() == 1 && self.match_types.contains("exact-direct-match")
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Vulnerability {
     pub id: String,

@@ -87,8 +87,7 @@ fn direct_match(finding: &Finding, (distro, release): (&str, &str)) -> Option<Pa
     if !is_cve(&advisory.id)
         || advisory.namespace != format!("{distro}:distro:{distro}:{release}")
         || artifact.package_type != "deb"
-        || finding.match_types.len() != 1
-        || !finding.match_types.contains("exact-direct-match")
+        || !finding.is_exact_direct_match()
         || artifact.version.is_empty()
     {
         return None;
@@ -117,8 +116,7 @@ pub(crate) fn direct_application_selector(
         (_, Some(scope)) => artifact.name == format!("{scope}/{}", purl.name()),
         (_, None) => artifact.name == purl.name(),
     };
-    (finding.match_types.len() == 1
-        && finding.match_types.contains("exact-direct-match")
+    (finding.is_exact_direct_match()
         && crate::osv::supports_package(&purl, canonical.len())
         && matches!(
             (

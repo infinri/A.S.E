@@ -49,10 +49,6 @@ pub(crate) struct Artifact {
     pub(crate) sha256: String,
 }
 
-pub(crate) fn is_git_revision(value: &str) -> bool {
-    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 pub(crate) fn read_signed<T: serde::de::DeserializeOwned>(
     document: &Path,
     signature: &Path,

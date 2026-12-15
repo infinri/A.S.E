@@ -121,15 +121,14 @@ impl MysqlInventory {
             .context("could not register target")?;
         let id =
             i64::try_from(result.last_insert_id()).context("target ID exceeds database range")?;
-        let target = sqlx::query_as::<_, Target>(
+        Ok(sqlx::query_as::<_, Target>(
             "SELECT id, name, source, owner,
                     CONCAT(LEFT(DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS created_at
              FROM targets WHERE id = ?",
         )
         .bind(id)
         .fetch_one(connection)
-        .await?;
-        Ok(target)
+        .await?)
     }
 
     async fn import_inventory_in(

@@ -67,7 +67,7 @@ async fn current_config(app: &Shared) -> Result<RequestConfig, StatusCode> {
         // Read on every request so atomic replacements and same-size edits take effect.
         let bytes =
             crate::input::read_limited(&path, crate::config::MAX_CONFIG_BYTES).map_err(stored)?;
-        let revision = crate::profile::revision(&bytes);
+        let revision = crate::input::sha256_hex(&bytes);
         let mut cache = app
             .cached_profile
             .lock()
@@ -155,9 +155,12 @@ async fn simulate_risk(Json(input): Json<RiskSimulation>) -> ApiResult {
 }
 
 async fn targets(State(app): State<Shared>) -> ApiResult<Vec<crate::store::Target>> {
-    Ok(Json(
-        app.db.advisory().list_targets().await.map_err(stored)?,
-    ))
+    app.db
+        .advisory()
+        .list_targets()
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 async fn register(
@@ -373,30 +376,28 @@ async fn lifecycle(
     Path(target): Path<i64>,
     Query(page): Query<LifecyclePage>,
 ) -> ApiResult {
-    Ok(Json(
-        evaluation::lifecycle(
-            app.db.advisory(),
-            target,
-            checked_cursor(page.after)?,
-            100,
-            page.report.unwrap_or(true),
-        )
-        .await
-        .map_err(stored)?,
-    ))
+    evaluation::lifecycle(
+        app.db.advisory(),
+        target,
+        checked_cursor(page.after)?,
+        100,
+        page.report.unwrap_or(true),
+    )
+    .await
+    .map(Json)
+    .map_err(stored)
 }
 
 async fn schedule(
     State(app): State<Shared>,
     Path(target): Path<i64>,
 ) -> ApiResult<Option<crate::store::schedule::EvaluationSchedule>> {
-    Ok(Json(
-        app.db
-            .advisory()
-            .evaluation_schedule(target)
-            .await
-            .map_err(stored)?,
-    ))
+    app.db
+        .advisory()
+        .evaluation_schedule(target)
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 #[derive(Deserialize)]
@@ -423,20 +424,18 @@ async fn set_schedule(
     Path(target): Path<i64>,
     Json(settings): Json<crate::schedule::Settings>,
 ) -> ApiResult<crate::store::schedule::EvaluationSchedule> {
-    Ok(Json(
-        settings
-            .apply(app.db.advisory(), target)
-            .await
-            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
-    ))
+    settings
+        .apply(app.db.advisory(), target)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
 async fn pause(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
-    Ok(Json(
-        crate::schedule::pause(app.db.advisory(), target)
-            .await
-            .map_err(stored)?,
-    ))
+    crate::schedule::pause(app.db.advisory(), target)
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 #[derive(Deserialize)]
@@ -451,29 +450,27 @@ async fn enqueue(
     Path(evaluation): Path<i64>,
     Json(queue): Json<Queue>,
 ) -> ApiResult {
-    Ok(Json(
-        crate::notify::enqueue(
-            app.db.advisory(),
-            &config.notifications,
-            evaluation,
-            queue.destinations,
-        )
-        .await
-        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
-    ))
+    crate::notify::enqueue(
+        app.db.advisory(),
+        &config.notifications,
+        evaluation,
+        queue.destinations,
+    )
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
 async fn deliveries(
     State(app): State<Shared>,
     Path(evaluation): Path<i64>,
 ) -> ApiResult<Vec<crate::store::notifications::DeliveryStatus>> {
-    Ok(Json(
-        app.db
-            .advisory()
-            .notification_deliveries(evaluation)
-            .await
-            .map_err(stored)?,
-    ))
+    app.db
+        .advisory()
+        .notification_deliveries(evaluation)
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 #[derive(Deserialize)]
@@ -591,11 +588,10 @@ async fn remediation_plan(
 }
 
 async fn correlation(State(app): State<Shared>, Path(target): Path<i64>) -> ApiResult {
-    Ok(Json(
-        crate::correlation::correlate(app.db.advisory(), target)
-            .await
-            .map_err(stored)?,
-    ))
+    crate::correlation::correlate(app.db.advisory(), target)
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 async fn destinations(
@@ -631,11 +627,10 @@ async fn grant_exception(
         actor: input.actor,
         reason: input.reason,
     };
-    Ok(Json(
-        crate::store::exceptions::execute(app.db.advisory(), command)
-            .await
-            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
-    ))
+    crate::store::exceptions::execute(app.db.advisory(), command)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
 async fn revoke_exception(
@@ -649,11 +644,10 @@ async fn revoke_exception(
         actor: input.actor,
         reason: input.reason,
     };
-    Ok(Json(
-        crate::store::exceptions::execute(app.db.advisory(), command)
-            .await
-            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
-    ))
+    crate::store::exceptions::execute(app.db.advisory(), command)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
 }
 
 async fn exceptions(
@@ -667,11 +661,10 @@ async fn exceptions(
         after: checked_cursor(page.after)?,
         limit: 100,
     };
-    Ok(Json(
-        crate::store::exceptions::execute(app.db.advisory(), command)
-            .await
-            .map_err(stored)?,
-    ))
+    crate::store::exceptions::execute(app.db.advisory(), command)
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 async fn history(
@@ -679,13 +672,12 @@ async fn history(
     Path((target, occurrence)): Path<(i64, i64)>,
     Query(page): Query<Page>,
 ) -> ApiResult {
-    Ok(Json(
-        app.db
-            .advisory()
-            .remediation_history(target, occurrence, checked_cursor(page.after)?)
-            .await
-            .map_err(stored)?,
-    ))
+    app.db
+        .advisory()
+        .remediation_history(target, occurrence, checked_cursor(page.after)?)
+        .await
+        .map(Json)
+        .map_err(stored)
 }
 
 pub async fn serve(

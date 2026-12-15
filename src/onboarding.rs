@@ -120,10 +120,9 @@ pub async fn initialize(options: &Setup) -> Result<Value> {
         } else {
             Driver::from_str(&choice, true).map_err(anyhow::Error::msg)?
         };
-        let choice = prompt("Download verified providers and the Grype catalog? [y/N]")?;
         (
             driver,
-            matches!(choice.to_ascii_lowercase().as_str(), "y" | "yes"),
+            confirm("Download verified providers and the Grype catalog? [y/N]")?,
         )
     } else {
         (options.driver.unwrap_or_default(), options.allow_download)

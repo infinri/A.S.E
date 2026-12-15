@@ -83,7 +83,7 @@ pub async fn renovate_config(
         crate::discovery_sources::registered_remote(&format!("gitlab:{path}"))?;
         ("gitlab", path)
     };
-    let plan = build(db.advisory(), target, query).await?;
+    let mut plan = build(db.advisory(), target, query).await?;
     if let Some(reviewed) = reviewed {
         ensure!(
             reviewed == &plan,
@@ -101,7 +101,7 @@ pub async fn renovate_config(
             "selected scan differs from the reviewed plan"
         );
     }
-    let mut rule = plan["renovate_package_rule"].clone();
+    let mut rule = plan["renovate_package_rule"].take();
     rule["enabled"] = json!(true);
     let hash = crate::input::sha256_hex(serde_json::to_vec(&(&query.advisory, &query.purl))?);
     let mut config = json!({

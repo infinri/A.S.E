@@ -9,7 +9,7 @@ use clap::Args;
 use serde_json::{Value, json};
 
 use crate::discovery::{isolated_command, stage_verified_provider};
-use crate::input::read_limited;
+use crate::input::{is_git_revision, read_limited};
 
 #[derive(Args)]
 pub struct Options {
@@ -216,8 +216,7 @@ pub async fn provenance(options: ProvenanceOptions) -> Result<()> {
     ensure!(
         !options.builder.trim().is_empty()
             && !options.source_repository.trim().is_empty()
-            && [40, 64].contains(&options.revision.len())
-            && options.revision.bytes().all(|c| c.is_ascii_hexdigit()),
+            && is_git_revision(&options.revision),
         "supply the builder ID, repository URI and full Git revision"
     );
     let actual = artifact_digest(&options.artifact)?;
