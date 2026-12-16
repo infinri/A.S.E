@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{collections::BTreeSet, time::SystemTime};
 
 use anyhow::{Result, ensure};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -33,7 +33,7 @@ struct Exposure {
     evidence: String,
 }
 
-const CLASSIFICATION: &str = "CASE WHEN r.id IS NOT NULL AND r.reopened_evaluation_id IS NULL THEN 'verified_resolved'
+pub(super) const CLASSIFICATION: &str = "CASE WHEN r.id IS NOT NULL AND r.reopened_evaluation_id IS NULL THEN 'verified_resolved'
                    WHEN o.state != 'observed' THEN o.state
                    WHEN h.observation_id = s.observation_id AND NOT EXISTS
                       (SELECT 1 FROM provider_scans n WHERE n.observation_id = s.observation_id AND n.provider = s.provider AND n.id > s.id)
@@ -65,20 +65,36 @@ pub(crate) async fn confirmed(
     advisory: &str,
     target: i64,
     scan: &super::StoredScan,
+    packages: &BTreeSet<&str>,
 ) -> ConfirmedExposure {
+    let (selectors, suffix) = match store {
+        AdvisoryStore::Sqlite(_) => ("SELECT value FROM json_each(", ")"),
+        AdvisoryStore::Postgres(_) => ("SELECT jsonb_array_elements_text(", "::jsonb)"),
+        AdvisoryStore::Mysql(_) => (
+            "SELECT BINARY selectors.purl FROM JSON_TABLE(",
+            ", '$[*]' COLUMNS (purl VARCHAR(2048) PATH '$')) AS selectors",
+        ),
+    };
     let count = with_store!(store, db, {
         let mut sql = QueryBuilder::new("SELECT COUNT(*) FROM (SELECT DISTINCT o.target_id ");
         sql.push(OCCURRENCES).push_bind(advisory).push(" AND (").push(CLASSIFICATION)
             .push(") = 'observed_on_selection' AND EXISTS (SELECT 1 FROM inventory_observations p WHERE p.id=s.observation_id AND p.context='deployed')");
-        if scan.provenance.context == "deployed" {
+        if scan.provenance.context == "deployed" && !packages.is_empty() {
             sql.push(" UNION SELECT t.id FROM targets t WHERE t.id=")
                 .push_bind(target)
-                .push(" AND NOT EXISTS (SELECT 1 ")
+                .push(" AND (SELECT COUNT(DISTINCT o.purl) ")
                 .push(OCCURRENCES)
                 .push_bind(advisory)
                 .push(" AND o.target_id=")
                 .push_bind(target)
-                .push(" AND r.id IS NOT NULL AND r.reopened_evaluation_id IS NULL)");
+                .push(" AND o.provider=")
+                .push_bind(&scan.provider)
+                .push(" AND r.id IS NOT NULL AND r.reopened_evaluation_id IS NULL AND o.purl IN (")
+                .push(selectors)
+                .push_bind(serde_json::json!(packages).to_string())
+                .push(suffix)
+                .push(")) < ")
+                .push_bind(packages.len() as i64);
         }
         sql.push(") AS confirmed_projects");
         sql.build_query_scalar::<i64>().fetch_one(&db.pool).await

@@ -53,6 +53,10 @@ const TABLES: &[(&str, &str)] = &[
         "id target_id provider purl advisory_id state first_evaluation_id last_match_evaluation_id state_evaluation_id",
     ),
     (
+        "advisory_occurrence_history",
+        "occurrence_id evaluation_id state baseline",
+    ),
+    (
         "advisory_exceptions",
         "id occurrence_id granted_at expires_at granted_by reason revoked_at revoked_by revocation_reason",
     ),
@@ -61,16 +65,20 @@ const TABLES: &[(&str, &str)] = &[
         "target_id interval_seconds enabled next_due_at lease_expires_at last_started_at last_finished_at last_succeeded_at last_failed_at consecutive_failures generation rematch_observation_id evaluate_osv scan_grype refresh_inventory",
     ),
     (
-        "notification_deliveries",
-        "id evaluation_id destination idempotency_key state attempts queued_at next_attempt_at lease_expires_at last_attempt_at finished_at last_outcome urgent_priority",
-    ),
-    (
         "notification_watermarks",
         "occurrence_id destination urgent_priority",
     ),
     (
+        "notification_finding_watermarks",
+        "target_id destination selector_digest report",
+    ),
+    (
         "advisory_remediations",
         "id occurrence_id package_key affected_evaluation_id fixed_scan_id advisory_modified fixed_purls resolved_at reopened_evaluation_id grype_check_scan_id",
+    ),
+    (
+        "notification_deliveries",
+        "id evaluation_id destination idempotency_key state attempts queued_at next_attempt_at lease_expires_at last_attempt_at finished_at last_outcome urgent_priority change_report remediation_id",
     ),
 ];
 
@@ -117,11 +125,13 @@ enum Kind {
 
 fn kind(column: &str) -> Kind {
     match column {
-        "digest" | "raw" | "report" | "fixed_purls" | "selector_digest" => Kind::Bytes,
+        "digest" | "raw" | "report" | "fixed_purls" | "selector_digest" | "change_report" => {
+            Kind::Bytes
+        }
         "created_at" | "first_recorded_at" | "completed_at" | "evaluated_at" | "resolved_at" => {
             Kind::Timestamp
         }
-        "enabled" | "evaluate_osv" | "scan_grype" | "refresh_inventory" => Kind::Bool,
+        "enabled" | "evaluate_osv" | "scan_grype" | "refresh_inventory" | "baseline" => Kind::Bool,
         "name" | "source" | "owner" | "origin" | "context" | "provider" | "purl"
         | "advisory_id" | "state" | "granted_by" | "reason" | "revoked_by"
         | "revocation_reason" | "destination" | "idempotency_key" | "last_outcome"
@@ -149,6 +159,13 @@ fn select(table: &str, columns: &[&str], driver: Driver) -> String {
             Driver::Pg => "occurrence_id,destination COLLATE \"C\"",
             _ => "occurrence_id,destination",
         }
+    } else if table == "notification_finding_watermarks" {
+        match driver {
+            Driver::Pg => "target_id,destination COLLATE \"C\",selector_digest",
+            _ => "target_id,destination,selector_digest",
+        }
+    } else if table == "advisory_occurrence_history" {
+        "occurrence_id,evaluation_id"
     } else {
         columns[0]
     };

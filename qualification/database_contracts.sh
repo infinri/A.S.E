@@ -6,6 +6,7 @@ trap 'rm -rf "$work"' EXIT
 cargo +1.100.1 test --locked --no-run --message-format=json >"$work/build.json"
 mapfile -t suites < <(jq -r 'select(.profile.test and .executable != null) | .executable' "$work/build.json")
 test "${#suites[@]}" -ge 2
+python3 qualification/data_lifecycle.py target/debug/ase
 
 qualify() (
     set -euo pipefail
@@ -54,6 +55,13 @@ qualify() (
         sleep 1
     done
     docker exec "$container" "${admin[@]}" 'SELECT 1'
+    create_database() {
+        local sql="CREATE DATABASE $1"
+        if [[ $engine != postgres ]]; then
+            sql+="; GRANT ALL ON $1.* TO 'ase'@'%'"
+        fi
+        docker exec "$container" "${admin[@]}" "$sql"
+    }
     url_var="ASE_TEST_${engine^^}_URL"
     export "ASE_TEST_${engine^^}_CA_FILE=$dir/ca.pem"
     export ASE_RISK_TEST_PROFILE="$dir/profile.toml"
@@ -64,11 +72,7 @@ qualify() (
         while read -r test_name; do
             count=$((count+1))
             fresh="contract_$count"
-            sql="CREATE DATABASE $fresh"
-            if [[ $engine != postgres ]]; then
-                sql+="; GRANT ALL ON $fresh.* TO 'ase'@'%'"
-            fi
-            docker exec "$container" "${admin[@]}" "$sql"
+            create_database "$fresh"
             if [[ $engine == postgres && $test_name == postgres_inventory_database_contract ]]; then
                 docker exec "$container" "${admin[@]}" \
                     "ALTER DATABASE $fresh SET default_transaction_isolation TO 'repeatable read'"
@@ -87,7 +91,13 @@ qualify() (
     test "$count" -ge 8
     export "$url_var=$scheme://ase:$password@$address/ase"
     python3 qualification/package_behavior.py target/debug/ase "$ASE_RISK_TEST_PROFILE"
-    echo "$image passed $count contracts and package behavior"
+    create_database lifecycle
+    export "$url_var=$scheme://ase:$password@$address/lifecycle"
+    python3 qualification/data_lifecycle.py target/debug/ase --profile "$ASE_RISK_TEST_PROFILE"
+    create_database lifecycle_transfer
+    export "$url_var=$scheme://ase:$password@$address/lifecycle_transfer"
+    python3 tests/fixtures/database_transfer.py target/debug/ase "$ASE_RISK_TEST_PROFILE"
+    echo "$image passed $count contracts, package behavior, monitoring lifecycle and portable transfer"
 )
 pids=()
 for pair in postgres:17 mysql:8.4 mariadb:11.8; do

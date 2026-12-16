@@ -7,6 +7,39 @@ use serde::Serialize;
 
 use super::{Store, StoredScan, schedule::EvaluationLease};
 
+macro_rules! record_occurrence_history {
+    ($transaction:expr, $evaluation:expr, $parameter:literal) => {
+        sqlx::query(concat!(
+            "INSERT INTO advisory_occurrence_history (occurrence_id, evaluation_id, state, baseline)
+             SELECT id, state_evaluation_id, state, FALSE FROM advisory_occurrences
+             WHERE state_evaluation_id = ",
+            $parameter
+        ))
+        .bind($evaluation)
+        .execute(&mut **$transaction)
+        .await?
+    };
+}
+pub(super) use record_occurrence_history;
+
+macro_rules! finish_scheduled_publication {
+    ($transaction:expr, $lease:expr) => {
+        if let Some(lease) = $lease.filter(|lease| lease.finish_on_publish) {
+            anyhow::ensure!(
+                Self::finish_evaluation_using(
+                    &mut **$transaction,
+                    lease,
+                    crate::runtime::unix_seconds()?,
+                    true,
+                )
+                .await?,
+                "evaluation lease expired before publication completed"
+            );
+        }
+    };
+}
+pub(super) use finish_scheduled_publication;
+
 pub(super) fn validate_page(after: i64, limit: u16) -> Result<()> {
     ensure!(
         after >= 0 && (1..=500).contains(&limit),
@@ -42,13 +75,18 @@ pub struct EvaluationEvidence<'a> {
 #[derive(Clone, Copy)]
 pub struct RoutingEvidence<'a> {
     pub routes: &'a NotificationRoutes,
-    pub priorities: &'a BTreeMap<&'a str, BTreeMap<&'a str, i64>>,
+    /// Priority evidence from OSV. Grype scan summaries have no occurrence priority.
+    pub priorities: Option<&'a BTreeMap<&'a str, BTreeMap<&'a str, i64>>>,
 }
 
 impl<'a> EvaluationEvidence<'a> {
     pub(super) fn routing(&self) -> Option<RoutingEvidence<'a>> {
-        self.routing
-            .filter(|routing| !routing.priorities.is_empty() && !routing.routes.is_empty())
+        self.routing.filter(|routing| {
+            !routing.routes.is_empty()
+                && routing
+                    .priorities
+                    .is_none_or(|priorities| !priorities.is_empty())
+        })
     }
 }
 
@@ -147,6 +185,59 @@ pub struct EvaluationRecord {
     pub report: Option<Vec<u8>>,
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+struct OccurrenceState {
+    evaluation_id: i64,
+    evaluated_at: String,
+    state: String,
+    baseline: bool,
+}
+
+impl super::advisory::AdvisoryStore<'_> {
+    pub(crate) async fn occurrence_history(
+        self,
+        target: i64,
+        occurrence: i64,
+        after: i64,
+    ) -> Result<serde_json::Value> {
+        use sqlx::QueryBuilder;
+
+        macro_rules! read {
+            ($db:expr, $evaluated_at:literal) => {{
+                QueryBuilder::new(concat!(
+                    "SELECT h.evaluation_id, h.state, h.baseline, ",
+                    $evaluated_at,
+                    " AS evaluated_at FROM advisory_occurrence_history h
+                     JOIN advisory_occurrences o ON o.id = h.occurrence_id
+                     JOIN advisory_evaluations e ON e.id = h.evaluation_id
+                     WHERE o.target_id = ",
+                ))
+                .push_bind(target)
+                .push(" AND h.occurrence_id = ")
+                .push_bind(occurrence)
+                .push(" AND h.evaluation_id > ")
+                .push_bind(after)
+                .push(" ORDER BY h.evaluation_id LIMIT 101")
+                .build_query_as::<OccurrenceState>()
+                .fetch_all(&$db.pool)
+                .await?
+            }};
+        }
+        let mut rows = match self {
+            Self::Sqlite(db) => read!(db, "e.evaluated_at"),
+            Self::Postgres(db) => read!(db, "e.evaluated_at"),
+            Self::Mysql(db) => read!(
+                db,
+                "CONCAT(LEFT(DATE_FORMAT(e.evaluated_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z')"
+            ),
+        };
+        let next_after = super::page_cursor(&mut rows, 100, |row| row.evaluation_id);
+        Ok(serde_json::json!({
+            "target": target, "occurrence": occurrence, "states": rows, "next_after": next_after,
+        }))
+    }
+}
+
 impl Store {
     occurrence_updates!(
         sqlx::Sqlite,
@@ -155,7 +246,8 @@ impl Store {
         " ON CONFLICT(target_id, provider, purl, advisory_id) DO UPDATE SET
             state = excluded.state,
             last_match_evaluation_id = excluded.last_match_evaluation_id,
-            state_evaluation_id = excluded.state_evaluation_id"
+            state_evaluation_id = CASE WHEN advisory_occurrences.state <> excluded.state
+                THEN excluded.state_evaluation_id ELSE advisory_occurrences.state_evaluation_id END"
     );
 
     pub async fn record_evaluation(
@@ -216,10 +308,20 @@ impl Store {
         .context("inventory, scan, evaluation or schedule changed during lookup; run evaluate again")?;
 
         Self::update_occurrences(&mut transaction, target, &scan.provider, id, &evidence).await?;
-        super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
+        record_occurrence_history!(&mut transaction, id, "?");
+        let reopened =
+            super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
         if let Some(routing) = evidence.routing() {
-            super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
+            super::notifications::route_evaluation(
+                &mut transaction,
+                target,
+                id,
+                routing,
+                &reopened,
+            )
+            .await?;
         }
+        finish_scheduled_publication!(&mut transaction, lease);
         transaction.commit().await?;
         Ok(id)
     }
@@ -712,7 +814,7 @@ mod tests {
                         queried_purls: None,
                         routing: Some(RoutingEvidence {
                             routes: &routes,
-                            priorities: &priorities,
+                            priorities: Some(&priorities),
                         }),
                     },
                     Some(&lease),
@@ -828,7 +930,7 @@ mod tests {
             queried_purls: None,
             routing: Some(RoutingEvidence {
                 routes: &routes,
-                priorities: &priorities,
+                priorities: Some(&priorities),
             }),
         };
         let record = async |bytes: &'static [u8], context| {
@@ -861,16 +963,46 @@ mod tests {
         let revision = "2026-12-04T00:00:00Z";
         assert!(
             store
-                .record_remediation(&candidate, &fixed, &key, revision, proof, None)
+                .record_remediation(
+                    &candidate,
+                    &fixed,
+                    crate::store::remediation::RemediationProof {
+                        package_key: &key,
+                        advisory_modified: revision,
+                        fixed_purls: proof,
+                        checked_grype: None
+                    },
+                    &crate::config::NotificationRoutes::new()
+                )
                 .await
                 .is_err()
         );
         let resolved = store
-            .record_remediation(&candidate, &replacement, &key, revision, proof, None)
+            .record_remediation(
+                &candidate,
+                &replacement,
+                crate::store::remediation::RemediationProof {
+                    package_key: &key,
+                    advisory_modified: revision,
+                    fixed_purls: proof,
+                    checked_grype: None,
+                },
+                &crate::config::NotificationRoutes::new(),
+            )
             .await?;
         assert!(
             store
-                .record_remediation(&candidate, &replacement, &key, revision, proof, None)
+                .record_remediation(
+                    &candidate,
+                    &replacement,
+                    crate::store::remediation::RemediationProof {
+                        package_key: &key,
+                        advisory_modified: revision,
+                        fixed_purls: proof,
+                        checked_grype: None
+                    },
+                    &crate::config::NotificationRoutes::new()
+                )
                 .await
                 .is_err()
         );

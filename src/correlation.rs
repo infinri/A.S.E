@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use crate::grype;
 use crate::osv::Osv;
-use crate::providers::{AdvisoryProvider, Finding, is_cross_provider_id};
+use crate::providers::{
+    AdvisoryProvider, Finding, is_cross_provider_id, is_cve, single_advisory_identity,
+};
 use crate::store::{Snapshot, StoredScan, advisory::AdvisoryStore};
 
 #[derive(Deserialize)]
@@ -40,6 +42,7 @@ struct GrypeReport {
 struct OsvEvaluation {
     provider: String,
     scan_id: i64,
+    observed_at_unix_seconds: Option<i64>,
     advisories: Vec<EvaluatedAdvisory>,
 }
 
@@ -52,7 +55,18 @@ struct EvaluatedAdvisory {
 struct Advisory {
     id: String,
     aliases: BTreeSet<String>,
+    modified: Option<String>,
     withdrawn: Option<String>,
+    #[serde(default)]
+    published_fixes: BTreeMap<String, String>,
+}
+
+impl Advisory {
+    fn is_withdrawn(&self, assessed_at: Option<i64>) -> bool {
+        assessed_at.map_or(self.withdrawn.is_some(), |at| {
+            crate::evaluation::withdrawn_at(self.withdrawn.as_deref(), at).unwrap_or(true)
+        })
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -72,6 +86,8 @@ struct Correlation {
 struct Comparison {
     correlations: Vec<Correlation>,
     unmatched_finding_indexes: FindingIndexes,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    differences: Vec<Value>,
 }
 
 pub async fn correlate(store: AdvisoryStore<'_>, target: i64) -> Result<Value> {
@@ -153,6 +169,86 @@ pub async fn correlate(store: AdvisoryStore<'_>, target: i64) -> Result<Value> {
     Ok(response)
 }
 
+pub(crate) async fn remediation_conflict(
+    store: AdvisoryStore<'_>,
+    target: i64,
+    grype_scan: i64,
+    purl: &str,
+    advisory: &str,
+) -> Result<Option<Value>> {
+    let report = correlate(store, target).await?;
+    if !report["comparison"]["differences"].is_array() {
+        return Ok(None);
+    }
+    ensure!(
+        report["scans"]["grype"]["scan_id"].as_i64() == Some(grype_scan),
+        "Grype evidence changed while preparing the plan; rerun remediation-plan"
+    );
+    Ok(finding_conflict(&report, grype::NAME, purl, advisory))
+}
+
+pub(crate) const REVIEW_PROVIDER_CONFLICT: &str = "Verify the affected package and fixed version against publisher evidence before approving an update.";
+
+pub(crate) fn finding_conflict(
+    report: &Value,
+    provider: &str,
+    purl: &str,
+    advisory: &str,
+) -> Option<Value> {
+    let purl = registry_selector(purl)?;
+    let comparison = &report["comparison"];
+    let differences = comparison["differences"].as_array()?;
+    let source = if provider == Osv.name() {
+        "osv"
+    } else {
+        "grype"
+    };
+    let shared_ids: BTreeSet<_> = comparison["correlations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|group| group["purl"] == purl)
+        .filter(|group| {
+            group["finding_indexes"][source]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(|index| usize::try_from(index).ok())
+                .any(|index| {
+                    let finding = &report["findings"][source][index];
+                    if source == "osv" {
+                        finding["id"] == advisory
+                    } else {
+                        finding["vulnerability"]["id"] == advisory
+                    }
+                })
+        })
+        .filter_map(|group| group["shared_advisory_id"].as_str())
+        .collect();
+    let relevant: Vec<_> = differences
+        .iter()
+        .filter(|difference| {
+            difference["purl"] == purl
+                && difference["shared_advisory_id"]
+                    .as_str()
+                    .is_some_and(|id| shared_ids.contains(id))
+                && matches!(
+                    difference["field"].as_str(),
+                    Some("published_fixed_versions" | "withdrawn")
+                )
+        })
+        .collect();
+    (!relevant.is_empty()).then(|| {
+        json!({
+            "observation_id": report["observation_id"],
+            "scans": report["scans"],
+            "osv_evaluation_id": report["osv_alias_evaluation_id"],
+            "differences": relevant,
+        })
+    })
+}
+
 fn is_current(scan: &StoredScan, snapshot: Option<&Snapshot>) -> bool {
     scan.is_current()
         && snapshot.is_some_and(|snapshot| {
@@ -165,9 +261,14 @@ pub(crate) fn affected_aliases(raw: &[u8], scan_id: i64) -> BTreeMap<String, BTr
         .ok()
         .filter(|report| report.provider == Osv.name() && report.scan_id == scan_id)
         .into_iter()
-        .flat_map(|report| report.advisories)
-        .map(|entry| entry.advisory)
-        .filter(|advisory| advisory.withdrawn.is_none())
+        .flat_map(|report| {
+            let assessed_at = report.observed_at_unix_seconds;
+            report
+                .advisories
+                .into_iter()
+                .map(|entry| entry.advisory)
+                .filter(move |advisory| !advisory.is_withdrawn(assessed_at))
+        })
         .map(|advisory| (advisory.id, advisory.aliases))
         .collect()
 }
@@ -177,68 +278,125 @@ fn compare(
     grype: &GrypeReport,
     evaluation: Option<&OsvEvaluation>,
 ) -> Result<Comparison> {
+    let selectors = osv.queried_purls.as_deref().unwrap_or_default();
+    ensure!(
+        selectors.windows(2).all(|pair| pair[0] < pair[1]),
+        "stored OSV scan selectors are out of order or duplicated"
+    );
+    let advisories: BTreeMap<_, _> = evaluation
+        .into_iter()
+        .flat_map(|report| &report.advisories)
+        .map(|entry| (entry.advisory.id.as_str(), &entry.advisory))
+        .collect();
+    let assessed_at = evaluation.and_then(|report| report.observed_at_unix_seconds);
+    let matched_advisory = |finding: &Finding| {
+        advisories
+            .get(finding.id.as_str())
+            .copied()
+            .filter(|advisory| advisory.modified.as_deref() == Some(&finding.modified))
+    };
+    let osv_packages: Vec<_> = osv
+        .provider_report
+        .findings
+        .iter()
+        .map(|finding| {
+            (selectors.binary_search(&finding.purl).is_ok())
+                .then(|| registry_selector(&finding.purl))
+                .flatten()
+        })
+        .collect();
+    // Identity claims from one package or version do not apply to another.
+    let mut identities = BTreeMap::<&str, BTreeMap<&str, Option<&str>>>::new();
+    for (finding, purl) in osv.provider_report.findings.iter().zip(&osv_packages) {
+        let Some((purl, advisory)) = purl
+            .as_deref()
+            .zip(matched_advisory(finding))
+            .filter(|(_, advisory)| !advisory.is_withdrawn(assessed_at))
+        else {
+            continue;
+        };
+        let aliases = advisory.aliases.iter().map(String::as_str);
+        let identity = single_advisory_identity(&finding.id, aliases.clone());
+        let claims = identities.entry(purl).or_default();
+        for id in std::iter::once(finding.id.as_str())
+            .chain(aliases.filter(|id| is_cross_provider_id(id)))
+        {
+            let identity = if is_cve(id) { Some(id) } else { identity };
+            claims
+                .entry(id)
+                .and_modify(|known| {
+                    if *known != identity {
+                        *known = None;
+                    }
+                })
+                .or_insert(identity);
+        }
+    }
+
+    let identity = |purl: &str, id: &str| identities.get(purl)?.get(id).copied().flatten();
     let mut candidates = BTreeMap::<String, BTreeMap<&str, FindingIndexes>>::new();
     for (index, finding) in grype.report.findings.iter().enumerate() {
         if let Some((purl, id)) = grype_identity(finding) {
+            let key = identity(&purl, id).unwrap_or(id);
             candidates
                 .entry(purl)
                 .or_default()
-                .entry(id)
+                .entry(key)
                 .or_default()
                 .grype
                 .push(index);
         }
     }
 
-    let aliases: BTreeMap<_, _> = evaluation
-        .into_iter()
-        .flat_map(|report| &report.advisories)
-        .map(|entry| &entry.advisory)
-        .filter(|advisory| advisory.withdrawn.is_none())
-        .map(|advisory| (advisory.id.as_str(), &advisory.aliases))
-        .collect();
     let mut unmatched_osv = Vec::new();
     let mut unmatched_grype = vec![true; grype.report.findings.len()];
-    let selectors = osv.queried_purls.as_deref().unwrap_or_default();
-    ensure!(
-        selectors.windows(2).all(|pair| pair[0] < pair[1]),
-        "stored OSV scan selectors are out of order or duplicated"
-    );
-
-    for (index, finding) in osv.provider_report.findings.iter().enumerate() {
-        let mut matched = false;
-        if selectors.binary_search(&finding.purl).is_ok()
-            && let Some(purl) = versioned_purl(&finding.purl, None)
-            && let Some(groups) = candidates.get_mut(&purl)
+    for (index, (finding, purl)) in osv
+        .provider_report
+        .findings
+        .iter()
+        .zip(&osv_packages)
+        .enumerate()
+    {
+        if let Some(purl) = purl.as_deref()
+            && let Some(groups) = candidates.get_mut(purl)
+            && let Some(group) = groups.get_mut(identity(purl, &finding.id).unwrap_or(&finding.id))
         {
-            let aliases = aliases
-                .get(finding.id.as_str())
-                .into_iter()
-                .flat_map(|aliases| {
-                    aliases
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|alias| *alias != finding.id)
-                });
-            for id in std::iter::once(finding.id.as_str()).chain(aliases) {
-                if let Some(group) = groups.get_mut(id) {
-                    group.osv.push(index);
-                    matched = true;
-                }
-            }
-        }
-        if !matched {
+            group.osv.push(index);
+        } else {
             unmatched_osv.push(index);
         }
     }
 
     let mut correlations = Vec::new();
+    let mut differences = Vec::new();
     for (purl, groups) in candidates {
-        for (id, indexes) in groups {
+        for (identity, indexes) in groups {
             if !indexes.osv.is_empty() {
                 for &index in &indexes.grype {
                     unmatched_grype[index] = false;
                 }
+                let grype_findings = indexes.grype.iter().map(|&i| &grype.report.findings[i]);
+                let grype_ids = grype_findings
+                    .clone()
+                    .filter_map(grype_id)
+                    .collect::<BTreeSet<_>>();
+                let id = if grype_ids.contains(identity) {
+                    identity
+                } else {
+                    grype_ids.first().copied().unwrap_or(identity)
+                };
+                let osv_advisories = indexes
+                    .osv
+                    .iter()
+                    .filter_map(|&i| matched_advisory(&osv.provider_report.findings[i]));
+                record_differences(
+                    &mut differences,
+                    &purl,
+                    id,
+                    assessed_at,
+                    osv_advisories,
+                    grype_findings,
+                )?;
                 correlations.push(Correlation {
                     purl: purl.clone(),
                     shared_advisory_id: id.to_owned(),
@@ -249,6 +407,7 @@ fn compare(
     }
     Ok(Comparison {
         correlations,
+        differences,
         unmatched_finding_indexes: FindingIndexes {
             osv: unmatched_osv,
             grype: unmatched_grype
@@ -260,17 +419,76 @@ fn compare(
     })
 }
 
+fn record_differences<'a>(
+    differences: &mut Vec<Value>,
+    purl: &str,
+    id: &str,
+    assessed_at: Option<i64>,
+    osv_advisories: impl Iterator<Item = &'a Advisory> + Clone,
+    grype_findings: impl Iterator<Item = &'a Value>,
+) -> Result<()> {
+    let package = purl.parse::<PackageUrl>()?;
+    let key = crate::osv::package_selector_key(&package);
+    let osv_fixes = osv_advisories
+        .clone()
+        .filter(|advisory| !advisory.is_withdrawn(assessed_at))
+        .filter_map(|advisory| advisory.published_fixes.get(&key).map(String::as_str))
+        .collect::<BTreeSet<_>>();
+    let grype_fixes = grype_findings
+        .filter(|finding| finding["vulnerability"]["fix"]["state"] == "fixed")
+        .flat_map(|finding| {
+            finding["vulnerability"]["fix"]["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>();
+    let versions = |fixes: &BTreeSet<&'a str>| {
+        fixes
+            .iter()
+            .map(|fix| crate::inventory::comparison_version(package.ty(), fix))
+            .collect::<BTreeSet<_>>()
+    };
+    let normalized_osv = versions(&osv_fixes);
+    if normalized_osv.len() > 1
+        || (!osv_fixes.is_empty()
+            && !grype_fixes.is_empty()
+            && normalized_osv != versions(&grype_fixes))
+    {
+        differences.push(json!({"purl": purl, "shared_advisory_id": id, "field": "published_fixed_versions", "osv": osv_fixes, "grype": grype_fixes}));
+    }
+    let withdrawals = osv_advisories
+        .filter(|advisory| advisory.is_withdrawn(assessed_at))
+        .filter_map(|advisory| advisory.withdrawn.as_deref())
+        .collect::<BTreeSet<_>>();
+    if !withdrawals.is_empty() {
+        differences.push(json!({"purl": purl, "shared_advisory_id": id, "field": "withdrawn", "osv": withdrawals, "grype": "reported_match"}));
+    }
+    Ok(())
+}
+
 fn grype_identity(finding: &Value) -> Option<(String, &str)> {
-    let id = finding["vulnerability"]["id"].as_str()?;
-    if !is_cross_provider_id(id) {
+    let report = grype::Finding::deserialize(finding).ok()?;
+    let (purl, _) = crate::grype_remediation::direct_application_selector(&report)?;
+    let searched_name = report.direct_package_name.as_deref()?;
+    if purl.ty() != "maven" && !crate::inventory::matches_registry_name(&purl, searched_name) {
         return None;
     }
-    let artifact = &finding["artifact"];
-    let version = artifact["version"].as_str()?;
     Some((
-        versioned_purl(artifact["purl"].as_str()?, Some(version))?,
-        id,
+        crate::inventory::canonical_registry_purl(purl).to_string(),
+        grype_id(finding)?,
     ))
+}
+
+fn grype_id(finding: &Value) -> Option<&str> {
+    finding["vulnerability"]["id"].as_str()
+}
+
+fn registry_selector(value: &str) -> Option<String> {
+    let purl = value.parse::<PackageUrl>().ok()?;
+    crate::osv::supports_package(&purl, value.len())
+        .then(|| crate::inventory::canonical_registry_purl(purl).to_string())
 }
 
 pub(crate) fn versioned_purl(value: &str, declared_version: Option<&str>) -> Option<String> {
@@ -294,6 +512,18 @@ mod tests {
     const EXACT_ID: &str = "CVE-2026-10001";
     const UNSOURCED_ID: &str = "CVE-2026-10002";
     const GHSA: &str = "GHSA-35jh-r3h4-6jhm";
+    const REVISION: &str = "2026-12-01T00:00:00Z";
+
+    #[test]
+    fn ambiguous_advisory_ids_cannot_establish_equivalence() {
+        assert_eq!(single_advisory_identity(GHSA, [CVE]), Some(CVE));
+        assert_eq!(single_advisory_identity(CVE, [CVE, GHSA]), Some(CVE));
+        assert_eq!(single_advisory_identity(GHSA, [CVE, EXACT_ID]), None);
+        assert_eq!(
+            single_advisory_identity("RUSTSEC-2026-1000", [GHSA]),
+            Some(GHSA)
+        );
+    }
 
     #[test]
     fn rollback_aliases_require_the_original_osv_evaluation() -> Result<()> {
@@ -307,6 +537,17 @@ mod tests {
             BTreeMap::from([(GHSA.to_owned(), BTreeSet::from([CVE.to_owned()]))])
         );
         assert!(affected_aliases(&report, 8).is_empty());
+        evidence["advisories"][1]["advisory"]["withdrawn"] = json!(REVISION);
+        evidence["observed_at_unix_seconds"] = json!(0);
+        assert_eq!(
+            affected_aliases(&serde_json::to_vec(&evidence)?, 7).len(),
+            2
+        );
+        evidence["observed_at_unix_seconds"] = json!(2_000_000_000);
+        assert_eq!(
+            affected_aliases(&serde_json::to_vec(&evidence)?, 7).len(),
+            1
+        );
         evidence["provider"] = json!("grype");
         assert!(affected_aliases(&serde_json::to_vec(&evidence)?, 7).is_empty());
         assert!(affected_aliases(b"{}", 7).is_empty());
@@ -314,13 +555,15 @@ mod tests {
     }
 
     fn osv_match(purl: &str, id: &str) -> Value {
-        json!({"purl": purl, "id": id, "modified": "2026-12-01T00:00:00Z"})
+        json!({"purl": purl, "id": id, "modified": REVISION})
     }
 
     fn grype_match(purl: &str, version: &str, id: &str) -> Value {
         json!({
             "artifact": {"name": "correlation-fixture", "type": "npm", "purl": purl, "version": version},
-            "vulnerability": {"id": id, "namespace": "github:language:javascript", "severity": "High"},
+            "vulnerability": {"id": id, "namespace": "github:language:javascript", "severity": "High", "fix": {"state":"fixed", "versions":["1.2.0"]}},
+            "match_types": ["exact-direct-match"],
+            "direct_package_name": "correlation-fixture",
         })
     }
 
@@ -347,10 +590,10 @@ mod tests {
         assert!(missing["scans"]["grype"].is_null());
         assert!(missing["comparison"].is_null());
 
-        let grype_findings = [
+        let mut grype_findings = [
             grype_match(PURL, "1.0.0", CVE),
             grype_match(PURL, "1.0.0", EXACT_ID),
-            grype_match(PURL, "2.0.0", CVE),
+            grype_match(OTHER_VERSION, "2.0.0", CVE),
             grype_match(PURL, "1.0.0", UNSOURCED_ID),
             grype_match("pkg:npm/correlation-fixture@3.0.0", "3.0.0", CVE),
             grype_match(
@@ -358,11 +601,16 @@ mod tests {
                 "1.0.0",
                 CVE,
             ),
+            grype_match(PURL, "1.0.0", GHSA),
+            grype_match(PURL, "1.0.0", CVE),
+            grype_match(OTHER_VERSION, "2.0.0", GHSA),
+            grype_match(PURL, "2.0.0", CVE),
         ];
+        grype_findings[7]["match_types"] = json!(["cpe-match"]);
         let grype = json!({
             "provider_report": {
                 "provider": grype::NAME,
-                "coverage": {"inventory_components": 2, "provider_matches": 6, "provider_ignored_matches": 1},
+                "coverage": {"inventory_components": 2, "provider_matches": 10, "provider_ignored_matches": 1},
                 "findings": grype_findings,
             },
         });
@@ -376,7 +624,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            3
         );
         assert_eq!(
             direct["comparison"]["correlations"][0]["shared_advisory_id"],
@@ -395,8 +643,9 @@ mod tests {
             "provider": "OSV",
             "scan_id": osv_id,
             "advisories": [
-                {"advisory": {"id": GHSA, "aliases": [CVE, "GHSA-invalid"], "withdrawn": null}},
-                {"advisory": {"id": EXACT_ID, "aliases": [UNSOURCED_ID], "withdrawn": "2026-12-01T00:00:00Z"}},
+                {"advisory": {"id": GHSA, "aliases": [CVE, "GHSA-invalid"], "modified": REVISION, "withdrawn": null, "published_fixes": {"pkg:npm/correlation-fixture":"1.1.0"}}},
+                {"advisory": {"id": EXACT_ID, "aliases": [UNSOURCED_ID], "modified": REVISION, "withdrawn": REVISION}},
+                {"advisory": {"id": CVE, "aliases": [GHSA], "modified": "2026-12-02T00:00:00Z", "withdrawn": null}},
             ],
         });
         let evaluation = store
@@ -424,10 +673,15 @@ mod tests {
             report["comparison"],
             json!({
                 "correlations": [
-                    {"purl": PURL, "shared_advisory_id": CVE, "finding_indexes": {"osv":[0], "grype":[0]}},
+                    {"purl": PURL, "shared_advisory_id": CVE, "finding_indexes": {"osv":[0], "grype":[0, 6]}},
                     {"purl": PURL, "shared_advisory_id": EXACT_ID, "finding_indexes": {"osv":[1], "grype":[1]}},
+                    {"purl": OTHER_VERSION, "shared_advisory_id": CVE, "finding_indexes": {"osv":[2], "grype":[2]}},
                 ],
-                "unmatched_finding_indexes": {"osv": [2, 3], "grype": [2, 3, 4, 5]},
+                "unmatched_finding_indexes": {"osv": [3], "grype": [3, 4, 5, 7, 8, 9]},
+                "differences": [
+                    {"purl": PURL, "shared_advisory_id": CVE, "field": "published_fixed_versions", "osv": ["1.1.0"], "grype": ["1.2.0"]},
+                    {"purl": PURL, "shared_advisory_id": EXACT_ID, "field": "withdrawn", "osv": [REVISION], "grype": "reported_match"},
+                ],
             })
         );
         assert_eq!(store.evaluation_generation(osv_id).await?, evaluation);

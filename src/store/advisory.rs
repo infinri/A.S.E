@@ -77,6 +77,18 @@ pub(crate) struct RoutedOccurrence {
     pub urgent_priority: i64,
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct GrypeEvidence {
+    pub scan_id: i64,
+    pub snapshot_id: i64,
+    pub observation_id: i64,
+    pub context: String,
+    pub project: String,
+    pub source: String,
+    pub report: Vec<u8>,
+    pub evaluated_at: i64,
+}
+
 #[derive(Clone, Copy)]
 pub enum AdvisoryStore<'a> {
     Sqlite(&'a Store),
@@ -103,17 +115,109 @@ impl<'a> From<&'a MysqlInventory> for AdvisoryStore<'a> {
 }
 
 impl AdvisoryStore<'_> {
+    pub(crate) async fn grype_evidence(
+        self,
+        target: i64,
+        evaluation: i64,
+    ) -> Result<Option<GrypeEvidence>> {
+        use sqlx::QueryBuilder;
+        macro_rules! query {
+            ($db:expr, $clock:literal) => {{
+                QueryBuilder::new(concat!(
+                    "SELECT s.id AS scan_id, s.snapshot_id, s.observation_id, o.context,
+                        t.name AS project, t.source, s.report, ",
+                    $clock,
+                    " AS evaluated_at
+                 FROM advisory_evaluations e
+                 JOIN provider_scans s ON s.id = e.scan_id
+                 JOIN inventory_observations o ON o.id = s.observation_id
+                 JOIN inventory_snapshots i ON i.id = s.snapshot_id
+                 JOIN targets t ON t.id = i.target_id
+                 WHERE s.provider = 'grype' AND t.id = ",
+                ))
+                .push_bind(target)
+                .push(" AND e.id = ")
+                .push_bind(evaluation)
+                .build_query_as()
+                .fetch_optional(&$db.pool)
+                .await?
+            }};
+        }
+        Ok(match self {
+            Self::Sqlite(db) => query!(db, "unixepoch(e.evaluated_at)"),
+            Self::Postgres(db) => query!(
+                db,
+                "floor(extract(epoch FROM e.evaluated_at::timestamptz))::bigint"
+            ),
+            Self::Mysql(db) => query!(db, "CAST(floor(UNIX_TIMESTAMP(e.evaluated_at)) AS SIGNED)"),
+        })
+    }
+
+    pub(crate) async fn prior_osv_assessment(
+        self,
+        observation: i64,
+        evaluation: i64,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        use sqlx::QueryBuilder;
+        Ok(with_store!(self, db, {
+            QueryBuilder::new(
+                "SELECT s.report, e.report FROM advisory_evaluations e
+                 JOIN provider_scans s ON s.id = e.scan_id
+                 WHERE s.provider = 'OSV' AND s.observation_id = ",
+            )
+            .push_bind(observation)
+            .push(" AND e.id < ")
+            .push_bind(evaluation)
+            .push(" ORDER BY e.id DESC LIMIT 1")
+            .build_query_as()
+            .fetch_optional(&db.pool)
+            .await?
+        }))
+    }
+
+    pub(crate) async fn previous_comparable_evaluation(
+        self,
+        target: i64,
+        evaluation: i64,
+    ) -> Result<Option<i64>> {
+        use sqlx::QueryBuilder;
+        Ok(with_store!(self, db, {
+            QueryBuilder::new(
+                "SELECT prior.id
+                 FROM advisory_evaluations selected
+                 JOIN provider_scans selected_scan ON selected_scan.id = selected.scan_id
+                 JOIN inventory_observations selected_observation ON selected_observation.id = selected_scan.observation_id
+                 JOIN inventory_snapshots selected_inventory ON selected_inventory.id = selected_scan.snapshot_id
+                 JOIN inventory_snapshots prior_inventory ON prior_inventory.target_id = selected_inventory.target_id
+                 JOIN provider_scans prior_scan ON prior_scan.snapshot_id = prior_inventory.id
+                   AND prior_scan.provider = selected_scan.provider
+                 JOIN inventory_observations prior_observation ON prior_observation.id = prior_scan.observation_id
+                   AND prior_observation.context = selected_observation.context
+                   AND prior_observation.origin = selected_observation.origin
+                 JOIN advisory_evaluations prior ON prior.scan_id = prior_scan.id AND prior.id < selected.id
+                 WHERE selected_inventory.target_id = ",
+            )
+            .push_bind(target)
+            .push(" AND selected.id = ")
+            .push_bind(evaluation)
+            .push(" ORDER BY prior.id DESC LIMIT 1")
+            .build_query_scalar()
+            .fetch_optional(&db.pool)
+            .await?
+        }))
+    }
+
     pub(crate) async fn notification_scan(
         self,
         target: i64,
         evaluation: i64,
-    ) -> Result<Option<(String, Vec<u8>, i64, Option<Vec<u8>>)>> {
+    ) -> Result<Option<(String, Vec<u8>, i64, Option<Vec<u8>>, i64)>> {
         macro_rules! query {
             ($store:expr, $provider:literal, $where:literal) => {
                 sqlx::query_as(concat!(
                     "SELECT ",
                     $provider,
-                    ", s.report, s.snapshot_id, CASE WHEN s.provider = 'OSV' THEN e.report END
+                    ", s.report, s.snapshot_id, CASE WHEN s.provider = 'OSV' THEN e.report END, s.id
                      FROM advisory_evaluations e
                      JOIN provider_scans s ON s.id = e.scan_id
                      JOIN inventory_snapshots i ON i.id = s.snapshot_id ",
@@ -356,7 +460,65 @@ impl AdvisoryStore<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::{Advisory, AdvisoryProvider, Finding, ScanReport};
     use crate::store::{InventoryContext, InventoryOrigin, lifecycle::OccurrenceUpdate};
+
+    const INVENTORY: &[u8] = br#"{
+        "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+        "components": [{"type": "library", "name": "example", "version": "1.0.0",
+                         "purl": "pkg:npm/example@1.0.0"}]
+    }"#;
+
+    enum Metadata {
+        Active,
+        Withdrawn,
+        Failed,
+    }
+
+    impl AdvisoryProvider for Metadata {
+        fn name(&self) -> &'static str {
+            "OSV"
+        }
+
+        fn supports(&self, purl: &str) -> bool {
+            crate::osv::Osv.supports(purl)
+        }
+
+        async fn scan(&self, purls: &std::collections::BTreeSet<String>) -> Result<ScanReport> {
+            Ok(ScanReport {
+                provider: self.name(),
+                observed_at_unix_seconds: 0,
+                queried_packages: purls.len(),
+                findings: purls
+                    .iter()
+                    .map(|purl| Finding {
+                        purl: purl.clone(),
+                        id: "FIXTURE-1".into(),
+                        modified: "2026-01-01T00:00:00Z".into(),
+                    })
+                    .collect(),
+            })
+        }
+
+        async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>> {
+            anyhow::ensure!(!matches!(self, Self::Failed), "fixture provider is offline");
+            Ok(findings
+                .first()
+                .map(|finding| Advisory {
+                    id: finding.id.clone(),
+                    aliases: vec![],
+                    modified: finding.modified.clone(),
+                    published: None,
+                    withdrawn: matches!(self, Self::Withdrawn)
+                        .then(|| "2026-01-01T00:00:00Z".into()),
+                    severity: vec![],
+                    package_severity: Default::default(),
+                    published_fixes: Default::default(),
+                })
+                .into_iter()
+                .collect())
+        }
+    }
 
     async fn exercise(store: AdvisoryStore<'_>, snapshot: &Snapshot) -> Result<()> {
         let target = snapshot.target_id;
@@ -485,6 +647,79 @@ mod tests {
         assert_eq!(grype.1.as_slice(), b"{}");
         assert_eq!(grype.2, snapshot.id);
         assert_eq!(grype.3, None);
+
+        let selectors = [purl.to_owned()].into();
+        let mut raw = serde_json::json!({
+            "status": "failed",
+            "coverage": {"package_queries": 1, "skipped": []},
+            "queried_purls": selectors,
+            "provider_report": Metadata::Active.scan(&selectors).await?,
+        });
+        let failed_scan = store
+            .record_osv_scan(snapshot, Some(new_scan), &serde_json::to_vec(&raw)?, None)
+            .await?;
+        let evaluate = |provider| async move {
+            crate::evaluation::evaluate(store, target, &provider, None, &[], None).await
+        };
+        assert!(evaluate(Metadata::Active).await.is_err());
+        assert_eq!(store.evaluation_generation(failed_scan).await?, 0);
+
+        raw["status"] = "queried".into();
+        let matched_scan = store
+            .record_osv_scan(
+                snapshot,
+                Some(failed_scan),
+                &serde_json::to_vec(&raw)?,
+                None,
+            )
+            .await?;
+        assert!(evaluate(Metadata::Failed).await.is_err());
+        assert_eq!(store.evaluation_generation(matched_scan).await?, 0);
+        let original = store.occurrence_history(target, occurrence, 0).await?;
+        assert_eq!(original["states"].as_array().unwrap().len(), 2);
+        assert_eq!(original["states"][1]["state"], "not_observed");
+
+        let reobserved = evaluate(Metadata::Active).await?.evaluation_id;
+        let repeated = evaluate(Metadata::Active).await?.evaluation_id;
+        let view = crate::evaluation::lifecycle(store, target, 0, 10, false).await?;
+        let rows = view["occurrences"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let osv = &rows[0];
+        assert_eq!(osv["id"], occurrence);
+        assert_eq!(osv["first_evaluation_id"], first_eval);
+        assert_eq!(osv["last_match_evaluation_id"], repeated);
+        assert_eq!(osv["state_evaluation_id"], reobserved);
+        assert_eq!(rows[1]["provider"], "grype");
+        assert_eq!(rows[1]["last_match_evaluation_id"], grype_eval);
+
+        let withdrawn = evaluate(Metadata::Withdrawn).await?.evaluation_id;
+        evaluate(Metadata::Withdrawn).await?;
+        let restored = evaluate(Metadata::Active).await?.evaluation_id;
+        let history = store.occurrence_history(target, occurrence, 0).await?;
+        let states = history["states"].as_array().unwrap();
+        assert_eq!(states.len(), 5);
+        for (row, (evaluation, state)) in states.iter().zip([
+            (first_eval, "observed"),
+            (confirmation, "not_observed"),
+            (reobserved, "observed"),
+            (withdrawn, "withdrawn"),
+            (restored, "observed"),
+        ]) {
+            assert_eq!(row["evaluation_id"], evaluation);
+            assert_eq!(row["state"], state);
+            assert_eq!(row["baseline"], false);
+            let _ = chrono::DateTime::parse_from_rfc3339(row["evaluated_at"].as_str().unwrap())?;
+        }
+        assert_eq!(
+            store
+                .occurrence_history(target, occurrence, withdrawn)
+                .await?["states"],
+            serde_json::json!([states[4]])
+        );
+        assert_eq!(
+            store.occurrence_history(target + 1, occurrence, 0).await?["states"],
+            serde_json::json!([])
+        );
         Ok(())
     }
 
@@ -496,7 +731,7 @@ mod tests {
         let snapshot = database
             .import_inventory(
                 target.id,
-                b"fixture",
+                INVENTORY,
                 1,
                 InventoryOrigin::Import,
                 InventoryContext::Declared,
@@ -514,7 +749,7 @@ mod tests {
         let snapshot = database
             .import_inventory(
                 target.id,
-                b"fixture",
+                INVENTORY,
                 1,
                 InventoryOrigin::Import,
                 InventoryContext::Declared,
@@ -541,7 +776,7 @@ mod tests {
         let snapshot = database
             .import_inventory(
                 target.id,
-                b"fixture",
+                INVENTORY,
                 1,
                 InventoryOrigin::Import,
                 InventoryContext::Declared,

@@ -19,6 +19,7 @@ mod function_reachability;
 mod graph;
 mod grype;
 mod grype_remediation;
+mod grype_triage;
 mod input;
 mod intelligence;
 mod inventory;

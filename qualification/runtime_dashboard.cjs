@@ -9,9 +9,12 @@ async function receiptNavigation() {
   function element() {
     return {
       children: [],
+      dataset: {},
       reset() {},
       handlers: {},
       addEventListener(type, handler) { this.handlers[type] = handler; },
+      querySelector() { return this; },
+      querySelectorAll() { return []; },
       append(value) { this.children.push(value); },
       replaceChildren() { this.children.length = 0; },
       elements: {owner: {addEventListener() {}}, remove: {addEventListener() {}}},
@@ -103,8 +106,10 @@ async function receiptNavigation() {
   assert.match(getElementById("inventoryPolicyResult").textContent, /"passed": true/);
   let redirect;
   context.location.assign = path => { redirect = path; };
+  vm.runInContext('authMethod = "gateway"', context);
   const signedOut = submitPolicy();
-  getElementById("disconnect").handlers.click();
+  const disconnect = getElementById("disconnect");
+  await disconnect.handlers.click({currentTarget: disconnect});
   assert.equal(redirect, "/oauth2/sign_out?rd=/oauth2/sign_in");
   fileRead("{}");
   await new Promise(setImmediate);
@@ -115,11 +120,12 @@ async function receiptNavigation() {
 
 async function main() {
   const [address, target, advisory, purl, expected] = process.argv.slice(2);
-  const token = process.env.ASE_FUNCTION_FIXTURE_TOKEN;
+  const {ASE_FUNCTION_FIXTURE_TOKEN: token, ASE_FIXTURE_USERNAME: username, ASE_FIXTURE_PASSWORD: password} = process.env;
   const origin = new URL(address);
   assert.equal(origin.protocol, "http:");
   assert.equal(origin.hostname, "127.0.0.1");
   assert(token && target && advisory && purl && expected, "expected URL, target, advisory, purl, status and a fixture token");
+  assert(username && password, "expected a native console fixture username and password");
   const { chromium } = require("playwright");
   const browser = await chromium.launch({
     ...(process.env.ASE_CHROMIUM ? { executablePath: process.env.ASE_CHROMIUM } : {}),
@@ -139,9 +145,12 @@ async function main() {
     assert.equal(receipt.report.function_reachability.status, expected);
     const page = await context.newPage();
     await page.goto(origin.origin);
-    await page.getByLabel("API token").fill(token);
-    await page.getByRole("button", {name: "Connect", exact: true}).click();
-    await page.locator("#target").selectOption(target);
+    const login = page.locator("#login");
+    await login.getByLabel("Username or email").fill(username);
+    await login.getByLabel("Password", {exact: true}).fill(password);
+    await login.getByRole("button", {name: "Sign in", exact: true}).click();
+    await page.getByRole("link", {name:"Projects", exact:true}).click();
+    await page.locator(`#portfolioData a[href="#projects?target=${target}"]`).click();
     await page.getByText("Target loaded.", {exact: true}).waitFor();
     const panel = page.locator("summary").filter({hasText: /^Function reachability$/});
     const packages = page.getByLabel("Deployed package");
@@ -157,8 +166,22 @@ async function main() {
     await summary.click();
     const displayed = await summary.locator("..").locator("pre").innerText();
     assert.deepEqual(JSON.parse(displayed), receipt);
+    const risk = page.getByRole("region", {name: "Evaluated risk"})
+      .getByRole("row").filter({hasText: purl});
+    const patched = receipt.report.release_role === "patched";
+    const priority = !patched && expected === "reachable" ? "p0" : "undetermined";
+    await risk.getByRole("cell", {name: priority, exact: true}).waitFor();
+    const assessment = page.getByText("Latest evaluation and risk evidence", {exact: true});
+    await assessment.click();
+    const evaluation = JSON.parse(await assessment.locator("..").locator("pre").innerText());
+    const packageDecision = evaluation.report.advisories.find(row => row.advisory.id === advisory)
+      .package_policies[purl].business_policy.decision.function_reachability;
+    assert.equal(packageDecision.evidence_id, receipt.evidence_id);
+    assert.equal(packageDecision.release_role, receipt.report.release_role);
+    assert.equal(packageDecision.function_reachability.status, expected);
+    assert.equal(Boolean(packageDecision.applicability_conflict), patched);
     console.log(JSON.stringify({browser: browser.version(), target, advisory, purl, status: expected,
-                                evidence_id: receipt.evidence_id}));
+                                priority, applicability_conflict: patched, evidence_id: receipt.evidence_id}));
   } finally {
     await browser.close();
   }

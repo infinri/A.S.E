@@ -458,6 +458,12 @@ impl DeploymentReview<'_> {
             portfolio,
             reachability,
         } = evidence;
+        let release_role = reachability.and_then(|receipt| {
+            let report = &receipt["report"];
+            report["release_role"]
+                .as_str()
+                .or_else(|| report["independent_attribution"]["release_role"].as_str())
+        });
         let digest = crate::input::sha256_hex(activation.policy.as_bytes());
         let mut review = json!({"target":activation.target,"observation":activation.observation,"advisory":activation.advisory,
             "approved_by":activation.approved_by,"evidence_reference":activation.evidence_reference,"expires_at":activation.expires_at,
@@ -545,7 +551,9 @@ impl DeploymentReview<'_> {
                             .is_some_and(|id| advisory.identifies(id)),
                     "approved function evidence does not match the selected package and advisory"
                 );
-                if report["function_reachability"]["status"] == "reachable" {
+                if release_role != Some("patched")
+                    && report["function_reachability"]["status"] == "reachable"
+                {
                     context.reachable = Some(true);
                 }
             }
@@ -641,6 +649,14 @@ impl DeploymentReview<'_> {
                         "applicability":reachability["report"]["applicability"],
                         "function_reachability":reachability["report"]["function_reachability"],
                     });
+                    if let Some(role) = release_role {
+                        decision[key]["release_role"] = json!(role);
+                    }
+                    if release_role == Some("patched") {
+                        decision[key]["applicability_conflict"] = json!(
+                            "Signed attribution identifies this exact release as patched. The advisory provider reports it as affected."
+                        );
+                    }
                 }
                 baseline.apply_business_priority(decision["priority"].as_str());
                 json!({"status":"evaluated","review":review,"decision":decision})
@@ -834,8 +850,10 @@ mod tests {
             id: "OSV-1".into(),
             aliases: vec![],
             modified: "".into(),
+            published: None,
             withdrawn: None,
             severity: vec![],
+            package_severity: Default::default(),
             published_fixes: Default::default(),
         };
         let scan = deployed_scan();
@@ -919,8 +937,10 @@ mod tests {
             id: "OSV-1".into(),
             aliases: vec![cve.into()],
             modified: "".into(),
+            published: None,
             withdrawn: None,
             severity: vec![],
+            package_severity: Default::default(),
             published_fixes: Default::default(),
         };
         let run = |a: &Advisory, i: &Value| -> Result<_> {
@@ -983,8 +1003,10 @@ mod tests {
             id: "OSV-SYNTHETIC".into(),
             aliases: vec!["ASE-JAVA-FIXTURE".into()],
             modified: "".into(),
+            published: None,
             withdrawn: None,
             severity: vec![],
+            package_severity: Default::default(),
             published_fixes: Default::default(),
         };
         let assess = |reachability: Option<&Value>| -> Result<_> {
@@ -1014,6 +1036,17 @@ mod tests {
         assert_eq!(priority, None);
         assert!(result["decision"]["evidence"]["reachable"].is_null());
         proof["report"]["function_reachability"]["status"] = json!("reachable");
+        let mut patched = proof.clone();
+        patched["report"]["independent_attribution"]["release_role"] = json!("patched");
+        let (result, priority) = assess(Some(&patched))?;
+        assert_eq!(priority, None);
+        assert_eq!(result["decision"]["java_reachability"]["evidence_id"], 7);
+        assert_eq!(
+            result["decision"]["java_reachability"]["release_role"],
+            "patched"
+        );
+        assert!(result["decision"]["java_reachability"]["applicability_conflict"].is_string());
+        assert!(result["decision"]["evidence"]["reachable"].is_null());
         for (field, value) in [
             ("observation", json!(99)),
             ("purl", json!("pkg:maven/example.fixture/library@2")),

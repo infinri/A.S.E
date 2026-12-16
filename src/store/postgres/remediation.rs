@@ -1,12 +1,14 @@
 use anyhow::{Context, Result};
 use sqlx::{PgConnection, Postgres, Transaction};
 
+use crate::config::NotificationRoutes;
+
 use super::{PostgresInventory, lock_target};
 use crate::store::{
     StoredScan,
     remediation::{
-        ACTIVE_SQL, CANDIDATE_SQL, RemediationCandidate, can_reopen, regressed_matches,
-        remediation_insert_sql,
+        ACTIVE_SQL, CANDIDATE_SQL, RemediationCandidate, RemediationProof, can_reopen,
+        regressed_matches, remediation_insert_sql,
     },
 };
 
@@ -28,29 +30,28 @@ impl PostgresInventory {
         &self,
         candidate: &RemediationCandidate,
         scan: &StoredScan,
-        key: &str,
-        advisory_modified: &str,
-        fixed_purls: &[u8],
-        checked_grype: Option<i64>,
+        proof: RemediationProof<'_>,
+        routes: &NotificationRoutes,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, candidate.target_id).await?;
         let id = sqlx::query_scalar(remediation_insert_sql!(
             "snapshot.target_id = head.target_id AND snapshot.id = head.snapshot_id"
         ))
-        .bind(key)
-        .bind(advisory_modified)
-        .bind(fixed_purls)
+        .bind(proof.package_key)
+        .bind(proof.advisory_modified)
+        .bind(proof.fixed_purls)
         .bind(candidate.id)
         .bind(candidate.affected_evaluation)
         .bind(scan.id)
         .bind(candidate.affected_observation)
         .bind(candidate.affected_scan)
         .bind(candidate.target_id)
-        .bind(checked_grype)
+        .bind(proof.checked_grype)
         .fetch_optional(&mut *transaction)
         .await?
         .context("selected scans or affected evidence changed during verification")?;
+        super::notifications::queue_remediation(&mut transaction, candidate, id, routes).await?;
         transaction.commit().await?;
         Ok(id)
     }
@@ -60,7 +61,7 @@ crate::store::remediation::reopen_episodes!(
     Postgres,
     ACTIVE_SQL,
     as_str,
-    "history.package_key, occurrence.advisory_id",
+    "occurrence.purl, occurrence.advisory_id",
     "$2",
     "$1"
 );
@@ -69,13 +70,14 @@ async fn reopen_episode(
     connection: &mut PgConnection,
     id: i64,
     evaluation: i64,
-    purls: &[&str],
+    regressions: &[(&str, &str)],
 ) -> Result<()> {
     sqlx::query("UPDATE advisory_remediations SET reopened_evaluation_id = $1 WHERE id = $2")
         .bind(evaluation)
         .bind(id)
         .execute(&mut *connection)
         .await?;
+    let (advisories, purls): (Vec<_>, Vec<_>) = regressions.iter().copied().unzip();
     sqlx::query(
         "DELETE FROM notification_watermarks WHERE occurrence_id IN (
             SELECT occurrence_id FROM advisory_remediations WHERE id = $1
@@ -83,12 +85,14 @@ async fn reopen_episode(
             SELECT observed.id FROM advisory_occurrences AS observed
             JOIN advisory_remediations AS history ON history.id = $1
             JOIN advisory_occurrences AS previous ON previous.id = history.occurrence_id
-            WHERE observed.purl = ANY($2::text[])
-              AND observed.target_id = previous.target_id AND observed.provider = previous.provider
-              AND observed.advisory_id = previous.advisory_id AND observed.last_match_evaluation_id = $3
+            JOIN unnest($2::text[], $3::text[]) AS packages(advisory, purl)
+              ON observed.advisory_id = packages.advisory AND observed.purl = packages.purl
+            WHERE observed.target_id = previous.target_id AND observed.provider = previous.provider
+              AND observed.last_match_evaluation_id = $4
         )",
     )
     .bind(id)
+    .bind(advisories)
     .bind(purls)
     .bind(evaluation)
     .execute(connection)
@@ -107,6 +111,10 @@ mod tests {
     {
         let ca = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE").map(std::path::PathBuf::from);
         let store = PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref()).await?;
-        exercise_remediation!(&store, "$1")
+        exercise_remediation!(
+            &store,
+            "$1",
+            PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref())
+        )
     }
 }

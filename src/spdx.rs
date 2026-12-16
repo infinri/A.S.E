@@ -206,6 +206,7 @@ fn package_graph<'a>(
             })
     };
     let mut graph = PackageGraph::default();
+    let mut scoped_edges = BTreeSet::new();
     for relationship in relationships {
         let source = relationship.spdx_element_id.as_str();
         let target = relationship.related_spdx_element.as_str();
@@ -241,10 +242,20 @@ fn package_graph<'a>(
         } else if is_package_endpoint(to) {
             graph.edges.entry(from).or_default().insert(to);
             if let Some(scope) = scope {
+                scoped_edges.insert((from, to));
                 graph.scopes.entry(to).or_default().insert(scope);
             }
         } else {
             graph.unmapped += 1;
+        }
+    }
+    if !scoped_edges.is_empty() {
+        for (source, targets) in &graph.edges {
+            for target in targets {
+                if !scoped_edges.contains(&(*source, *target)) {
+                    graph.scopes.remove(target);
+                }
+            }
         }
     }
     graph
@@ -310,6 +321,7 @@ fn normalize_package(
         .into(),
         group: None,
         scope,
+        lockfile: None,
         hashes: vec![],
         identification_evidence: vec![],
         syft_evidence: vec![],
@@ -474,6 +486,49 @@ mod tests {
         );
         assert_eq!(inventory.components[2].component_type, "file");
         assert!(inventory.dependencies.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn dependency_scope_accounts_for_every_project_using_a_component() -> Result<()> {
+        let mut document = document();
+        document["packages"] = json!([
+            package("SPDXRef-TestApp", "test-app", "1"),
+            package("SPDXRef-OtherApp", "other-app", "1"),
+            package("SPDXRef-Library", "sample", "1"),
+        ]);
+        document["relationships"] = json!([
+            {"spdxElementId":"SPDXRef-Library","relationshipType":"DEV_DEPENDENCY_OF","relatedSpdxElement":"SPDXRef-TestApp"},
+            {"spdxElementId":"SPDXRef-TestApp","relationshipType":"DEPENDS_ON","relatedSpdxElement":"SPDXRef-Library"},
+        ]);
+        let scope = |document: &Value| -> Result<Option<String>> {
+            let inventory = parse_spdx(&serde_json::to_vec(document)?)?;
+            Ok(inventory
+                .components
+                .last()
+                .context("missing library")?
+                .scope
+                .clone())
+        };
+        assert_eq!(scope(&document)?.as_deref(), Some("development"));
+        document["relationships"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "spdxElementId":"SPDXRef-OtherApp",
+                "relationshipType":"DEPENDS_ON",
+                "relatedSpdxElement":"SPDXRef-Library",
+            }));
+        assert_eq!(scope(&document)?, None);
+        document["relationships"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "spdxElementId":"SPDXRef-Library",
+                "relationshipType":"DEV_DEPENDENCY_OF",
+                "relatedSpdxElement":"SPDXRef-OtherApp",
+            }));
+        assert_eq!(scope(&document)?.as_deref(), Some("development"));
         Ok(())
     }
 

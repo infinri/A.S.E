@@ -4,8 +4,6 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
-use super::lifecycle::RoutingEvidence;
-
 use super::{Store, advisory::AdvisoryStore};
 
 pub(crate) const MAX_DESTINATIONS: usize = 64;
@@ -18,6 +16,7 @@ pub(crate) const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NotificationKind {
     Advisory,
+    VerifiedRemediation,
     PackageBehavior,
 }
 
@@ -31,6 +30,17 @@ pub struct DeliveryLease {
     pub expires_at: i64,
     pub idempotency_key: String,
     pub urgent_priority: Option<i64>,
+    pub remediation_id: Option<i64>,
+}
+
+impl DeliveryLease {
+    pub(crate) fn advisory_kind(&self) -> NotificationKind {
+        if self.remediation_id.is_some() {
+            NotificationKind::VerifiedRemediation
+        } else {
+            NotificationKind::Advisory
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +59,8 @@ pub struct DeliveryStatus {
     pub idempotency_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub urgent_priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation_id: Option<i64>,
     pub state: String,
     pub attempts: i32,
     pub queued_at: i64,
@@ -57,6 +69,14 @@ pub struct DeliveryStatus {
     pub last_attempt_at: Option<i64>,
     pub finished_at: Option<i64>,
     pub last_outcome: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct RemediationNotice {
+    pub occurrence: i64,
+    pub advisory: String,
+    pub purl: String,
+    pub fixed_purls: Vec<u8>,
 }
 
 // The evaluation lock (or SQLite write transaction) keeps this set stable
@@ -103,7 +123,7 @@ impl Store {
                 (evaluation_id, destination, queued_at, next_attempt_at)
              SELECT e.id, d.value, ?, ? FROM advisory_evaluations e
              CROSS JOIN json_each(?) d WHERE e.id = ? ORDER BY d.key
-             ON CONFLICT (evaluation_id, destination) DO NOTHING",
+             ON CONFLICT (evaluation_id, destination) WHERE remediation_id IS NULL DO NOTHING",
         )
         .bind(now)
         .bind(now)
@@ -112,7 +132,7 @@ impl Store {
         .execute(&mut *transaction)
         .await?;
         let deliveries: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = ?",
+            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = ? AND remediation_id IS NULL",
         )
         .bind(evaluation_id)
         .fetch_all(&mut *transaction)
@@ -169,7 +189,7 @@ impl Store {
         names.push_unseparated(
             ") ORDER BY coalesce(next_attempt_at, lease_expires_at), id LIMIT 1)
              RETURNING id, destination, evaluation_id, attempts AS attempt,
-                lease_expires_at AS expires_at, idempotency_key, urgent_priority,
+                lease_expires_at AS expires_at, idempotency_key, urgent_priority, remediation_id,
                 (SELECT snapshots.target_id FROM advisory_evaluations AS evaluations
                  JOIN provider_scans AS scans ON scans.id = evaluations.scan_id
                  JOIN inventory_snapshots AS snapshots ON snapshots.id = scans.snapshot_id
@@ -288,7 +308,9 @@ impl AdvisoryStore<'_> {
         }
         let (state, next, reason) = delivery_transition(lease.attempt, now, outcome);
         let update = match kind {
-            NotificationKind::Advisory => "UPDATE notification_deliveries SET state = ",
+            NotificationKind::Advisory | NotificationKind::VerifiedRemediation => {
+                "UPDATE notification_deliveries SET state = "
+            }
             NotificationKind::PackageBehavior => "UPDATE package_behavior_deliveries SET state = ",
         };
         // Only the worker holding this exact, unexpired attempt may finish it.
@@ -313,7 +335,7 @@ impl AdvisoryStore<'_> {
                     .push_bind(lease.expires_at)
                     .push(" AND lease_expires_at > ")
                     .push_bind(now);
-                if matches!(kind, NotificationKind::Advisory) {
+                if !matches!(kind, NotificationKind::PackageBehavior) {
                     query.push(" AND last_attempt_at <= ").push_bind(now);
                 }
                 query.build().execute(&$store.pool).await?.rows_affected()
@@ -330,62 +352,85 @@ impl AdvisoryStore<'_> {
     pub async fn notification_deliveries(self, evaluation: i64) -> Result<Vec<DeliveryStatus>> {
         with_store!(self, store, store.notification_deliveries(evaluation).await)
     }
+
+    pub(crate) async fn notification_changes(self, delivery: i64) -> Result<Option<Vec<Change>>> {
+        let raw = with_store!(
+            self,
+            store,
+            store.notification_change_report(delivery).await
+        )?;
+        Ok(raw.as_deref().map(serde_json::from_slice).transpose()?)
+    }
+
+    pub(crate) async fn notification_remediation(
+        self,
+        lease: &DeliveryLease,
+    ) -> Result<RemediationNotice> {
+        macro_rules! read {
+            ($db:expr, $selectors:literal) => {{
+                sqlx::QueryBuilder::new(concat!(
+                    "SELECT ", $selectors, ", r.occurrence_id AS occurrence, r.fixed_purls
+                     FROM advisory_remediations r JOIN advisory_occurrences o ON o.id = r.occurrence_id
+                     WHERE r.id = "
+                ))
+                .push_bind(lease.remediation_id)
+                .push(" AND o.target_id = ")
+                .push_bind(lease.target_id)
+                .build_query_as()
+                .fetch_one(&$db.pool)
+                .await?
+            }};
+        }
+        Ok(match self {
+            Self::Sqlite(db) => read!(db, "o.advisory_id AS advisory, o.purl"),
+            Self::Postgres(db) => read!(db, "o.advisory_id AS advisory, o.purl"),
+            Self::Mysql(db) => read!(
+                db,
+                "CONVERT(o.advisory_id USING utf8mb4) AS advisory, CONVERT(o.purl USING utf8mb4) AS purl"
+            ),
+        })
+    }
 }
 
-pub(super) async fn route_evaluation(
-    connection: &mut SqliteConnection,
-    target: i64,
-    evaluation: i64,
-    routing: RoutingEvidence<'_>,
-) -> Result<()> {
-    let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM targets WHERE id = ?")
-        .bind(target)
-        .fetch_one(&mut *connection)
-        .await?;
-    let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
-        return Ok(());
-    };
-    let priorities = serde_json::to_string(routing.priorities)?;
-    for (destination, threshold) in route.thresholds() {
-        let advanced = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority)
-             SELECT occurrence.id, ?, ranks.value
-             FROM advisory_occurrences AS occurrence
-             JOIN json_each(?) AS packages ON packages.key = occurrence.advisory_id
-             JOIN json_each(packages.value) AS ranks ON ranks.key = occurrence.purl
-             WHERE occurrence.last_match_evaluation_id = ? AND occurrence.state = 'observed'
-               AND ranks.value >= ?
-               AND NOT EXISTS (
-                   SELECT 1 FROM advisory_exceptions AS exception
-                   WHERE exception.occurrence_id = occurrence.id
-                     AND exception.revoked_at IS NULL AND exception.expires_at > unixepoch()
-               )
-             ON CONFLICT (occurrence_id, destination) DO UPDATE SET
-                 urgent_priority = excluded.urgent_priority
-                 WHERE excluded.urgent_priority > notification_watermarks.urgent_priority
-             RETURNING urgent_priority",
-        )
-        .bind(destination)
-        .bind(&priorities)
-        .bind(evaluation)
-        .bind(threshold)
-        .fetch_all(&mut *connection)
-        .await?;
-        if let Some(highest) = advanced.into_iter().max() {
-            sqlx::query(
-                "INSERT INTO notification_deliveries
-                     (evaluation_id, destination, queued_at, next_attempt_at, urgent_priority)
-                 VALUES (?, ?, unixepoch(), unixepoch(), ?)",
-            )
-            .bind(evaluation)
-            .bind(destination)
-            .bind(highest)
-            .execute(&mut *connection)
-            .await?;
+pub(super) mod changes;
+
+pub(crate) use changes::{Change, Reason};
+
+macro_rules! change_report_access {
+    ($store:ty, $parameter:literal) => {
+        impl $store {
+            pub(in crate::store) async fn notification_change_report(
+                &self,
+                delivery: i64,
+            ) -> Result<Option<Vec<u8>>> {
+                Ok(sqlx::query_scalar(concat!(
+                    "SELECT change_report FROM notification_deliveries WHERE id = ",
+                    $parameter
+                ))
+                .bind(delivery)
+                .fetch_one(&self.pool)
+                .await?)
+            }
         }
-    }
-    Ok(())
+    };
 }
+pub(super) use change_report_access;
+change_report_access!(Store, "?");
+
+mod routing;
+pub(super) use routing::{change_routing, remediation_routing};
+
+remediation_routing!(Sqlite, SqliteConnection, std::convert::identity);
+
+change_routing!(
+    Sqlite,
+    SqliteConnection,
+    std::convert::identity,
+    "occurrence.advisory_id, occurrence.purl",
+    "unixepoch()",
+    " ON CONFLICT (target_id, destination, selector_digest) DO UPDATE SET report = excluded.report",
+    " ON CONFLICT (occurrence_id, destination) DO UPDATE SET urgent_priority = excluded.urgent_priority"
+);
 
 pub(crate) fn is_destination_name(destination: &str) -> bool {
     destination.len() <= 64
@@ -445,23 +490,33 @@ pub(super) async fn claim_and_schedule_retry(
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].destination, "security");
     assert_eq!(rows[0].urgent_priority, Some(1));
-    let now = rows[0].queued_at;
-    let destinations = vec!["security".to_owned()];
+    schedule_delivery_retry(store, &rows[0]).await
+}
+
+#[cfg(test)]
+pub(super) async fn schedule_delivery_retry(
+    store: AdvisoryStore<'_>,
+    delivery: &DeliveryStatus,
+) -> Result<(i64, DeliveryLease)> {
+    let now = delivery.queued_at;
+    let destinations = std::slice::from_ref(&delivery.destination);
     let (a, b) = tokio::join!(
-        store.claim_notification(now, &destinations),
-        store.claim_notification(now, &destinations),
+        store.claim_notification(now, destinations),
+        store.claim_notification(now, destinations),
     );
     let (a, b) = (a?, b?);
     assert_ne!(a.is_some(), b.is_some());
     let mut claim = a.or(b).unwrap();
-    assert_eq!(claim.evaluation_id, evaluation);
-    assert_eq!(claim.destination, "security");
+    assert_eq!(claim.id, delivery.id);
+    assert_eq!(claim.evaluation_id, delivery.evaluation_id);
+    assert_eq!(claim.remediation_id, delivery.remediation_id);
+    assert_eq!(claim.destination, delivery.destination);
     // A mismatched key must leave the real lease available for its retry.
     let key = std::mem::replace(&mut claim.idempotency_key, "wrong-key".into());
     assert!(
         store
             .complete_notification(
-                NotificationKind::Advisory,
+                claim.advisory_kind(),
                 &claim,
                 now + 1,
                 DeliveryOutcome::Delivered
@@ -473,7 +528,7 @@ pub(super) async fn claim_and_schedule_retry(
     assert!(
         store
             .complete_notification(
-                NotificationKind::Advisory,
+                claim.advisory_kind(),
                 &claim,
                 now + 1,
                 DeliveryOutcome::Retry {
@@ -504,11 +559,13 @@ pub(super) async fn verify_reopened_retry(
         .await?
         .unwrap();
     assert_eq!(retry.idempotency_key, claim.idempotency_key);
+    assert_eq!(retry.id, claim.id);
+    assert_eq!(retry.remediation_id, claim.remediation_id);
     assert_eq!(retry.attempt, 2);
     assert!(
         store
             .complete_notification(
-                NotificationKind::Advisory,
+                claim.advisory_kind(),
                 claim,
                 now + 123,
                 DeliveryOutcome::Delivered
@@ -519,7 +576,7 @@ pub(super) async fn verify_reopened_retry(
     assert!(
         store
             .complete_notification(
-                NotificationKind::Advisory,
+                retry.advisory_kind(),
                 &retry,
                 now + 123,
                 DeliveryOutcome::Delivered
@@ -528,10 +585,180 @@ pub(super) async fn verify_reopened_retry(
             .is_some()
     );
     assert_eq!(
-        store.notification_deliveries(claim.evaluation_id).await?[0].state,
+        store
+            .notification_deliveries(claim.evaluation_id)
+            .await?
+            .into_iter()
+            .find(|delivery| delivery.id == claim.id)
+            .unwrap()
+            .state,
         "delivered"
     );
 
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn verify_osv_material_changes(
+    store: AdvisoryStore<'_>,
+    target: i64,
+) -> Result<()> {
+    use crate::store::{
+        InventoryContext, InventoryOrigin,
+        lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence},
+    };
+    use serde_json::json;
+
+    store
+        .assign_owner(target, "material-change-fixture")
+        .await?;
+    let snapshot = store
+        .import_inventory(
+            target,
+            b"material change inventory",
+            2,
+            InventoryOrigin::Import,
+            InventoryContext::Declared,
+        )
+        .await?;
+    let routes = toml::from_str("[material-change-fixture]\np1 = ['material-fixture']")?;
+    let purls = ["pkg:npm/a@1.0.0", "pkg:npm/b@1.0.0"];
+    let advisory = "ADV-1";
+    let matches = purls.map(|purl| OccurrenceUpdate {
+        purl,
+        advisory_id: advisory,
+        withdrawn: false,
+    });
+    let priorities = std::collections::BTreeMap::from([(
+        advisory,
+        std::collections::BTreeMap::from([(purls[0], 1), (purls[1], 1)]),
+    )]);
+    let mut previous_scan = None;
+    for (severity, fix, revision, expected, count) in [
+        (7.0, None, "revision-a", Reason::Discovered, 2),
+        (7.0, None, "revision-a", Reason::Discovered, 0),
+        (8.0, None, "revision-a", Reason::SeverityChanged, 1),
+        (8.0, Some("2.0.0"), "revision-a", Reason::FixAvailable, 0),
+        (8.0, Some("2.0.0"), "revision-b", Reason::FixAvailable, 1),
+        (8.0, Some("2.0.0"), "revision-b", Reason::FixAvailable, 0),
+    ] {
+        let raw = serde_json::to_vec(&json!({"provider_report": {"findings": purls.map(|purl| {
+            json!({"purl":purl, "id":advisory, "modified":revision})
+        })}}))?;
+        let scan = store
+            .record_osv_scan(&snapshot, previous_scan, &raw, None)
+            .await?;
+        previous_scan = Some(scan);
+        let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
+        let fixes = fix.map_or_else(|| json!({}), |version| json!({"pkg:npm/a":version}));
+        let report = serde_json::to_vec(&json!({"advisories":[{
+            "advisory":{"id":advisory,"modified":if fix.is_some() {"revision-b"} else {"revision-a"},
+                        "published_fixes":fixes},
+            "assessment":{"cvss":7.0},
+            "package_assessments":{"pkg:npm/a":{"cvss":severity}},
+        }]}))?;
+        let evaluation = store
+            .record_evaluation(
+                target,
+                &scan,
+                0,
+                &report,
+                EvaluationEvidence {
+                    grype_rollbacks: &[],
+                    matches: &matches,
+                    queried_purls: None,
+                    routing: Some(RoutingEvidence {
+                        routes: &routes,
+                        priorities: Some(&priorities),
+                    }),
+                },
+                None,
+            )
+            .await?;
+        let deliveries = store.notification_deliveries(evaluation).await?;
+        if count == 0 {
+            assert!(deliveries.is_empty());
+        } else {
+            assert_eq!(deliveries.len(), 1);
+            assert_eq!(deliveries[0].urgent_priority, Some(1));
+            let changes = store.notification_changes(deliveries[0].id).await?.unwrap();
+            assert_eq!(changes.len(), count);
+            assert!(
+                changes
+                    .iter()
+                    .all(|change| change.reasons == BTreeSet::from([expected]))
+            );
+            if count == 1 {
+                assert_eq!(changes[0].purl.as_deref(), Some(purls[0]));
+            }
+        }
+    }
+    let cve = "CVE-2099-1111";
+    let ghsa = "GHSA-2222-3333-4444";
+    let affected = [purls[0], "pkg:npm/a@1.0.1"];
+    let matches = [(affected[0], cve), (affected[0], ghsa), (affected[1], cve)];
+    let raw = serde_json::to_vec(&json!({
+        "provider_report": {"findings": matches.map(|(purl, id)| {
+            json!({"purl":purl,"id":id,"modified":"revision-c"})
+        })}
+    }))?;
+    let scan_id = store
+        .record_osv_scan(&snapshot, previous_scan, &raw, None)
+        .await?;
+    let scan = store.latest_scan(target, Some("OSV")).await?.unwrap();
+    assert_eq!(scan.id, scan_id);
+    let updates = matches.map(|(purl, advisory_id)| OccurrenceUpdate {
+        purl,
+        advisory_id,
+        withdrawn: false,
+    });
+    let priorities = std::collections::BTreeMap::from([
+        (
+            cve,
+            std::collections::BTreeMap::from([(affected[0], 1), (affected[1], 1)]),
+        ),
+        (ghsa, std::collections::BTreeMap::from([(affected[0], 1)])),
+    ]);
+    let report = serde_json::to_vec(&json!({"advisories":[
+        {"advisory":{"id":cve,"aliases":[ghsa],"modified":"revision-c"},"assessment":{"cvss":7.5}},
+        {"advisory":{"id":ghsa,"aliases":[cve],"modified":"revision-c"},"assessment":{"cvss":7.5}}
+    ]}))?;
+    let evaluation = store
+        .record_evaluation(
+            target,
+            &scan,
+            0,
+            &report,
+            EvaluationEvidence {
+                grype_rollbacks: &[],
+                matches: &updates,
+                queried_purls: None,
+                routing: Some(RoutingEvidence {
+                    routes: &routes,
+                    priorities: Some(&priorities),
+                }),
+            },
+            None,
+        )
+        .await?;
+    let deliveries = store.notification_deliveries(evaluation).await?;
+    assert_eq!(deliveries.len(), 1);
+    let changes = store.notification_changes(deliveries[0].id).await?.unwrap();
+    assert_eq!(
+        changes.len(),
+        2,
+        "one disclosure per exact affected version"
+    );
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| 1 + change.related_advisories.len())
+            .sum::<usize>(),
+        3
+    );
+    assert!(changes.iter().any(|change| {
+        change.purl.as_deref() == Some(affected[0]) && change.related_advisories.len() == 1
+    }));
     Ok(())
 }
 
@@ -542,6 +769,17 @@ mod tests {
 
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn sqlite_outbox_material_changes_and_quiet_repeats() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let db = Store::open(&directory.path().join("ase.db")).await?;
+        let target = db
+            .add_target("material change fixture", "fixture", None)
+            .await?
+            .id;
+        verify_osv_material_changes((&db).into(), target).await
     }
 
     async fn evaluation(store: &Store) -> Result<(i64, i64)> {

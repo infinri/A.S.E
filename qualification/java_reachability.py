@@ -15,6 +15,8 @@ from urllib.parse import urlencode
 from zipfile import ZipFile
 from urllib.request import ProxyHandler, Request, build_opener
 
+from function_risk_fixture import osv_assessment, write_review
+
 
 LIBRARY = "pkg:maven/example.fixture/library@1"
 FIXED = "pkg:maven/example.fixture/library@2"
@@ -23,7 +25,7 @@ ADVISORY = "ASE-FIXTURE-CALLED"
 NEGATIVE = "ASE-FIXTURE-UNUSED"
 
 
-def exercise(binary, java, wala, root, profile, compare_wala):
+def exercise(binary, java, wala, root, profile, compare_wala, decision_output=None):
     config = root / "ase.toml"
     config.write_text(profile, encoding="utf-8")
 
@@ -94,7 +96,7 @@ def exercise(binary, java, wala, root, profile, compare_wala):
         return call("import", path, "--target", target, "--context", "deployed")["provenance"]["id"]
 
     call("init")
-    target = str(call("add", "fixture:java")["id"])
+    target = str(call("add", "fixture:java", "--owner", "qualification")["id"])
     another = str(call("add", "fixture:other")["id"])
     observation = select(target, lib)
 
@@ -182,6 +184,9 @@ def exercise(binary, java, wala, root, profile, compare_wala):
 
     unknown = record("ASE-FIXTURE-UNKNOWN", "missing")
     assert unknown["report"]["function_reachability"]["status"] == "unknown", unknown
+    if decision_output:
+        decisions = qualify_decisions(binary, root, config, int(target), positive, scoped, unknown)
+        decision_output.write_text(json.dumps(decisions, indent=2) + "\n")
     assert select(target, fixed) != observation
     assert show()["function_reachability"]["status"] == "unknown"
     assert show(purl=FIXED)["function_reachability"]["status"] == "unknown"
@@ -271,6 +276,97 @@ def exercise(binary, java, wala, root, profile, compare_wala):
 
 
 
+def qualify_decisions(binary, root, config, target, positive, scoped, unknown):
+    profile = config.read_text() + """
+[notifications.audit]
+provider = "webhook"
+endpoint_env = "ASE_QUALIFICATION_WEBHOOK"
+allowed_host = "audit.test"
+[notification_routes.qualification]
+p0 = ["audit"]
+p1 = ["audit"]
+"""
+    policy = {"version": "java-qualifier/1", "rules": [
+        {"name": "critical public production call", "priority": "p0",
+         "when": {"deployment": "production", "business_criticality": "high",
+                  "internet_exposed": True, "reachable": True}},
+        {"name": "confirmed production call", "priority": "p1",
+         "when": {"deployment": "production", "reachable": True}},
+    ]}
+    public = {"deployment": "production", "business_criticality": "high", "internet_exposed": True}
+    private = {"deployment": "production", "business_criticality": "low", "internet_exposed": False}
+    missing_context = {"deployment": "production", "business_criticality": "high"}
+    # These decisions follow from the authored call graph, exact receipt binding and risk rules.
+    cases = [
+        ("R1-scoped-negative", scoped, scoped, public, "scoped_negative", "evaluated",
+         "undetermined", ["unknown", "unknown"], "p0", (),
+         "Keep the affected version open. Plan a fix and verify wider entrypoints before changing urgency."),
+        ("R2-unresolved-method", unknown, unknown, public, "unknown", "evaluated",
+         "undetermined", ["unknown", "unknown"], "p0", (),
+         "Keep the affected version open. Obtain valid method attribution and rerun reachability."),
+        ("R3-cross-advisory-receipt", scoped, positive, public, None, "unapplied",
+         "undetermined", [], None, (),
+         "Reject the unrelated receipt. Keep the affected version open until evidence matches."),
+        ("R4-internal-production", positive, positive, private, "reachable", "evaluated",
+         "p1", ["unmatched", "matched"], None, (1,),
+         "Route the confirmed production call at P1 and schedule the fix."),
+        ("R5-missing-exposure", positive, positive, missing_context, "reachable", "evaluated",
+         "p1", ["unknown", "matched"], "p0", (),
+         "Keep P1 and verify external exposure. Escalation may be warranted."),
+        ("R6-public-critical-production", positive, positive, public, "reachable", "evaluated",
+         "p0", ["matched", "matched"], None, (2,),
+         "Escalate the same affected package to P0 for immediate mitigation or a verified fix."),
+    ]
+    output = []
+    advisories = [receipt["report"]["advisory"] for receipt in (positive, scoped, unknown)]
+    with osv_assessment(binary, config, root, LIBRARY, advisories) as run:
+        run("scan", "--target", str(target), "--allow-provider-upload")
+        for (name, selected, evidence, context, expected_status, review_status, priority,
+             rules, pending, queued, action) in cases:
+            config.write_text(profile, encoding="utf-8")
+            report = selected["report"]
+            write_review(config, target, report, "java_reachability_evidence",
+                         evidence["evidence_id"], policy, context)
+            run("schedule", "set", "--target", str(target), "--every-seconds", "300",
+                "--allow-advisory-lookup")
+            attempt, = run("run-due", "--max-jobs", "1", "--allow-advisory-lookup")["attempts"]
+            assert attempt["status"] == "succeeded", attempt
+            evaluation_id = attempt["evaluation_id"]
+            lifecycle = run("lifecycle", "--target", str(target), "--report")
+            assert lifecycle["evaluation"]["id"] == evaluation_id
+            saved = lifecycle["evaluation"]["report"]
+            entry, = (entry for entry in saved["advisories"] if entry["advisory"]["id"] == report["advisory"])
+            occurrence, = (row for row in lifecycle["occurrences"]
+                           if row["advisory_id"] == report["advisory"] and row["purl"] == LIBRARY)
+            assert occurrence["state"] == "observed", occurrence
+            package = entry["package_policies"][LIBRARY]
+            business = package["business_policy"]
+            decision = business.get("decision", {})
+            bound = decision.get("java_reachability", {})
+            deliveries = run("notify", "status", "--evaluation", str(evaluation_id))
+            assert saved["observation_id"] == report["observation"] == business["review"]["observation"]
+            assert business["status"] == review_status, business
+            assert package["assessment"]["priority"] == priority, package
+            assert bound.get("function_reachability", {}).get("status") == expected_status, business
+            assert [row["status"] for row in decision.get("rules", [])] == rules, business
+            assert decision.get("possible_higher_policy_priority") == pending, business
+            assert tuple(row["urgent_priority"] for row in deliveries) == queued, deliveries
+            if expected_status:
+                assert bound["evidence_id"] == evidence["evidence_id"], business
+                assert bound["function_reachability"] == report["function_reachability"], business
+            else:
+                assert "does not match" in business["reason"], business
+            output.append({"scenario": name, "expected": {"reachability": expected_status,
+                           "priority": priority, "review": review_status, "rules": rules,
+                           "possible_higher_priority": pending, "queued": queued, "action": action},
+                           "actual": {"assessment": package["assessment"], "business_policy": business,
+                                       "deliveries": deliveries, "occurrence": occurrence,
+                                       "evaluation_id": evaluation_id, "provider_scan": saved["scan_id"]},
+                           "evidence": evidence})
+    config.write_text(profile, encoding="utf-8")
+    return output
+
+
 def qualify_api(binary, root, config, target, another, proof):
     token = secrets.token_hex(32)
     env = dict(os.environ, ASE_API_TOKEN=token)
@@ -310,13 +406,17 @@ def main():
     parser.add_argument("wala_libs", type=Path)
     parser.add_argument("profiles", type=Path, nargs="*", help="dedicated empty database profiles with absolute TLS paths")
     parser.add_argument("--compare-wala", action="store_true", help="compare direct WALA and A.S.E. on SQLite fixture bytecode")
+    parser.add_argument("--decisions", type=Path, help="write the SQLite product decision comparisons to this new JSON file")
     args = parser.parse_args()
+    if args.decisions and args.decisions.exists():
+        parser.error("--decisions must identify a new file")
     profiles = [("sqlite", '[database]\npath = "java.db"\n')]
     profiles.extend((path.name, path.read_text(encoding="utf-8")) for path in args.profiles)
     for label, profile in profiles:
         with tempfile.TemporaryDirectory() as directory:
             exercise(args.ase.resolve(), args.java.resolve(), args.wala_libs.resolve(), Path(directory),
-                     profile, args.compare_wala and label == "sqlite")
+                     profile, args.compare_wala and label == "sqlite",
+                     args.decisions.resolve() if args.decisions and label == "sqlite" else None)
         print(f"{label}: Java deployment evidence passed reachable, scoped negative, mismatch, unsupported, rollback and authenticated API fixtures")
 
 

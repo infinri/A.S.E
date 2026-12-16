@@ -13,9 +13,10 @@ impl MysqlInventory {
         MySql,
         sqlx::MySqlConnection,
         str::as_bytes,
-        " ON DUPLICATE KEY UPDATE state = VALUES(state),
+        " ON DUPLICATE KEY UPDATE
+            state_evaluation_id = IF(state <> VALUES(state), VALUES(state_evaluation_id), state_evaluation_id),
             last_match_evaluation_id = VALUES(last_match_evaluation_id),
-            state_evaluation_id = VALUES(state_evaluation_id)"
+            state = VALUES(state)"
     );
 
     crate::store::advisory::advisory_reads!("?");
@@ -145,10 +146,20 @@ impl MysqlInventory {
         let id = i64::try_from(result.last_insert_id())
             .context("evaluation ID exceeds database range")?;
         Self::update_occurrences(&mut transaction, target, &scan.provider, id, &evidence).await?;
-        super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
+        crate::store::lifecycle::record_occurrence_history!(&mut transaction, id, "?");
+        let reopened =
+            super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
         if let Some(routing) = evidence.routing() {
-            super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
+            super::notifications::route_evaluation(
+                &mut transaction,
+                target,
+                id,
+                routing,
+                &reopened,
+            )
+            .await?;
         }
+        crate::store::lifecycle::finish_scheduled_publication!(&mut transaction, lease);
         transaction.commit().await?;
         Ok(id)
     }

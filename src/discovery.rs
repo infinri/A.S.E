@@ -1,6 +1,8 @@
+pub(crate) mod lockfiles;
+
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -15,6 +17,17 @@ const STDERR_LIMIT: usize = 64 * 1024;
 const PROVIDER_LIMIT: usize = 256 * 1024 * 1024;
 const LOCAL_FILE_LIMIT: u64 = 512 * 1024 * 1024;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const NPM_SHRINKWRAP: &str = "npm-shrinkwrap.json";
+
+pub(crate) fn syft_manifest_alias(name: &OsStr) -> Option<&'static str> {
+    (name == NPM_SHRINKWRAP).then_some("package-lock.json")
+}
+
+pub(crate) fn validate_json_lock(reader: impl Read, name: &str) -> Result<()> {
+    serde_json::from_reader::<_, std::collections::BTreeMap<String, serde::de::IgnoredAny>>(reader)
+        .with_context(|| format!("invalid JSON in lockfile {name}"))?;
+    Ok(())
+}
 
 // Anchore's Syft configuration reference documents these options. The provider
 // runs with normal OS permissions and must only receive operator-trusted inputs.
@@ -188,40 +201,54 @@ async fn capture_local(
     let source = source.to_path_buf();
     let provider = provider.to_path_buf();
     let expected_sha256 = expected_sha256.to_owned();
-    let (_temp, working, executable, source) = tokio::task::spawn_blocking(move || {
-        let temp = tempfile::Builder::new()
-            .prefix("ase-syft-")
-            .tempdir()
-            .context("creating Syft working directory")?;
-        let working = temp
-            .path()
-            .canonicalize()
-            .context("resolving Syft working directory")?;
-        let source = match kind {
-            SourceKind::Directory => {
-                let directory = source
-                    .canonicalize()
-                    .context("resolving discovery directory")?;
-                ensure!(directory.is_dir(), "discovery source must be a directory");
-                directory
-            }
-            SourceKind::OciArchive => stage_oci_archive(&source, &working, LOCAL_FILE_LIMIT)?,
-            SourceKind::File => {
-                let source = source.canonicalize().context("resolving discovery file")?;
-                let input_dir = working.join("input");
-                fs::create_dir(&input_dir).context("creating discovery input directory")?;
-                let staged =
-                    input_dir.join(source.file_name().context("discovery file has no name")?);
-                stage_local_file(&source, &staged, LOCAL_FILE_LIMIT, "discovery file")?;
-                staged
-            }
-        };
-        let executable = stage_verified_provider(&provider, &expected_sha256, &working, "syft")?;
-        fs::write(working.join("syft.yaml"), SYFT_CONFIG).context("writing Syft configuration")?;
-        Ok::<_, anyhow::Error>((temp, working, executable, source))
-    })
-    .await
-    .context("preparing Syft discovery")??;
+    let (_temp, working, executable, source, source_name, locks) =
+        tokio::task::spawn_blocking(move || {
+            let temp = tempfile::Builder::new()
+                .prefix("ase-syft-")
+                .tempdir()
+                .context("creating Syft working directory")?;
+            let working = temp
+                .path()
+                .canonicalize()
+                .context("resolving Syft working directory")?;
+            let mut source_name = None;
+            let source = match kind {
+                SourceKind::Directory => {
+                    let directory = source
+                        .canonicalize()
+                        .context("resolving discovery directory")?;
+                    ensure!(directory.is_dir(), "discovery source must be a directory");
+                    directory
+                }
+                SourceKind::OciArchive => stage_oci_archive(&source, &working, LOCAL_FILE_LIMIT)?,
+                SourceKind::File => {
+                    let source = source.canonicalize().context("resolving discovery file")?;
+                    let input_dir = working.join("input");
+                    fs::create_dir(&input_dir).context("creating discovery input directory")?;
+                    let filename = source.file_name().context("discovery file has no name")?;
+                    let staged_name = if let Some(alias) = syft_manifest_alias(filename) {
+                        source_name = Some(NPM_SHRINKWRAP);
+                        OsStr::new(alias)
+                    } else {
+                        filename
+                    };
+                    let staged = input_dir.join(staged_name);
+                    stage_local_file(&source, &staged, LOCAL_FILE_LIMIT, "discovery file")?;
+                    if let Some(name) = source_name {
+                        validate_json_lock(BufReader::new(File::open(&staged)?), name)?;
+                    }
+                    staged
+                }
+            };
+            let executable =
+                stage_verified_provider(&provider, &expected_sha256, &working, "syft")?;
+            fs::write(working.join("syft.yaml"), SYFT_CONFIG)
+                .context("writing Syft configuration")?;
+            let locks = lockfiles::Lockfiles::capture(kind, &source, source_name)?;
+            Ok::<_, anyhow::Error>((temp, working, executable, source, source_name, locks))
+        })
+        .await
+        .context("preparing Syft discovery")??;
     let relative_input = identity.is_some() || matches!(kind, SourceKind::File);
     let input = if relative_input {
         Path::new(source.file_name().context("discovery source has no name")?)
@@ -234,10 +261,13 @@ async fn capture_local(
     }
     if let Some((source_name, revision)) = identity {
         command.args(["--source-name", source_name, "--source-version", revision]);
+    } else if let Some(source_name) = source_name {
+        command.args(["--source-name", source_name]);
     } else if matches!(kind, SourceKind::OciArchive) {
         command.args(["--source-name", "local-oci-archive"]);
     }
     let raw = run_bounded(&mut command, DISCOVERY_TIMEOUT, "syft").await?;
+    let raw = tokio::task::spawn_blocking(move || locks.apply(raw)).await??;
     if let Some((launcher, digest)) = binary_provider {
         return crate::binary_identification::supplement(raw, &source, &working, launcher, digest)
             .await;

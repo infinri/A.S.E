@@ -5,6 +5,7 @@ on:
     paths:
       - Dockerfile
       - compose.yaml
+      - bin/ase-compose
       - .dockerignore
       - Cargo.toml
       - Cargo.lock
@@ -37,8 +38,9 @@ jobs:
         shell: bash
         run: |
           fixture="$RUNNER_TEMP/ase-compose-smoke"
-          install -d -m 700 "$fixture" "$fixture/state" "$fixture/example"
+          install -d -m 700 "$fixture" "$fixture/state" "$fixture/initial" "$fixture/example"
           (umask 077; openssl rand -hex 32 > "$fixture/token")
+          (umask 077; printf '{}\n' > "$fixture/compose-targets.json")
           cat > "$fixture/example/package-lock.json" <<'JSON'
           {"name":"ase-compose-smoke","version":"1.0.0","lockfileVersion":3,
            "packages":{"":{"name":"ase-compose-smoke","version":"1.0.0","dependencies":{"lodash":"4.17.20"}},
@@ -46,7 +48,9 @@ jobs:
           JSON
           {
             printf 'ASE_UID=%s\nASE_GID=%s\n' "$(id -u)" "$(id -g)"
-            printf 'ASE_STATE_DIR=%s/state\nASE_TARGET_DIR=%s/example\nASE_TOKEN_FILE=%s/token\n' "$fixture" "$fixture" "$fixture"
+            printf 'ASE_STATE_DIR=%s/state\nASE_TARGET_DIR=%s/initial\nASE_TOKEN_FILE=%s/token\n' "$fixture" "$fixture" "$fixture"
+            printf 'ASE_COMPOSE_MOUNTS=%s/compose-targets.json\nCOMPOSE_FILE=%s/compose.yaml:%s/compose-targets.json\n' "$fixture" "$PWD" "$fixture"
+            printf 'ASE_SMOKE_CHECKOUT=%s/example\n' "$fixture"
             printf 'ASE_PORT=18787\nCOMPOSE_PROJECT_NAME=ase-smoke\n'
           } >> "$GITHUB_ENV"
       - name: Build and start the standalone stack
@@ -54,7 +58,7 @@ jobs:
       - name: Record a scheduled finding and verify the private dashboard
         shell: bash
         run: |
-          docker compose exec -T worker ase add /targets --owner platform --monitor-local > "$RUNNER_TEMP/target.json"
+          bin/ase-compose add "$ASE_SMOKE_CHECKOUT" --owner platform --monitor-local > "$RUNNER_TEMP/target.json"
           target="$(jq -er '.target.id // .id' "$RUNNER_TEMP/target.json")"
           for attempt in $(seq 1 24); do
             docker compose exec -T worker ase findings --target "$target" --provider grype > "$RUNNER_TEMP/findings.json"

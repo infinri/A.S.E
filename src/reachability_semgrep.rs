@@ -76,6 +76,7 @@ struct DependencyMatch {
 #[derive(Deserialize)]
 struct DependencyPattern {
     ecosystem: String,
+    package: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +93,7 @@ enum Evidence {
     SourcePatternMatch,
     TransitiveCallgraphMatch,
     TransitiveUnreachableInScope,
+    UnconfirmedDependencyPattern,
     Unknown,
     Unsupported,
 }
@@ -127,6 +129,20 @@ fn classify(sca: &ScaInfo, finding: &Finding<'_>, lockfile: &str) -> Evidence {
     }
     if !sca.reachability_rule {
         return Evidence::Unknown;
+    }
+    let dependency_match = &sca.dependency_match;
+    let ecosystem = &dependency_match.found_dependency.ecosystem;
+    let package = &dependency_match.found_dependency.package;
+    if !dependency_match
+        .dependency_pattern
+        .package
+        .as_deref()
+        .is_some_and(|pattern| {
+            crate::inventory::registry_name(ecosystem, pattern)
+                == crate::inventory::registry_name(ecosystem, package)
+        })
+    {
+        return Evidence::UnconfirmedDependencyPattern;
     }
     if (sca.kind.is_null() || sca.kind == "DirectReachable")
         && sca.reachable
@@ -254,6 +270,11 @@ fn evaluate(raw: &[u8], options: &Options) -> Result<Value> {
         )
     } else if matches.iter().all(|m| m.evidence == Evidence::Unsupported) {
         ("unsupported", "unsupported_sca_schema_or_finding_kind")
+    } else if matches
+        .iter()
+        .all(|m| m.evidence == Evidence::UnconfirmedDependencyPattern)
+    {
+        ("unknown", "unconfirmed_dependency_pattern")
     } else {
         ("unknown", "insufficient_reachability_evidence")
     };
@@ -303,7 +324,7 @@ mod tests {
                     "reachable": true,
                     "dependency_match": {
                         "lockfile": options.lockfile,
-                        "dependency_pattern": {"ecosystem": options.ecosystem},
+                        "dependency_pattern": {"ecosystem": options.ecosystem, "package": options.package},
                         "found_dependency": {
                             "ecosystem": options.ecosystem,
                             "package": options.package,
@@ -376,6 +397,26 @@ mod tests {
         assert_eq!(replay(&report, &options)["reachability"], "unsupported");
         report["results"] = json!([]);
         assert_eq!(replay(&report, &options)["reachability"], "unknown");
+    }
+
+    #[test]
+    fn requires_the_rule_pattern_to_identify_the_selected_dependency() {
+        let (options, mut report) = fixture();
+        let pattern = "/results/0/extra/sca_info/dependency_match/dependency_pattern";
+        report.pointer_mut(pattern).unwrap()["package"] = json!("Fixture_Marker");
+        assert_eq!(
+            replay(&report, &options)["reachability"],
+            "provider_reported_reachable"
+        );
+        for package in [json!("other-package"), json!(""), Value::Null] {
+            report.pointer_mut(pattern).unwrap()["package"] = package;
+            let result = replay(&report, &options);
+            assert_eq!(result["reason"], "unconfirmed_dependency_pattern");
+            assert_eq!(
+                result["matches"][0]["evidence"],
+                "unconfirmed_dependency_pattern"
+            );
+        }
     }
 
     #[test]

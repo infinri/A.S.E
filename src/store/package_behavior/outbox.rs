@@ -3,7 +3,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::QueryBuilder;
 
-use super::{AdvisoryStore, Config, MatchCache, assess};
+use super::{
+    AdvisoryStore, Config, MatchCache, assess, eligible_deployment, exact_release, registry_key,
+    release_digest,
+};
 use crate::store::notifications::{
     DeliveryLease, LEASE_SECONDS, MAX_ATTEMPTS, push_due_filter, validate_timestamp,
 };
@@ -184,18 +187,29 @@ fn claim_update<'a, DB: sqlx::Database>(
     routes: &[(&'a str, &'a str)],
     at: i64,
     binary_owner: bool,
+    eligible: bool,
 ) -> QueryBuilder<DB>
 where
     i32: sqlx::Encode<'static, DB> + sqlx::Type<DB>,
     i64: sqlx::Encode<'static, DB> + sqlx::Type<DB>,
     &'a str: sqlx::Encode<'a, DB> + sqlx::Type<DB>,
 {
-    let mut update = QueryBuilder::new(
-        "UPDATE package_behavior_deliveries SET state = 'leased', attempts = attempts + 1,
-         next_attempt_at = NULL, lease_expires_at = ",
-    );
+    let mut update = if eligible {
+        let mut update = QueryBuilder::new(
+            "UPDATE package_behavior_deliveries SET state = 'leased', attempts = attempts + 1,
+             next_attempt_at = NULL, lease_expires_at = ",
+        );
+        update.push_bind(at + LEASE_SECONDS);
+        update
+    } else {
+        let mut update = QueryBuilder::new(
+            "UPDATE package_behavior_deliveries SET state = 'failed', next_attempt_at = NULL,
+             lease_expires_at = NULL, last_outcome = 'ineligible_dependency_scope', finished_at = ",
+        );
+        update.push_bind(at);
+        update
+    };
     update
-        .push_bind(at + LEASE_SECONDS)
         .push(" WHERE id = ")
         .push_bind(id)
         .push(" AND attempts = ")
@@ -215,6 +229,7 @@ pub(crate) async fn claim(
         id: i64,
         evidence_id: i64,
         target_id: i64,
+        observation_id: i64,
         destination: String,
         idempotency_key: String,
         attempts: i32,
@@ -237,40 +252,76 @@ pub(crate) async fn claim(
             return Ok(None);
         }
         let binary_owner = matches!(store, AdvisoryStore::Mysql(_));
-        let mut select = QueryBuilder::new(
-            "SELECT id,evidence_id,target_id,destination,idempotency_key,attempts
-                 FROM package_behavior_deliveries WHERE ",
-        );
-        push_claim_filter(&mut select, authorized_routes, at, binary_owner);
-        select.push(" ORDER BY COALESCE(next_attempt_at,lease_expires_at),id LIMIT 1");
-        let Some(candidate) = select
-            .build_query_as::<Candidate>()
-            .fetch_optional(&db.pool)
-            .await?
-        else {
-            return Ok(None);
+        let context_column = if binary_owner {
+            "CONVERT(o.context USING utf8mb4) AS context"
+        } else {
+            "o.context"
         };
-        let changed = claim_update(
-            candidate.id,
-            candidate.attempts,
-            authorized_routes,
-            at,
-            binary_owner,
-        )
-        .build()
-        .execute(&db.pool)
-        .await?
-        .rows_affected();
-        (changed == 1).then(|| DeliveryLease {
-            id: candidate.id,
-            destination: candidate.destination,
-            evaluation_id: candidate.evidence_id,
-            target_id: candidate.target_id,
-            attempt: candidate.attempts + 1,
-            expires_at: at + LEASE_SECONDS,
-            idempotency_key: candidate.idempotency_key,
-            urgent_priority: Some(1),
-        })
+        let cache = MatchCache::default();
+        for _ in 0..100 {
+            use sqlx::Row;
+            let mut select = QueryBuilder::new(
+                "SELECT id,evidence_id,target_id,observation_id,destination,idempotency_key,attempts
+                     FROM package_behavior_deliveries WHERE ",
+            );
+            push_claim_filter(&mut select, authorized_routes, at, binary_owner);
+            select.push(" ORDER BY COALESCE(next_attempt_at,lease_expires_at),id LIMIT 1");
+            let Some(candidate) = select
+                .build_query_as::<Candidate>()
+                .fetch_optional(&db.pool)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let mut scope = QueryBuilder::new("SELECT e.purl,i.digest,i.raw,");
+            scope.push(context_column).push(
+                " FROM inventory_observations o JOIN inventory_snapshots i ON i.id = o.snapshot_id
+                JOIN package_behavior_evidence e ON e.id = ",
+            );
+            scope
+                .push_bind(candidate.evidence_id)
+                .push(" WHERE o.id = ")
+                .push_bind(candidate.observation_id);
+            let Some(row) = scope.build().fetch_optional(&db.pool).await? else {
+                continue;
+            };
+            let package = exact_release(row.try_get("purl")?)?;
+            let key = registry_key(&package);
+            let digest: &[u8] = row.try_get("digest")?;
+            let digest = digest.try_into().context("invalid inventory digest")?;
+            let context = row.try_get("context")?;
+            let eligible = cache
+                .scope((release_digest(&key)?, digest), &key, row.try_get("raw")?)?
+                .is_some_and(|usage| {
+                    eligible_deployment(context, usage.scope, usage.applicability)
+                });
+            let changed = claim_update(
+                candidate.id,
+                candidate.attempts,
+                authorized_routes,
+                at,
+                binary_owner,
+                eligible,
+            )
+            .build()
+            .execute(&db.pool)
+            .await?
+            .rows_affected();
+            if changed == 1 && eligible {
+                return Ok(Some(DeliveryLease {
+                    id: candidate.id,
+                    destination: candidate.destination,
+                    evaluation_id: candidate.evidence_id,
+                    target_id: candidate.target_id,
+                    attempt: candidate.attempts + 1,
+                    expires_at: at + LEASE_SECONDS,
+                    idempotency_key: candidate.idempotency_key,
+                    urgent_priority: Some(1),
+                    remediation_id: None,
+                }));
+            }
+        }
+        None
     }))
 }
 
@@ -289,7 +340,7 @@ mod tests {
         let snapshot = store
             .import_inventory(
                 target.id,
-                b"inventory",
+                br#"{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"components":[{"type":"library","name":"example","version":"1","purl":"pkg:cargo/example@1"}]}"#,
                 1,
                 InventoryOrigin::Import,
                 InventoryContext::Deployed,
@@ -313,7 +364,7 @@ mod tests {
         .await?;
 
         let routes = [("original", "ops")];
-        let mut changed_owner = claim_update::<sqlx::Sqlite>(1, 0, &routes, 2, false);
+        let mut changed_owner = claim_update::<sqlx::Sqlite>(1, 0, &routes, 2, false, true);
         store.assign_owner(target.id, "new-owner").await?;
         assert_eq!(
             changed_owner
@@ -325,7 +376,7 @@ mod tests {
         );
 
         store.assign_owner(target.id, "original").await?;
-        let mut dismissed = claim_update::<sqlx::Sqlite>(1, 0, &routes, 2, false);
+        let mut dismissed = claim_update::<sqlx::Sqlite>(1, 0, &routes, 2, false, true);
         sqlx::query(
             "INSERT INTO package_behavior_events
              (evidence_id,recorded_at,principal,action,reason)
@@ -349,11 +400,42 @@ mod tests {
         )
         .execute(&store.pool)
         .await?;
+        let excluded_target = store
+            .add_target("test dependency", "test", Some("original"))
+            .await?;
+        let excluded_snapshot = store
+            .import_inventory(
+                excluded_target.id,
+                br#"{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"components":[{"type":"library","name":"example","version":"1","purl":"pkg:cargo/example@1","scope":"excluded"}]}"#,
+                1,
+                InventoryOrigin::Import,
+                InventoryContext::Deployed,
+            )
+            .await?;
+        sqlx::query(
+            "INSERT INTO package_behavior_deliveries
+             (evidence_id,target_id,observation_id,requires_review,destination,queued_at,next_attempt_at)
+             VALUES (1,?,?,0,'ops',0,0)",
+        )
+        .bind(excluded_target.id)
+        .bind(excluded_snapshot.provenance.id)
+        .execute(&store.pool)
+        .await?;
         let lease = claim((&store).into(), &routes, 3)
             .await?
             .context("expected an eligible delivery after reopening")?;
         assert_eq!(lease.attempt, 1);
         assert_eq!(lease.target_id, target.id);
+        let suppressed = sqlx::query_as::<_, (String, i32, String)>(
+            "SELECT state,attempts,last_outcome FROM package_behavior_deliveries WHERE target_id = ?",
+        )
+        .bind(excluded_target.id)
+        .fetch_one(&store.pool)
+        .await?;
+        assert_eq!(
+            suppressed,
+            ("failed".into(), 0, "ineligible_dependency_scope".into())
+        );
         Ok(())
     }
 }

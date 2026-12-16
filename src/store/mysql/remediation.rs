@@ -1,12 +1,14 @@
 use anyhow::{Context, Result, ensure};
 use sqlx::{MySql, MySqlConnection, QueryBuilder, Transaction};
 
+use crate::config::NotificationRoutes;
+
 use super::{MysqlInventory, lock_target};
 use crate::store::{
     StoredScan,
     remediation::{
-        MYSQL_ACTIVE_SQL, MYSQL_CANDIDATE_SQL, RemediationCandidate, can_reopen, regressed_matches,
-        remediation_insert_sql,
+        MYSQL_ACTIVE_SQL, MYSQL_CANDIDATE_SQL, RemediationCandidate, RemediationProof, can_reopen,
+        regressed_matches, remediation_insert_sql,
     },
 };
 
@@ -28,18 +30,16 @@ impl MysqlInventory {
         &self,
         candidate: &RemediationCandidate,
         scan: &StoredScan,
-        key: &str,
-        advisory_modified: &str,
-        fixed_purls: &[u8],
-        checked_grype: Option<i64>,
+        proof: RemediationProof<'_>,
+        routes: &NotificationRoutes,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await?;
         lock_target(&mut transaction, candidate.target_id).await?;
         let written = sqlx::query(remediation_insert_sql!(mysql))
-            .bind(key)
-            .bind(advisory_modified)
-            .bind(fixed_purls)
-            .bind(checked_grype)
+            .bind(proof.package_key)
+            .bind(proof.advisory_modified)
+            .bind(proof.fixed_purls)
+            .bind(proof.checked_grype)
             .bind(candidate.target_id)
             .bind(candidate.id)
             .bind(candidate.affected_evaluation)
@@ -54,6 +54,7 @@ impl MysqlInventory {
         );
         let id = i64::try_from(written.last_insert_id())
             .context("remediation ID exceeds database range")?;
+        super::notifications::queue_remediation(&mut transaction, candidate, id, routes).await?;
         transaction.commit().await?;
         Ok(id)
     }
@@ -63,7 +64,7 @@ crate::store::remediation::reopen_episodes!(
     MySql,
     MYSQL_ACTIVE_SQL,
     as_bytes,
-    "history.package_key, CONVERT(occurrence.advisory_id USING utf8mb4)",
+    "CONVERT(occurrence.purl USING utf8mb4), CONVERT(occurrence.advisory_id USING utf8mb4)",
     "?",
     "?"
 );
@@ -72,7 +73,7 @@ async fn reopen_episode(
     connection: &mut MySqlConnection,
     id: i64,
     evaluation: i64,
-    purls: &[&str],
+    regressions: &[(&str, &str)],
 ) -> Result<()> {
     sqlx::query("UPDATE advisory_remediations SET reopened_evaluation_id = ? WHERE id = ?")
         .bind(evaluation)
@@ -87,7 +88,7 @@ async fn reopen_episode(
     .bind(id)
     .execute(&mut *connection)
     .await?;
-    for chunk in purls.chunks(500) {
+    for chunk in regressions.chunks(500) {
         let mut query = QueryBuilder::<MySql>::new(
             "DELETE watermark FROM notification_watermarks AS watermark
              JOIN advisory_occurrences AS observed ON observed.id = watermark.occurrence_id
@@ -96,12 +97,18 @@ async fn reopen_episode(
         query.push_bind(id).push(
             " JOIN advisory_occurrences AS previous ON previous.id = history.occurrence_id
               WHERE observed.target_id = previous.target_id AND observed.provider = previous.provider
-                 AND observed.advisory_id = previous.advisory_id AND observed.last_match_evaluation_id = ",
+                 AND observed.last_match_evaluation_id = ",
         );
-        query.push_bind(evaluation).push(" AND observed.purl IN (");
+        query
+            .push_bind(evaluation)
+            .push(" AND (observed.advisory_id, observed.purl) IN (");
         let mut args = query.separated(", ");
-        for purl in chunk {
-            args.push_bind(purl.as_bytes());
+        for (advisory, purl) in chunk {
+            args.push("(")
+                .push_bind_unseparated(advisory.as_bytes())
+                .push_unseparated(", ")
+                .push_bind_unseparated(purl.as_bytes())
+                .push_unseparated(")");
         }
         args.push_unseparated(")");
         query.build().execute(&mut *connection).await?;
@@ -117,7 +124,7 @@ mod tests {
     async fn test_remediation(url_env: &str, ca_env: &str) -> Result<()> {
         let ca = std::env::var_os(ca_env).map(std::path::PathBuf::from);
         let store = MysqlInventory::open(url_env, ca.as_deref()).await?;
-        exercise_remediation!(&store, "?")
+        exercise_remediation!(&store, "?", MysqlInventory::open(url_env, ca.as_deref()))
     }
 
     #[tokio::test]

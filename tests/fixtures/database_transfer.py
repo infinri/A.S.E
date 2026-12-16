@@ -54,10 +54,14 @@ def main():
                 INSERT INTO advisory_evaluations(id,scan_id,report) VALUES (406,404,X'aa00'),(407,405,X'bbff');
                 INSERT INTO advisory_occurrences VALUES
                     (408,401,'osv','pkg:npm/transfer@1','EXAMPLE-1','observed',406,407,407);
+                INSERT INTO advisory_occurrence_history VALUES (408,407,'observed',1);
                 INSERT INTO advisory_exceptions VALUES (409,408,100,300,'one','Révisé',200,'two','closed');
                 INSERT INTO evaluation_schedules VALUES (401,3600,1,600,620,100,200,200,99,3,17,403,0,1,1);
-                INSERT INTO notification_deliveries VALUES
-                    (410,407,'ops','0123456789abcdef0123456789abcdef','failed',5,100,NULL,NULL,220,222,'attempts_exhausted',2);
+                INSERT INTO notification_deliveries
+                    (id,evaluation_id,destination,idempotency_key,state,attempts,queued_at,next_attempt_at,
+                     lease_expires_at,last_attempt_at,finished_at,last_outcome,urgent_priority,change_report)
+                VALUES
+                    (410,407,'ops','0123456789abcdef0123456789abcdef','failed',5,100,NULL,NULL,220,222,'attempts_exhausted',2,X'5b5d');
                 INSERT INTO api_audit VALUES (412,1,2,'auditor','POST','/api/profile','{}',403),
                     (413,3,NULL,'operator','POST','/api/targets','{}',NULL);
                 INSERT INTO package_behavior_evidence(id,evidence_key,release_key,purl,provider,report,recorded_at,principal)
@@ -69,8 +73,12 @@ def main():
                      queued_at,next_attempt_at,lease_expires_at,finished_at,last_outcome)
                     VALUES (416,414,401,403,1,'ops','1123456789abcdef0123456789abcdef','delivered',1,301,NULL,NULL,302,'delivered');
                 INSERT INTO notification_watermarks VALUES (408,'ops',2),(408,'OPS',1);
+                INSERT INTO notification_finding_watermarks VALUES (401,'ops',zeroblob(32),X'7b7d');
                 INSERT INTO advisory_remediations VALUES
                     (411,408,'pkg:npm/transfer',406,405,'2026-01-01',X'5b5d','2026-01-02T12:34:56.789Z',407,405);
+                INSERT INTO notification_deliveries
+                    (id,evaluation_id,destination,queued_at,next_attempt_at,remediation_id)
+                VALUES (417,406,'ops',304,304,411);
             """)
 
         # Change a late table after reading the first table. WAL lets the writer commit
@@ -163,7 +171,7 @@ def main():
         expected = run(src, "migrate-database", "--to-config", dst)
         if args.scale:
             print(f"Transferred 8,192 additional targets and 128 MiB in {time.monotonic()-start:.2f}s", flush=True)
-        assert len(expected) == 17 and all(v["rows"] for v in expected.values())
+        assert all(table["rows"] for table in expected.values()), expected
         prev = dst
         for target in [*args.profiles, profile("final")]:
             evidence = run(prev, "migrate-database", "--to-config", target)

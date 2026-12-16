@@ -71,30 +71,30 @@ Check that the first attempt reports `succeeded` and includes a Grype evaluation
 
 ## 3. Open the dashboard
 
-Open another terminal, make the executable available there, and select the same configuration file using its absolute path. Generate a random secret of at least 32 letters and digits with a password manager. Save it there and enter it at the hidden prompt below. Anyone with this token can act as the local operator.
+Open another terminal, make the executable available there, and select the same configuration file using its absolute path. Set the browser authentication database to a separate file in the private A.S.E. data directory. Create the first administrator at the local password prompt.
 
-For Bash on Ubuntu or macOS (if you use another shell, type `bash` first):
+On Ubuntu or macOS:
 
-```bash
-export ASE_CONFIG="/absolute/path/to/ase.toml"
-read -rs -p "A.S.E. operator token: " ASE_API_TOKEN
-printf '\n'
-export ASE_API_TOKEN
+```sh
+export ASE_CONFIG="$HOME/ase-data/ase.toml"
+export ASE_BROWSER_AUTH_DB="$HOME/ase-data/browser-auth.db"
+ase auth init --username admin
 ase serve
-unset ASE_API_TOKEN
 ```
 
 For Windows PowerShell:
 
 ```powershell
-$env:ASE_CONFIG = 'C:\path\to\ase.toml'
-$secret = Read-Host 'A.S.E. operator token' -AsSecureString
-$env:ASE_API_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
+$data = Join-Path $env:USERPROFILE 'ase-data'
+$env:ASE_CONFIG = Join-Path $data 'ase.toml'
+$env:ASE_BROWSER_AUTH_DB = Join-Path $data 'browser-auth.db'
+ase.exe auth init --username admin
 ase.exe serve
-Remove-Item Env:ASE_API_TOKEN
 ```
 
-Open the local address printed by A.S.E. in a browser on the same computer. Paste the token into the password field and select **Connect**. Look for your registered target and its operational health. **Disconnect** clears the browser session. Ctrl+C in this terminal stops the dashboard. Keep the dashboard on the local interface.
+Open the address printed by A.S.E. in a browser on the same computer. Enter `admin` and the password you chose. Select **Remember me on this device** on a trusted personal device to resume the session after closing the browser. Use **Account security** to change your password and **Sign out** to end the session. To recover access, an administrator with access to the host can run `ase auth reset-password --username admin` with the same browser authentication database configured.
+
+Look for your registered target and its operational health. Ctrl+C in the terminal stops the dashboard. Keep the dashboard on the local interface. For external API clients, use **System → Configuration → API tokens** to manage scoped read-only project tokens. See [dashboard operations](rebuild/monitoring.md) for instance-level automation credentials and hosted sign-in.
 
 The inventory below came from scanning a demonstration application’s package lockfile with the pinned local providers. The file entry has no package identifier, so its coverage stays unknown.
 
@@ -123,6 +123,8 @@ Review the inventory, coverage and health before acting. A.S.E. does not automat
 
 Stop the foreground worker and dashboard with Ctrl+C in their respective terminals. If you enabled a background worker, stop it too. For SQLite, close every process using the database before copying the complete private data directory, including the profile, database and any SQLite sidecar files, to protected backup storage. Keep the verified executable or archive, provider binaries, catalog and any externally stored credentials available separately. For a server database, ask its administrator to follow the [native backup and restore procedure](rebuild/server-backup.md).
 
+Keep the browser authentication database and its SQLite sidecar files in protected backups, including when monitoring data uses a server database. Backups can contain active sessions and password verifiers.
+
 To check a SQLite backup, copy the entire backup to a **new** private directory. In the restored profile, check that the database path points to the restored database and update any absolute provider and cache paths that moved. Run `ase --config /absolute/path/to/restored/ase.toml doctor` and `ase --config /absolute/path/to/restored/ase.toml targets`. Compare your target list with the original before starting a worker. The saved inventory, settings and any findings are sensitive. Retain the original until recovery has been checked.
 
 For a foreground-only installation, close both processes and remove the extracted installation directory after verifying the backup. If you installed a background worker, [remove its registration first](rebuild/monitoring.md#remove-a-background-worker). Remove the A.S.E. data directory only if you intend to discard its local state. Keep monitored applications, shared provider caches, server databases and the verified backup.
@@ -134,8 +136,9 @@ For a foreground-only installation, close both processes and remove the extracte
 ## Optional Linux Docker Compose setup
 
 The source checkout includes a Linux Docker Compose stack for the standalone
-worker and loopback dashboard. Use a dedicated local directory for state and
-mount only a trusted project directory. The dashboard shares the Linux host's
+worker and loopback dashboard. On a local Docker host with Python 3, the
+`ase-compose` launcher accepts host paths and mounts each added project
+read-only. The dashboard shares the Linux host's
 network namespace so A.S.E. can keep its existing IPv4 loopback binding.
 
 From a reviewed checkout, as a non-root operator:
@@ -144,17 +147,28 @@ From a reviewed checkout, as a non-root operator:
 export ASE_UID="$(id -u)" ASE_GID="$(id -g)"
 export ASE_STATE_DIR="$PWD/ase-compose-state"
 export ASE_TARGET_DIR="/absolute/path/to/trusted/project"
-export ASE_TOKEN_FILE="$PWD/ase-compose-token.env"
+export ASE_COMPOSE_MOUNTS="$HOME/.config/ase/compose-targets.json"
+install -d -m 700 "$(dirname "$ASE_COMPOSE_MOUNTS")"
+test -f "$ASE_COMPOSE_MOUNTS" || (umask 077; set -C; printf '{}\n' > "$ASE_COMPOSE_MOUNTS")
+export COMPOSE_FILE="$PWD/compose.yaml:$ASE_COMPOSE_MOUNTS"
 install -d -m 700 "$ASE_STATE_DIR"
-(umask 077; set -C; openssl rand -hex 32 > "$ASE_TOKEN_FILE")
 docker compose up -d --build
-docker compose exec worker ase add /targets --owner platform --monitor-local
-docker compose exec worker ase doctor
+docker compose run --rm --no-deps --entrypoint ase dashboard auth init --username admin
+bin/ase-compose add /absolute/path/to/trusted/project --owner platform --monitor-local
+bin/ase-compose add /absolute/path/to/another/project --owner platform --monitor-local
+bin/ase-compose doctor
 ```
 
+Keep `ASE_COMPOSE_MOUNTS` outside the state directory and the projects you
+mount. Use a separate mounts file per deployment. Keep it in `COMPOSE_FILE`
+when managing or restarting the stack. When a project needs a new mount,
+the launcher recreates the worker before registering the target.
+
 The first startup downloads verified providers and the vulnerability catalog.
-Use `docker compose logs setup worker` to check startup. Open
-`http://127.0.0.1:8787` and enter the operator token from the file. Keep the
-token private. Use `ASE_PORT` if port 8787 is already in use. On later starts,
-Compose reuses the profile and database. Stop the stack before taking and
-verifying a SQLite backup.
+Use `docker compose logs setup worker` to check startup. The `auth init`
+command prompts for your new administrator password. Open
+`http://127.0.0.1:8787` and sign in as `admin`. To enable a separate
+instance-level bearer for API consumers, set `ASE_TOKEN_FILE` to a private
+file containing the credential before starting the stack. Use `ASE_PORT` if port 8787 is already in
+use. On later starts, Compose reuses the profile and both databases. Stop
+the stack before taking and verifying a SQLite backup.

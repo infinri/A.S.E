@@ -139,7 +139,8 @@ impl PostgresInventory {
                  FROM unnest($4::text[], $5::text[], $6::text[]) AS matched(purl, advisory, state)
                  ON CONFLICT (target_id, provider, purl, advisory_id) DO UPDATE SET
                      state = excluded.state, last_match_evaluation_id = excluded.last_match_evaluation_id,
-                     state_evaluation_id = excluded.state_evaluation_id",
+                     state_evaluation_id = CASE WHEN advisory_occurrences.state <> excluded.state
+                         THEN excluded.state_evaluation_id ELSE advisory_occurrences.state_evaluation_id END",
             )
             .bind(target).bind(&scan.provider).bind(id).bind(names).bind(advisories).bind(states)
             .execute(&mut *transaction).await?;
@@ -157,10 +158,20 @@ impl PostgresInventory {
             .execute(&mut *transaction)
             .await?;
         }
-        super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
+        crate::store::lifecycle::record_occurrence_history!(&mut transaction, id, "$1");
+        let reopened =
+            super::remediation::reopen(&mut transaction, target, scan, id, &evidence).await?;
         if let Some(routing) = evidence.routing() {
-            super::notifications::route_evaluation(&mut transaction, target, id, routing).await?;
+            super::notifications::route_evaluation(
+                &mut transaction,
+                target,
+                id,
+                routing,
+                &reopened,
+            )
+            .await?;
         }
+        crate::store::lifecycle::finish_scheduled_publication!(&mut transaction, lease);
         transaction.commit().await?;
         Ok(id)
     }

@@ -6,12 +6,17 @@ use packageurl::PackageUrl;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::config::NotificationRoutes;
 use crate::correlation::versioned_purl;
 use crate::grype;
 use crate::grype_remediation::{read_report, require_current_catalog};
 use crate::osv::{self, FixedAdvisory};
 use crate::providers::{AdvisoryProvider, Finding, is_cross_provider_id};
-use crate::store::{StoredScan, advisory::AdvisoryStore, remediation::RemediationCandidate};
+use crate::store::{
+    StoredScan,
+    advisory::AdvisoryStore,
+    remediation::{RemediationCandidate, RemediationProof},
+};
 
 #[derive(Deserialize)]
 struct ScanEvidence {
@@ -28,12 +33,8 @@ struct Matches {
 pub fn package_key(purl: &PackageUrl<'_>) -> String {
     // Length-prefix the namespace to keep package identities unambiguous.
     let namespace = purl.namespace().unwrap_or_default();
-    format!(
-        "{}:{}:{namespace}{}",
-        purl.ty(),
-        namespace.len(),
-        purl.name()
-    )
+    let name = crate::inventory::registry_name(purl.ty(), purl.name());
+    format!("{}:{}:{namespace}{name}", purl.ty(), namespace.len())
 }
 
 pub(crate) async fn verify(
@@ -42,6 +43,7 @@ pub(crate) async fn verify(
     occurrence: i64,
     provider: &str,
     require_grype_check: bool,
+    routes: &NotificationRoutes,
 ) -> Result<Value> {
     let candidate = store.remediation_candidate(target, occurrence).await?;
     ensure!(
@@ -60,7 +62,7 @@ pub(crate) async fn verify(
         "scan a newer deployed inventory observation before verifying a fix"
     );
     if provider == crate::grype::NAME {
-        return crate::grype_remediation::verify(store, &candidate, &scan, occurrence).await;
+        return crate::grype_remediation::verify(store, &candidate, &scan, routes).await;
     }
     let grype_scan = if require_grype_check {
         let grype_scan = store
@@ -95,13 +97,16 @@ pub(crate) async fn verify(
         })
         .transpose()?;
     let id = store
-        .record_remediation_with_check(
+        .record_remediation(
             &candidate,
             &scan,
-            &package_key,
-            &advisory.modified,
-            &serde_json::to_vec(&fixed)?,
-            checked_grype,
+            RemediationProof {
+                package_key: &package_key,
+                advisory_modified: &advisory.modified,
+                fixed_purls: &serde_json::to_vec(&fixed)?,
+                checked_grype,
+            },
+            routes,
         )
         .await?;
     let mut result = json!({
@@ -265,6 +270,34 @@ mod tests {
             .fixed
             .insert("pkg:npm/other".into(), ["1.1.0".into()].into());
         assert!(prove(&candidate, &evidence, &advisory).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_fixed_registry_selectors_with_equivalent_spelling() -> Result<()> {
+        let mut candidate = RemediationCandidate::fixture();
+        candidate.purl = "pkg:nuget/Fixture.Library@1.0.0".into();
+        let advisory = osv::parse_fixed_advisory(
+            "FIXTURE-1",
+            &serde_json::to_vec(&json!({
+                "id":"FIXTURE-1", "modified":"2026-12-04T00:00:00Z",
+                "affected":[{"package":{"ecosystem":"NuGet","name":"Fixture.Library"},
+                    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.1.0"}]}]}]
+            }))?,
+        )?;
+        let evidence = ScanEvidence {
+            status: "queried".into(),
+            queried_purls: vec!["pkg:nuget/fixture.library@1.1.0".into()],
+            provider_report: Matches { findings: vec![] },
+        };
+        assert_eq!(
+            prove(&candidate, &evidence, &advisory)?.1,
+            ["pkg:nuget/fixture.library@1.1.0"]
+        );
+        assert_eq!(
+            package_key(&"pkg:pypi/fixture.lib@1.0.0".parse()?),
+            package_key(&"pkg:pypi/fixture_lib@1.1.0".parse()?)
+        );
         Ok(())
     }
 

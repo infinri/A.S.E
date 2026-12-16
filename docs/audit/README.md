@@ -1,5 +1,7 @@
 # A.S.E. production engineering audit
 
+[Scanner and intelligence interoperability audit](interoperability.md) · [External application product qualification](product-capability.md)
+
 ## Executive summary
 
 The review started at master commit `12cb3f9894cb9baba5d24d6fea7020cb6732bd91`, which matched the remote master ref. The initial inventory covered 303 tracked files: 178 production and operational inputs, 61 supporting files and 64 exclusions. Release packaging and operator-facing evidence collectors live under `qualification/` and are included. Dedicated qualification programs, fixture builders, benchmarks and regression tests are excluded from cleanup.

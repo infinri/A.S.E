@@ -7,6 +7,8 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import re
+import socket
 import secrets
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 import ssl
@@ -47,8 +49,10 @@ p1 = ["ops"]
 
 
 @contextmanager
-def local_https_fixture(root, env, hostname, handler):
+def local_https_fixture(root, env, hostname, handler, direct=False):
     # CONNECT tunnels terminate at this disposable fixture. Nothing is forwarded.
+    hostnames = (hostname,) if isinstance(hostname, str) else tuple(hostname)
+    assert hostnames
     ca, key = root / "fixture-ca.pem", root / "fixture-ca.key"
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -57,11 +61,12 @@ def local_https_fixture(root, env, hostname, handler):
     )
     cert, leaf_key, request = root / "webhook.pem", root / "webhook.key", root / "webhook.csr"
     subprocess.run(
-        ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={hostname}",
+        ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={hostnames[0]}",
          "-keyout", leaf_key, "-out", request], check=True, capture_output=True,
     )
     extensions = root / "webhook.extensions"
-    extensions.write_text(f"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{hostname}\n")
+    names = ",".join(f"DNS:{name}" for name in hostnames)
+    extensions.write_text(f"extendedKeyUsage=serverAuth\nsubjectAltName={names}\n")
     subprocess.run(
         ["openssl", "x509", "-req", "-in", request, "-CA", ca, "-CAkey", key, "-CAcreateserial",
          "-out", cert, "-days", "1", "-extfile", extensions], check=True, capture_output=True,
@@ -69,11 +74,26 @@ def local_https_fixture(root, env, hostname, handler):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, leaf_key)
 
+    if direct:
+        assert all(socket.gethostbyname(name) == "127.0.0.1" for name in hostnames)
+        from http.server import ThreadingHTTPServer
+        with ThreadingHTTPServer(("127.0.0.1", 443), handler) as server:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            env.update(SSL_CERT_FILE=str(ca), NO_PROXY="*", no_proxy="*")
+            try:
+                yield
+            finally:
+                server.shutdown()
+                worker.join()
+        return
+
     class Tunnel(BaseRequestHandler):
         def handle(self):
             with self.request.makefile("rb", buffering=0) as stream:
                 header = stream.readline(8192)
-                assert header.startswith(f"CONNECT {hostname}:443 HTTP/".encode())
+                assert any(header.startswith(f"CONNECT {name}:443 HTTP/".encode()) for name in hostnames)
                 for _ in range(32):
                     if stream.readline(8192) == b"\r\n":
                         break
@@ -98,7 +118,7 @@ def local_https_fixture(root, env, hostname, handler):
 
 
 @contextmanager
-def local_webhook(root, env):
+def local_webhook(root, env, slack=False):
     receipts = []
 
     class Webhook(BaseHTTPRequestHandler):
@@ -109,15 +129,20 @@ def local_webhook(root, env):
             assert self.path == "/behavior"
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             receipts.append((self.headers["Idempotency-Key"], body))
-            self.send_response(204)
+            self.send_response(200 if slack else 204)
+            if slack:
+                self.send_header("Content-Length", "2")
             self.end_headers()
+            if slack:
+                self.wfile.write(b"ok")
 
-    env["ASE_BEHAVIOR_FIXTURE_WEBHOOK"] = "https://audit.test/behavior"
-    with local_https_fixture(root, env, "audit.test", Webhook):
+    host = "hooks.slack.com" if slack else "audit.test"
+    env["ASE_BEHAVIOR_FIXTURE_WEBHOOK"] = f"https://{host}/behavior"
+    with local_https_fixture(root, env, host, Webhook, direct=slack):
         yield receipts
 
 
-def exercise_dashboard(url, operator, guarddog, executable):
+def exercise_dashboard(url, password, guarddog, executable, slack_url=None, outputs=None):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
@@ -125,9 +150,23 @@ def exercise_dashboard(url, operator, guarddog, executable):
         try:
             page = browser.new_page()
             page.goto(url)
-            page.get_by_label("API token").fill(operator)
-            page.get_by_role("button", name="Connect").click()
-            page.get_by_text("Package behavior reviews", exact=True).click()
+            login = page.locator("#login")
+            login.get_by_label("Username or email").fill("fixture-operator")
+            login.get_by_label("Password", exact=True).fill(password)
+            with page.expect_response(lambda response: response.url.endswith("/api/auth/login")) as signed_in:
+                login.get_by_role("button", name="Sign in", exact=True).click()
+            assert signed_in.value.status == 204, (signed_in.value.status, page.locator("#status").inner_text())
+            page.locator("#workspace").wait_for()
+            if slack_url:
+                page.goto(slack_url)
+                expect(page.get_by_role("heading", name=PURL, exact=True)).to_be_visible()
+                page.screenshot(path=outputs / "dashboard.png", full_page=True)
+                page.get_by_role("button", name="Sign out", exact=True).click()
+                expect(page.get_by_role("heading", name=PURL, exact=True)).to_have_count(0)
+                return
+            page.get_by_role("link", name="Evidence", exact=True).click()
+            if not page.locator("#behaviorControls").evaluate("(control) => control.open"):
+                page.get_by_text("Package behavior reviews", exact=True).click()
             page.get_by_label("Exact package URL").fill(PURL)
             page.get_by_label("Provider JSON receipt").set_input_files(str(guarddog))
             page.get_by_role("button", name="Import evidence").click()
@@ -137,34 +176,61 @@ def exercise_dashboard(url, operator, guarddog, executable):
             page.get_by_role("button", name="Record decision").click()
             expect(page.get_by_role("cell", name="dashboard review contract")).to_be_visible()
             expect(page.get_by_role("cell", name="dismissed", exact=True)).to_be_visible()
-            page.get_by_role("button", name="Disconnect").click()
+            page.get_by_role("button", name="Sign out", exact=True).click()
             expect(page.get_by_role("heading", name=PURL, exact=True)).to_have_count(0)
         finally:
             browser.close()
 
 
-def exercise(binary, root, database, transport, dashboard, browser_executable):
+def exercise(binary, root, database, transport, dashboard, browser_executable, slack_outputs=None):
     profile = root / "behavior.toml"
-    profile.write_text(database + ROUTES, encoding="utf-8")
+    routes = ROUTES
+    port = "0"
+    if slack_outputs:
+        port = "18789"
+        routes = routes.replace('provider = "webhook"', 'provider = "slack"\ndashboard_base_url = "http://127.0.0.1:18789/"')
+        routes = routes.replace('allowed_host = "audit.test"', 'allowed_host = "hooks.slack.com"')
+    profile.write_text(database + routes, encoding="utf-8")
     operator, auditor = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     environment = dict(os.environ, ASE_API_TOKEN=operator, ASE_AUDITOR_TOKEN=auditor)
     command = [binary, "--config", profile]
+    if dashboard:
+        password = secrets.token_urlsafe(30)
+        environment["ASE_BROWSER_AUTH_DB"] = str(root / "browser-auth.db")
+        subprocess.run(command + ["auth", "init", "--username", "fixture-operator"], cwd=root,
+                       env=environment, input=password + "\n", text=True,
+                       capture_output=True, check=True, timeout=30)
 
     def run(*args):
         result = subprocess.run(command + list(args), cwd=root, env=environment,
                                 capture_output=True, timeout=30)
-        assert result.returncode == 0, (args, result.stderr.decode())
+        assert result.returncode == 0, (args, result.stderr.decode(), result.stdout.decode())
         return json.loads(result.stdout)
 
     def behavior(*args):
         return run("package-behavior-review", *args)
 
-    def inventory(value):
+    def inventory(value, *scopes):
         target_file = root / "inventory.json"
+        components = []
+        for index, scope in enumerate(scopes or (None,)):
+            component = {"type": "library", "name": "ase-fixture", "bom-ref": f"component-{index}",
+                         "version": value.split("@")[1].split("?")[0], "purl": value}
+            if scope == "lockfile-development":
+                component["properties"] = [
+                    {"name": "ase:lockfile:path", "value": "Pipfile.lock"},
+                    {"name": "ase:lockfile:scope", "value": "development"},
+                ]
+            elif scope == "test-fixture":
+                component["properties"] = [
+                    {"name": "syft:location:0:path", "value": "/tests/fixtures/example/Pipfile.lock"},
+                ]
+            elif scope:
+                component["scope"] = scope
+            components.append(component)
         target_file.write_text(json.dumps({
             "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
-            "components": [{"type": "library", "name": "ase-fixture",
-                            "version": value.split("@")[1].split("?")[0], "purl": value}],
+            "components": components,
         }), encoding="utf-8")
         return target_file
 
@@ -225,7 +291,12 @@ def exercise(binary, root, database, transport, dashboard, browser_executable):
     assert str(queued["deliveries"][0]["target_id"]) == deployed
 
     deliver = ("notify", "deliver", "--destination", "ops", "--allow-notification-delivery")
-    with (local_webhook(root, environment) if transport else nullcontext([])) as receipts:
+    slack_url = None
+    with (local_webhook(root, environment, bool(slack_outputs)) if transport else nullcontext([])) as receipts:
+        run("import", inventory(PURL, "test-fixture"), "--target", deployed, "--context", "deployed")
+        selected = behavior("show", *args)["correlation"]["targets"]
+        assert next(row for row in selected if str(row["target_id"]) == deployed)["applicability"] == "inactive_test_data"
+        assert behavior("queue", *args)["queued"] == 0
         run("import", inventory(PURL.replace("1.2.3", "1.2.4")), "--target", deployed, "--context", "deployed")
         assert behavior("show", *args)["correlation"]["matched_deployed_targets"] == 0
         if transport:
@@ -239,16 +310,29 @@ def exercise(binary, root, database, transport, dashboard, browser_executable):
             decide("except", "--for-seconds", "60")
             assert run(*deliver)["attempts"] == [] and not receipts
             decide("revoke")
-            assert run(*deliver)["attempts"][0]["status"] == "delivered"
+            try:
+                assert run(*deliver)["attempts"][0]["status"] == "delivered"
+            except AssertionError as error:
+                raise AssertionError(f"{len(receipts)} captured HTTP requests", error) from error
             assert run(*deliver)["attempts"] == []
             assert behavior("show", *args)["deliveries"][0]["state"] == "delivered"
             (key, payload), = receipts
-            assert len(key) == 32 and payload == {
+            assert len(key) == 32
+            if slack_outputs:
+                from slack_grype_triage import render
+                assert "Package behavior needs review" in payload["text"]
+                assert all(detail not in payload["text"] for detail in (PURL, "1.2.3", "Evidence #"))
+                slack_url = re.search(r"<([^>]+)\|View package behavior evidence>",
+                    "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section"))[1]
+                (slack_outputs / "captured-slack.json").write_text(json.dumps([payload], indent=2) + "\n")
+                render(slack_outputs, [payload], {})
+            else:
+                assert payload == {
                 "type": "ase.package_behavior.review", "schema_version": 1, "target_id": int(deployed),
                 "evidence_id": int(ident), "maliciousness": "unconfirmed", "priority": "P1",
-            }
+                }
 
-    with subprocess.Popen(command + ["serve", "--port", "0"], cwd=root, env=environment,
+    with subprocess.Popen(command + ["serve", "--port", port], cwd=root, env=environment,
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as server:
         try:
             url = server.stderr.readline().strip().removeprefix("A.S.E. dashboard listening at ")
@@ -288,7 +372,7 @@ def exercise(binary, root, database, transport, dashboard, browser_executable):
             assert b"Package behavior reviews" in request("/", operator)[1]
             assert b"showBehavior" in request("/app.js", operator)[1]
             if dashboard:
-                exercise_dashboard(url, operator, guarddog, browser_executable)
+                exercise_dashboard(url, password, guarddog, browser_executable, slack_url, slack_outputs)
             events = json.loads(request("/api/audit", auditor)[1])["events"]
             reviews = [event for event in events if event["route_template"].endswith("/review")]
             assert any(event["principal"] == "operator" and event["http_status"] == 200 for event in reviews)
@@ -296,6 +380,29 @@ def exercise(binary, root, database, transport, dashboard, browser_executable):
         finally:
             server.terminate()
             server.wait(timeout=15)
+
+    guarddog.write_text(json.dumps({**REPORT, "results": {"scope-rule": "fixture signal"}}), encoding="utf-8")
+    scoped_id = behavior(*import_args)["id"]
+    scoped_args = ("--evidence", str(scoped_id))
+    expected = {}
+    for label, scopes, scope, jobs in [
+        ("dev", ("lockfile-development",), "development_only", []),
+        ("excluded", ("excluded",), "excluded", []),
+        ("shared", ("lockfile-development", "required"), "mixed", ["ops"]),
+    ]:
+        target = run("add", f"fixture:{label}", "--owner", "team")["id"]
+        run("import", inventory(PURL, *scopes), "--target", str(target), "--context", "deployed")
+        expected[target] = (scope, jobs)
+
+    scoped = behavior("show", *scoped_args)
+    assert scoped["correlation"]["matched_targets"] == 5
+    assert scoped["correlation"]["matched_deployed_targets"] == 4
+    assert scoped["correlation"]["eligible_deployed_targets"] == 2
+    observed_scopes = {item["target_id"]: item["dependency_scope"] for item in scoped["correlation"]["targets"]}
+    observed_routes = {item["target_id"]: item["eligible_destinations"] for item in scoped["policy"]["route_preview"]}
+    assert {target: (observed_scopes[target], observed_routes[target]) for target in expected} == expected
+    assert behavior("queue", *scoped_args)["queued"] == 2
+    assert behavior("queue", *scoped_args)["queued"] == 0
 
 
 def main():
@@ -305,14 +412,16 @@ def main():
     parser.add_argument("--transport", action="store_true", help="exercise a loopback TLS webhook with OpenSSL")
     parser.add_argument("--dashboard", action="store_true", help="exercise form submission with Playwright Chromium")
     parser.add_argument("--browser-executable", type=Path, help="use a preinstalled Chromium executable")
+    parser.add_argument("--slack-outputs", type=Path, help="capture Slack delivery and test its dashboard link")
     args = parser.parse_args()
     binary = args.binary.resolve()
     profiles = [("sqlite", '[database]\npath = "behavior.db"\n')]
     profiles.extend((path.name, path.read_text(encoding="utf-8")) for path in args.profiles)
     for label, profile in profiles:
         with tempfile.TemporaryDirectory() as directory:
-            exercise(binary, Path(directory), profile, args.transport, args.dashboard, args.browser_executable)
-        print(f"{label}: package behavior provider, policy, inventory, review, queue and API contracts passed")
+            exercise(binary, Path(directory), profile, args.transport or bool(args.slack_outputs),
+                     args.dashboard or bool(args.slack_outputs), args.browser_executable, args.slack_outputs)
+        print(f"{label}: package behavior provider, scoped inventory, review, queue and API contracts passed")
 
 
 if __name__ == "__main__":

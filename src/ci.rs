@@ -61,8 +61,7 @@ async fn scan(path: &Path, revision: Oid, providers: &LocalProviders) -> Result<
     .await?;
     let (grype, digest) = providers.executable(LocalProvider::Grype, None, None)?;
     let report =
-        crate::grype::scan_cyclonedx(raw.clone(), grype, digest, providers.grype_cache(None)?)
-            .await?;
+        crate::grype::scan_sbom(raw.clone(), grype, digest, providers.grype_cache(None)?).await?;
     ensure!(
         report.coverage.inventory_components > 0,
         "unknown coverage: commit {revision} has no inventoried dependencies"

@@ -97,7 +97,7 @@ pub async fn grype_report(
     digest: &str,
     cache: &std::path::Path,
 ) -> Result<Value> {
-    let output = crate::grype::scan_cyclonedx(inventory, executable, digest, cache).await?;
+    let output = crate::grype::scan_sbom(inventory, executable, digest, cache).await?;
     Ok(json!({
         "target": snapshot.target_id, "snapshot_id": snapshot.id,
         "inventory_provenance": snapshot.provenance, "status": "provider_report",

@@ -1,4 +1,7 @@
 mod access;
+mod auth;
+mod portfolio;
+mod system;
 
 use access::{Principal, authorize, browser_headers, grants, session};
 use std::{
@@ -8,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
@@ -21,6 +24,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
@@ -32,6 +36,7 @@ use crate::{
 struct RequestConfig {
     config: Arc<Config>,
     revision: Option<String>,
+    managed_profile_protected: bool,
 }
 
 struct App {
@@ -40,9 +45,10 @@ struct App {
     cached_profile: Mutex<Option<RequestConfig>>,
     profile: Option<PathBuf>,
     database_path: Option<PathBuf>,
-    token_hash: [u8; 32],
+    token_hash: Option<[u8; 32]>,
     auditor_hash: Option<[u8; 32]>,
     operator_gateway: Option<crate::operator_gateway::OperatorGateway>,
+    browser_auth: Option<auth::BrowserAuth>,
     projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
     package_matches: package_behavior::MatchCache,
@@ -60,6 +66,7 @@ async fn current_config(app: &Shared) -> Result<RequestConfig, StatusCode> {
         return Ok(RequestConfig {
             config: app.config.clone(),
             revision: None,
+            managed_profile_protected: false,
         });
     };
     let app = app.clone();
@@ -75,13 +82,18 @@ async fn current_config(app: &Shared) -> Result<RequestConfig, StatusCode> {
         if let Some(current) = cache.as_ref()
             && current.revision.as_ref() == Some(&revision)
         {
-            return Ok(current.clone());
+            let mut current = current.clone();
+            current.managed_profile_protected = current.config.project_api.enabled
+                && crate::project_access::check_managed_profile(&path).is_ok();
+            return Ok(current);
         }
         let config = Config::parse(&bytes, &path).map_err(stored)?;
         config
             .check_database(&app.config)
             .map_err(|_| StatusCode::CONFLICT)?;
         let current = RequestConfig {
+            managed_profile_protected: config.project_api.enabled
+                && crate::project_access::check_managed_profile(&path).is_ok(),
             config: Arc::new(config),
             revision: Some(revision),
         };
@@ -115,6 +127,42 @@ struct ProfileChange {
 
 async fn update_profile(State(app): State<Shared>, Json(input): Json<ProfileChange>) -> ApiResult {
     let path = app.profile.clone().ok_or(StatusCode::CONFLICT)?;
+    if let crate::profile::Change::CreateProjectCredential {
+        name,
+        sha256,
+        targets,
+    } = &input.change
+    {
+        let digest =
+            crate::project_access::parse_digest(sha256).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+        if app
+            .token_hash
+            .is_some_and(|hash| bool::from(hash.ct_eq(&digest)))
+            || app
+                .auditor_hash
+                .is_some_and(|hash| bool::from(hash.ct_eq(&digest)))
+            || app
+                .operator_gateway
+                .as_ref()
+                .is_some_and(|gateway| gateway.matches(&digest))
+            || app
+                .projects
+                .iter()
+                .any(|project| project.name == *name || project.matches(&digest))
+        {
+            return Err(StatusCode::CONFLICT);
+        }
+        if targets.is_empty() || targets.len() > 128 || targets.iter().any(|id| *id < 1) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let registered = app.db.advisory().list_targets().await.map_err(stored)?;
+        if targets
+            .iter()
+            .any(|id| !registered.iter().any(|row| row.id == *id))
+        {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
     let command = crate::profile::ProfileEdit::Manage(input.change);
     let result = tokio::task::spawn_blocking(move || {
         crate::profile::update(&path, Some(&input.revision), Some(&app.config), command)
@@ -369,6 +417,7 @@ struct LifecyclePage {
     #[serde(default)]
     after: i64,
     report: Option<bool>,
+    occurrence: Option<i64>,
 }
 
 async fn lifecycle(
@@ -376,16 +425,104 @@ async fn lifecycle(
     Path(target): Path<i64>,
     Query(page): Query<LifecyclePage>,
 ) -> ApiResult {
+    let after = checked_cursor(page.after)?;
+    if let Some(occurrence) = page.occurrence {
+        if target <= 0 || occurrence <= 0 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        return app
+            .db
+            .advisory()
+            .occurrence_history(target, occurrence, after)
+            .await
+            .map(Json)
+            .map_err(stored);
+    }
     evaluation::lifecycle(
         app.db.advisory(),
         target,
-        checked_cursor(page.after)?,
+        after,
         100,
         page.report.unwrap_or(true),
     )
     .await
     .map(Json)
     .map_err(stored)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrypeTriageQuery {
+    evaluation: i64,
+    finding: Option<usize>,
+    severity: Option<crate::grype_triage::Severity>,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    review: bool,
+    #[serde(default)]
+    after: usize,
+}
+
+async fn grype_triage(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(query): Query<GrypeTriageQuery>,
+) -> ApiResult {
+    if target <= 0
+        || query.evaluation <= 0
+        || query.finding == Some(0)
+        || (query.all && (query.severity.is_some() || query.finding.is_some() || query.review))
+        || (query.review && query.finding.is_some())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let triage = crate::grype_triage::load(app.db.advisory(), target, query.evaluation, None)
+        .await
+        .map_err(stored)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let severity = (!query.all).then_some(
+        query
+            .severity
+            .unwrap_or(crate::grype_triage::Severity::Critical),
+    );
+    let selected = |group: &&Vec<crate::grype_triage::Match>| {
+        severity.is_none_or(|severity| group[0].severity == severity)
+    };
+    let all_rows = if let Some(id) = query.finding {
+        triage
+            .groups
+            .iter()
+            .filter(selected)
+            .find(|group| group.iter().any(|row| row.id == id))
+            .ok_or(StatusCode::NOT_FOUND)?
+            .iter()
+            .collect::<Vec<_>>()
+    } else {
+        triage
+            .groups
+            .iter()
+            .filter(selected)
+            .flatten()
+            .filter(|row| {
+                !query.review
+                    || row.applicability != crate::inventory::Applicability::InactiveTestData
+            })
+            .collect()
+    };
+    let rows = all_rows
+        .iter()
+        .skip(query.after)
+        .take(25)
+        .collect::<Vec<_>>();
+    let after = query.after.saturating_add(rows.len());
+    let next = (after < all_rows.len()).then_some(after);
+    Ok(Json(json!({
+        "project": triage.project, "target": target, "evaluation": triage.evaluation,
+        "scan": triage.scan, "observation": triage.observation, "context": triage.context,
+        "source": triage.source, "counts": triage.counts, "matches": rows, "next_after": next,
+        "severity": severity, "match_count": all_rows.len(), "languages": triage.languages, "frameworks": triage.frameworks
+    })))
 }
 
 async fn schedule(
@@ -686,25 +823,34 @@ pub async fn serve(
     profile_path: Option<PathBuf>,
     port: u16,
 ) -> Result<()> {
-    let token = std::env::var("ASE_API_TOKEN")
-        .context("set ASE_API_TOKEN to a random bearer token of at least 32 ASCII characters")?;
-    ensure!(
-        crate::input::is_api_token(&token),
-        "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
-    );
-    let auditor_hash = match std::env::var("ASE_AUDITOR_TOKEN") {
-        Ok(auditor) => {
+    let token_hash = match std::env::var("ASE_API_TOKEN") {
+        Ok(token) => {
             ensure!(
-                crate::input::is_api_token(&auditor) && auditor != token,
-                "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
+                crate::input::is_api_token(&token),
+                "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
             );
-            Some(Sha256::digest(auditor.as_bytes()).into())
+            Some(<[u8; 32]>::from(Sha256::digest(token.as_bytes())))
         }
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
-    let token_hash = Sha256::digest(token.as_bytes()).into();
-    let mut reserved = vec![token_hash];
+    let auditor_hash = match std::env::var("ASE_AUDITOR_TOKEN") {
+        Ok(auditor) => {
+            ensure!(
+                crate::input::is_api_token(&auditor),
+                "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
+            );
+            let hash: [u8; 32] = Sha256::digest(auditor.as_bytes()).into();
+            ensure!(
+                token_hash != Some(hash),
+                "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
+            );
+            Some(hash)
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut reserved: Vec<_> = token_hash.into_iter().collect();
     reserved.extend(auditor_hash);
     let operator_gateway = std::env::var_os("ASE_OPERATOR_GATEWAY_CONFIG")
         .map(|path| {
@@ -716,6 +862,25 @@ pub async fn serve(
         .map(|path| crate::project_access::Credential::load(std::path::Path::new(&path), &reserved))
         .transpose()?
         .unwrap_or_default();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let address = listener.local_addr()?;
+    let multi_user = operator_gateway.is_some()
+        || auditor_hash.is_some()
+        || std::env::var_os("ASE_PROJECT_ACCOUNTS").is_some()
+        || auth::has_managed_project_accounts(&config);
+    let monitoring_path = config
+        .is_sqlite()
+        .then(|| database_path.as_deref().unwrap_or(config.database_path()));
+    let browser_auth =
+        auth::BrowserAuth::from_environment(address, multi_user, monitoring_path, &config).await?;
+    ensure!(
+        token_hash.is_some()
+            || auditor_hash.is_some()
+            || operator_gateway.is_some()
+            || !projects.is_empty()
+            || browser_auth.is_some(),
+        "set ASE_BROWSER_AUTH_DB for password login or configure an API bearer credential"
+    );
     let db = Database::open(&config, database_path.as_deref()).await?;
     let app = Arc::new(App {
         db,
@@ -726,12 +891,11 @@ pub async fn serve(
         auditor_hash,
         operator_gateway,
         token_hash,
+        browser_auth,
         projects,
         requests: Semaphore::new(8),
         package_matches: Default::default(),
     });
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    let address = listener.local_addr()?;
     let router = router(app, address);
     let _ = writeln!(
         std::io::stderr(),
@@ -741,11 +905,44 @@ pub async fn serve(
     Ok(())
 }
 
+pub async fn auth_user_add(
+    path: &std::path::Path,
+    username: &str,
+    email: Option<&str>,
+    password: &str,
+    role: &str,
+    targets: &[i64],
+    initial: bool,
+) -> Result<()> {
+    auth::user_add(path, username, email, password, role, targets, initial).await
+}
+
+pub async fn auth_password_reset(
+    path: &std::path::Path,
+    username: &str,
+    password: &str,
+) -> Result<()> {
+    auth::password_reset(path, username, password).await
+}
+
+pub async fn auth_recovery_code(path: &std::path::Path, username: &str) -> Result<String> {
+    auth::recovery_code(path, username).await
+}
+
+pub async fn auth_local_activation(path: &std::path::Path, port: u16) -> Result<String> {
+    auth::local_activation(path, port).await
+}
+
 fn router(app: Shared, address: SocketAddr) -> Router {
     let api = Router::new()
         .route("/session", get(session))
         .route("/access", get(grants))
         .route("/health", get(health))
+        .route("/portfolio/{page}", get(portfolio::view))
+        .route(
+            "/portfolio/evidence/{kind}/{id}",
+            get(portfolio::view_evidence),
+        )
         .route("/audit", get(audit_events))
         .route("/exposure", get(exposure))
         .route(
@@ -784,6 +981,7 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         )
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
+        .route("/targets/{target}/grype-triage", get(grype_triage))
         .route(
             "/targets/{target}/function-reachability",
             get(function_reachability),
@@ -806,6 +1004,7 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .route("/targets/{target}/schedule/offline", post(schedule_offline))
         .route("/targets/{target}/schedule/pause", post(pause))
         .route("/destinations", get(destinations))
+        .route("/system-integrations", get(system::integrations))
         .route("/targets/{target}/remediation-plan", get(remediation_plan))
         .route("/targets/{target}/correlation", get(correlation))
         .route(
@@ -824,7 +1023,9 @@ fn router(app: Shared, address: SocketAddr) -> Router {
             get(deliveries).post(enqueue),
         )
         .layer(DefaultBodyLimit::max(MAX_SBOM_BYTES))
-        .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
+        .merge(auth::protected_routes())
+        .route_layer(middleware::from_fn_with_state(app.clone(), authorize))
+        .merge(auth::public_routes());
     let hosts = Arc::new([address.to_string(), format!("localhost:{}", address.port())]);
     Router::new()
         .route(
@@ -846,6 +1047,15 @@ fn router(app: Shared, address: SocketAddr) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/css")],
                     include_str!("../dashboard/app.css"),
+                )
+            }),
+        )
+        .route(
+            "/system.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../dashboard/system.js"),
                 )
             }),
         )

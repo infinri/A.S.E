@@ -179,7 +179,7 @@ def qualify(ase, proxy, operator_mode=False):
                                     assert request(client, "/api/targets", data=b"{}",
                                         headers={"Authorization": "Bearer " + operator, "Content-Type": "application/json"})[0] == 403
                                 assert request(client, "/api/targets")[0] == 200
-                                assert b"Monitoring dashboard" in request(client, "/?sso=1")[1]
+                                assert b"A.S.E. Security Console" in request(client, "/?sso=1")[1]
                                 assert b"gatewaySession" in request(client, "/app.js")[1]
                                 request(client, "/oauth2/sign_out?rd=/oauth2/sign_in")
                                 assert request(client, "/api/targets")[0] == 401

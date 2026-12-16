@@ -2,12 +2,9 @@ use anyhow::{Context, Result};
 use sqlx::PgConnection;
 
 use super::PostgresInventory;
-use crate::store::{
-    lifecycle::RoutingEvidence,
-    notifications::{
-        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
-        enqueue_destinations, validate_destinations,
-    },
+use crate::store::notifications::{
+    DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids, enqueue_destinations,
+    validate_destinations,
 };
 
 impl PostgresInventory {
@@ -35,7 +32,7 @@ impl PostgresInventory {
             "INSERT INTO notification_deliveries
                 (evaluation_id, destination, queued_at, next_attempt_at)
              SELECT $1, destination, $3, $3 FROM unnest($2::text[]) AS destination
-             ON CONFLICT (evaluation_id, destination) DO NOTHING",
+             ON CONFLICT (evaluation_id, destination) WHERE remediation_id IS NULL DO NOTHING",
         )
         .bind(evaluation)
         .bind(&destinations)
@@ -43,7 +40,7 @@ impl PostgresInventory {
         .execute(&mut *transaction)
         .await?;
         let deliveries: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = $1",
+            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = $1 AND remediation_id IS NULL",
         )
         .bind(evaluation)
         .fetch_all(&mut *transaction)
@@ -95,7 +92,7 @@ impl PostgresInventory {
                  LIMIT 1 FOR UPDATE SKIP LOCKED
              )
              RETURNING id, destination, evaluation_id, attempts AS attempt,
-                 lease_expires_at AS expires_at, idempotency_key, urgent_priority,
+                 lease_expires_at AS expires_at, idempotency_key, urgent_priority, remediation_id,
                  (SELECT snapshots.target_id FROM advisory_evaluations AS evaluations
                   JOIN provider_scans AS scans ON scans.id = evaluations.scan_id
                   JOIN inventory_snapshots AS snapshots ON snapshots.id = scans.snapshot_id
@@ -129,50 +126,21 @@ impl PostgresInventory {
     }
 }
 
-pub(super) async fn route_evaluation(
-    connection: &mut PgConnection,
-    target: i64,
-    evaluation: i64,
-    routing: RoutingEvidence<'_>,
-) -> Result<()> {
-    let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM targets WHERE id = $1")
-        .bind(target)
-        .fetch_one(&mut *connection)
-        .await?;
-    let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
-        return Ok(());
-    };
-    let priorities = serde_json::to_string(routing.priorities)?;
-    for (destination, threshold) in route.thresholds() {
-        sqlx::query(
-            "WITH advanced AS (
-                 INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority)
-                 SELECT occurrence.id, $1, ranks.value::bigint
-                 FROM advisory_occurrences AS occurrence
-                 JOIN jsonb_each($2::text::jsonb) AS packages ON packages.key = occurrence.advisory_id
-                 JOIN jsonb_each_text(packages.value) AS ranks ON ranks.key = occurrence.purl
-                 WHERE occurrence.last_match_evaluation_id = $3 AND occurrence.state = 'observed'
-                   AND ranks.value::bigint >= $4
-                   AND NOT EXISTS (
-                       SELECT 1 FROM advisory_exceptions AS exception
-                       WHERE exception.occurrence_id = occurrence.id AND exception.revoked_at IS NULL
-                         AND exception.expires_at > floor(extract(epoch FROM statement_timestamp()))::bigint
-                   )
-                 ON CONFLICT (occurrence_id, destination) DO UPDATE SET urgent_priority = excluded.urgent_priority
-                     WHERE excluded.urgent_priority > notification_watermarks.urgent_priority
-                 RETURNING urgent_priority
-             ), clock AS (SELECT floor(extract(epoch FROM statement_timestamp()))::bigint AS now)
-             INSERT INTO notification_deliveries
-                 (evaluation_id, destination, queued_at, next_attempt_at, urgent_priority)
-             SELECT $3, $1, clock.now, clock.now, highest.priority
-             FROM clock CROSS JOIN (SELECT max(urgent_priority) AS priority FROM advanced) AS highest
-             WHERE highest.priority IS NOT NULL",
-        )
-        .bind(destination).bind(&priorities).bind(evaluation).bind(threshold)
-        .execute(&mut *connection).await?;
-    }
-    Ok(())
-}
+crate::store::notifications::change_report_access!(PostgresInventory, "$1");
+crate::store::notifications::remediation_routing!(
+    sqlx::Postgres,
+    PgConnection,
+    std::convert::identity
+);
+crate::store::notifications::change_routing!(
+    sqlx::Postgres,
+    PgConnection,
+    std::convert::identity,
+    "occurrence.advisory_id, occurrence.purl",
+    "floor(extract(epoch FROM statement_timestamp()))::bigint",
+    " ON CONFLICT (target_id, destination, selector_digest) DO UPDATE SET report = excluded.report",
+    " ON CONFLICT (occurrence_id, destination) DO UPDATE SET urgent_priority = excluded.urgent_priority"
+);
 
 #[cfg(test)]
 mod tests {
@@ -180,7 +148,7 @@ mod tests {
     use crate::store::{
         InventoryContext, InventoryOrigin,
         advisory::AdvisoryStore,
-        lifecycle::{EvaluationEvidence, OccurrenceUpdate},
+        lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence},
     };
 
     #[tokio::test]
@@ -218,7 +186,7 @@ mod tests {
         )]);
         let routing = || RoutingEvidence {
             routes: &routes,
-            priorities: &rank,
+            priorities: Some(&rank),
         };
         let evaluation = store
             .record_evaluation(
@@ -236,7 +204,14 @@ mod tests {
             )
             .await?;
         let mut transaction = db.pool.begin().await?;
-        route_evaluation(&mut transaction, target, evaluation, routing()).await?;
+        route_evaluation(
+            &mut transaction,
+            target,
+            evaluation,
+            routing(),
+            &Default::default(),
+        )
+        .await?;
         transaction.commit().await?;
         use crate::store::notifications::{claim_and_schedule_retry, verify_reopened_retry};
         let (now, claim) = claim_and_schedule_retry(store, evaluation).await?;
@@ -261,6 +236,6 @@ mod tests {
                 .await?
         );
         assert_eq!(ids[1], claim.id);
-        Ok(())
+        crate::store::notifications::verify_osv_material_changes(store, target).await
     }
 }

@@ -16,6 +16,10 @@ pub type NotificationRoutes = BTreeMap<String, OwnerRoute>;
 pub struct OwnerRoute {
     pub p1: Vec<String>,
     pub p0: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grype_summary: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub verified_remediation: Vec<String>,
 }
 
 impl OwnerRoute {
@@ -40,6 +44,7 @@ pub struct Config {
     pub notification_routes: NotificationRoutes,
     pub business_risk: Vec<crate::risk_policy::Activation>,
     pub remediation_sla: Option<RemediationSla>,
+    pub(crate) project_api: crate::project_access::ManagedAccounts,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +115,7 @@ impl Config {
                 anyhow::anyhow!("invalid configuration")
             }
         })?;
+        config.project_api.validate()?;
         if let Some(sla) = &config.remediation_sla {
             ensure!(
                 !sla.version.trim().is_empty()
@@ -174,22 +180,39 @@ impl Config {
                 *path = base.join(&path);
             }
         }
+        for destination in config.notifications.values() {
+            destination.validate_dashboard_base()?;
+        }
         for (owner, route) in &config.notification_routes {
             ensure!(
                 !owner.trim().is_empty(),
                 "notification route owner cannot be blank"
             );
-            let thresholds = route.thresholds();
+            let destinations: std::collections::BTreeSet<_> = route
+                .p0
+                .iter()
+                .chain(&route.p1)
+                .chain(&route.grype_summary)
+                .chain(&route.verified_remediation)
+                .map(String::as_str)
+                .collect();
             ensure!(
-                (1..=MAX_DESTINATIONS).contains(&thresholds.len()),
+                (1..=MAX_DESTINATIONS).contains(&destinations.len()),
                 "an owner route needs between 1 and {MAX_DESTINATIONS} distinct destinations"
             );
             ensure!(
-                thresholds
-                    .keys()
+                destinations
+                    .iter()
                     .all(|name| is_destination_name(name)
                         && config.notifications.contains_key(*name)),
                 "notification route references an unknown destination"
+            );
+            ensure!(
+                route.grype_summary.iter().all(|name| matches!(
+                    config.notifications.get(name),
+                    Some(Destination::Slack(_))
+                )),
+                "Grype summaries require a Slack destination"
             );
         }
         Ok(config)

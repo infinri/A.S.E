@@ -134,11 +134,42 @@ def qualify_git(root, tls, token, env, run):
         assert inventory["subject"]["version"] == git("rev-parse", "HEAD").decode().strip()
         purls = {component["purl"] for component in inventory["components"]}
         assert {"pkg:maven/org.slf4j/slf4j-api@2.0.16", "pkg:pypi/idna@3.10"} <= purls, purls
+
+        def write_npm_lock(path, dependency):
+            path.write_text(json.dumps({
+                "name": "fixture", "version": "1.0.0", "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "fixture", "version": "1.0.0", "dependencies": {dependency: "1.0.0"}},
+                    f"node_modules/{dependency}": {"version": "1.0.0"},
+                },
+            }))
+
+        bundled = project / "node_modules" / "bundled"
+        bundled.mkdir(parents=True)
+        write_npm_lock(project / "package-lock.json", "shadowed-lock-dependency")
+        write_npm_lock(project / "npm-shrinkwrap.json", "expected-shrinkwrap-dependency")
+        write_npm_lock(bundled / "package-lock.json", "nested-vendor-lock-dependency")
+        git("add", "application/package-lock.json", "application/npm-shrinkwrap.json",
+            "application/node_modules/bundled/package-lock.json")
+        git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "npm shrinkwrap and embedded locks")
+        run(*cmd, "--trusted-source")
+        inventory = run("inventory", "--target", tid)
+        npm = {component["purl"] for component in inventory["components"]
+               if (component["purl"] or "").startswith("pkg:npm/")}
+        assert npm == {"pkg:npm/fixture@1.0.0", "pkg:npm/expected-shrinkwrap-dependency@1.0.0"}, npm
+        (project / "npm-shrinkwrap.json").write_text("{malformed")
+        git("add", "application/npm-shrinkwrap.json")
+        git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Malformed lockfile")
+        run(*cmd, "--trusted-source", error="invalid JSON in lockfile npm-shrinkwrap.json")
+        assert run("inventory", "--target", tid)["snapshot"]["id"] == inventory["snapshot"]["id"]
         broken = True
         run(*cmd, "--trusted-source", error="")
         assert run("inventory", "--target", tid)["snapshot"]["id"] == inventory["snapshot"]["id"]
         assert not marker.exists()
         del env["ASE_GIT_USERNAME"], env["ASE_GIT_PASSWORD"]
         server.shutdown()
-    print("Verified scoped private Git, passive manifest discovery, immutable commit identity, "
-          "scheduled refresh and preservation after a truncated pack.")
+    print("Verified scoped private Git, passive manifest discovery, npm shrinkwrap precedence and "
+          "embedded lock exclusion, immutable commit identity, scheduled refresh and preservation "
+          "after a truncated pack.")

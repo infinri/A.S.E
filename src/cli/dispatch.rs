@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::{
     AddArgs, Cli, Command, DiscoverArgs, EvaluateArgs, InventoryPolicyArgs, LifecycleArgs,
     PrioritizeArgs, RemediateArgs, RenovateConfigArgs, RunDueArgs, ScanArgs, ScanProvider,
-    SourcesArgs, SyncRepositoriesArgs, print_json,
+    SourcesArgs, SyncRepositoriesArgs, browser_auth, print_json,
 };
 use crate::{
     MAX_SBOM_BYTES, api, artifact, behavior, ci,
@@ -337,6 +337,7 @@ async fn run_with_config(
             onboarding::work(&config, database.as_deref(), profile.as_deref(), start).await
         }
         Command::Serve { port } => api::serve(config, database, profile, port).await,
+        Command::Auth(command) => browser_auth::run(command, &config, database.as_deref()).await,
         Command::Doctor => {
             let report = doctor::inspect(&config, database.as_deref()).await;
             print_json(&report)?;
@@ -552,6 +553,7 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
                 occurrence,
                 provider.name(),
                 require_grype_check,
+                &config.notification_routes,
             )
             .await?,
         ),

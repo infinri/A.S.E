@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::Path;
 
@@ -8,6 +9,7 @@ use gix_packetline::{PacketLineRef, blocking_io::encode, decode};
 use reqwest::{Client, header};
 use sha2::{Digest, Sha256};
 
+use crate::discovery::{NPM_SHRINKWRAP, syft_manifest_alias, validate_json_lock};
 use crate::input::read_response;
 use crate::provider_setup::{LocalProvider, LocalProviders};
 
@@ -155,16 +157,19 @@ pub(crate) fn stage_manifests(
     collect_paths: bool,
 ) -> Result<BTreeMap<String, String>> {
     let mut paths = BTreeMap::new();
-    let mut trees = vec![(root, Sha256::new(), Vec::<u8>::new(), 0usize)];
+    let mut trees = vec![(root, Sha256::new(), Vec::<u8>::new(), 0usize, false)];
     let mut path_bytes = 0usize;
     let mut entries = 0;
     let mut files = 0;
     let mut total = 0;
-    while let Some((tree_id, path, prefix, depth)) = trees.pop() {
+    while let Some((tree_id, path, prefix, depth, in_node_modules)) = trees.pop() {
         ensure!(depth <= 64, "Git tree depth exceeds acquisition limit");
         let tree = repo.find_tree(tree_id)?;
         entries += tree.len();
         ensure!(entries <= 100_000, "Git tree exceeds acquisition limit");
+        let has_shrinkwrap = tree
+            .get_name(NPM_SHRINKWRAP)
+            .is_some_and(|entry| entry.filemode_raw() == 0o100644);
         for entry in &tree {
             if entry.filemode_raw() == 0o040000 {
                 let mut child = path.clone();
@@ -182,15 +187,25 @@ pub(crate) fn stage_manifests(
                     child_prefix.extend(entry.name_bytes());
                     child_prefix.push(b'/');
                 }
-                trees.push((entry.id(), child, child_prefix, depth + 1));
+                trees.push((
+                    entry.id(),
+                    child,
+                    child_prefix,
+                    depth + 1,
+                    in_node_modules || entry.name_bytes() == b"node_modules",
+                ));
                 continue;
             }
             let Ok(name) = entry.name() else { continue };
+            let adjacent_manifest = |lock: &str| {
+                tree.get_name(lock)
+                    .is_some_and(|entry| entry.filemode_raw() == 0o100644)
+            };
             if entry.filemode_raw() != 0o100644
-                || !matches!(
+                || !(matches!(
                     name,
                     "package-lock.json"
-                        | "npm-shrinkwrap.json"
+                        | NPM_SHRINKWRAP
                         | "yarn.lock"
                         | "pnpm-lock.yaml"
                         | "pom.xml"
@@ -205,10 +220,20 @@ pub(crate) fn stage_manifests(
                         | "Pipfile.lock"
                         | "requirements.txt"
                         | "packages.lock.json"
-                )
+                ) || (name == "composer.json" && adjacent_manifest("composer.lock"))
+                    || (name == "package.json"
+                        && !in_node_modules
+                        && (has_shrinkwrap || adjacent_manifest("package-lock.json"))))
             {
                 continue;
             }
+            let staged_name = match name {
+                "package-lock.json" | NPM_SHRINKWRAP | "yarn.lock" if in_node_modules => {
+                    continue;
+                }
+                "package-lock.json" if has_shrinkwrap => continue,
+                _ => syft_manifest_alias(OsStr::new(name)).unwrap_or(name),
+            };
             let (size, kind) = repo.odb()?.read_header(entry.id())?;
             files += 1;
             total += size;
@@ -219,6 +244,13 @@ pub(crate) fn stage_manifests(
                     && total <= 32 * 1024 * 1024,
                 "Git manifest exceeds acquisition limits"
             );
+            let blob = repo.find_blob(entry.id())?;
+            if matches!(
+                staged_name,
+                "package-lock.json" | "composer.lock" | "Pipfile.lock" | "packages.lock.json"
+            ) {
+                validate_json_lock(blob.content(), name)?;
+            }
             let staged = hex::encode(path.clone().finalize());
             let dir = dest.join(&staged);
             if collect_paths && let Ok(prefix) = std::str::from_utf8(&prefix) {
@@ -227,11 +259,10 @@ pub(crate) fn stage_manifests(
                     path_bytes <= 32 * 1024 * 1024,
                     "Git paths exceed CI annotation limit"
                 );
-                paths.insert(format!("{staged}/{name}"), format!("{prefix}{name}"));
+                paths.insert(format!("{staged}/{staged_name}"), format!("{prefix}{name}"));
             }
             std::fs::create_dir_all(&dir)?;
-            std::fs::File::create_new(dir.join(name))?
-                .write_all(repo.find_blob(entry.id())?.content())?;
+            std::fs::File::create_new(dir.join(staged_name))?.write_all(blob.content())?;
         }
     }
     ensure!(

@@ -83,6 +83,50 @@ pub async fn latest(
         .transpose()
 }
 
+pub(crate) async fn recorded_statuses(
+    store: AdvisoryStore<'_>,
+    observation: i64,
+    evaluated_at: i64,
+    selectors: &std::collections::BTreeSet<[u8; 32]>,
+) -> Result<std::collections::BTreeMap<Vec<u8>, bool>> {
+    use futures_util::TryStreamExt;
+    let mut evidence = std::collections::BTreeMap::new();
+    if selectors.is_empty() {
+        return Ok(evidence);
+    }
+    with_store!(store, db, {
+        let mut query = QueryBuilder::new(
+            "SELECT r.selector_digest, r.report FROM java_reachability r
+             WHERE r.id IN (SELECT max(id) FROM java_reachability WHERE observation_id = ",
+        );
+        query
+            .push_bind(observation)
+            .push(" AND recorded_at <= ")
+            .push_bind(evaluated_at)
+            .push(" AND selector_digest IN (");
+        let mut separated = query.separated(", ");
+        for selector in selectors {
+            separated.push_bind(selector.as_slice());
+        }
+        separated.push_unseparated(") GROUP BY selector_digest)");
+        let mut rows = query.build_query_as::<(Vec<u8>, Vec<u8>)>().fetch(&db.pool);
+        while let Some((digest, raw)) = rows.try_next().await? {
+            let report: Value = serde_json::from_slice(&raw)?;
+            if report["observation"] != observation {
+                continue;
+            }
+            if report
+                .pointer("/function_reachability/status")
+                .and_then(Value::as_str)
+                == Some("reachable")
+            {
+                evidence.insert(digest, true);
+            }
+        }
+    });
+    Ok(evidence)
+}
+
 // A pinned ID identifies at most one row. Compare aliases locally before decoding.
 pub async fn pinned<'a>(
     store: AdvisoryStore<'_>,

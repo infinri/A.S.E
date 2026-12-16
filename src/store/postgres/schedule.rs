@@ -99,6 +99,15 @@ impl PostgresInventory {
         now: i64,
         succeeded: bool,
     ) -> Result<bool> {
+        Self::finish_evaluation_using(&self.pool, lease, now, succeeded).await
+    }
+
+    pub(super) async fn finish_evaluation_using<'a>(
+        executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        lease: &EvaluationLease,
+        now: i64,
+        succeeded: bool,
+    ) -> Result<bool> {
         validate_timestamp(now)?;
         // All expressions use the row before the update. On failure the
         // previous count is the exponent for the retry starting at 60s.
@@ -120,7 +129,7 @@ impl PostgresInventory {
         .bind(lease.target_id)
         .bind(lease.generation)
         .bind(lease.expires_at)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(changed.rows_affected() == 1)
     }

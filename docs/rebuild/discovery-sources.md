@@ -79,7 +79,7 @@ For an individual binary or package archive, use [local artifact inventory](bina
 
 ## Private repository and OCI acquisition
 
-Supply a read-only bearer token in `ASE_SOURCE_BEARER_TOKEN` through your secret manager. Set `ASE_SOURCE_SCOPE` to the exact catalog argument for organization discovery or to the exact stored source for inventory. Each request checks this binding before sending credentials. Reuse tokens only within their issuer, resource and authorized read permissions. GitHub, GitLab.com, Bitbucket Cloud and Azure DevOps support organization discovery with a suitable provider-issued bearer token. Use GitHub dependency graph read access, repository read access for committed SBOMs, and a repository-scoped pull token for a registry. Token issuance and renewal belong to the provider or the operator's secret manager.
+Supply a read-only bearer token in `ASE_SOURCE_BEARER_TOKEN` through your secret manager. Set `ASE_SOURCE_SCOPE` to the exact catalog argument for organization discovery or to the exact stored source for inventory. For multiple GitHub repositories, set one comma-separated list, such as `ASE_SOURCE_SCOPE='github:example-org/application,example-org/worker,example-org/dashboard'`. The first entry needs the `github:` prefix, and later entries accept either spelling. Register each repository as a target and use the same environment when discovering any listed target. Each request checks the exact repository before sending credentials. Reuse tokens only within their issuer, resource and authorized read permissions. GitHub, GitLab.com, Bitbucket Cloud and Azure DevOps support organization discovery with a suitable provider-issued bearer token. Use GitHub dependency graph read access, repository read access for committed SBOMs, and a repository-scoped pull token for a registry. Token issuance and renewal belong to the provider or the operator's secret manager.
 
 ```sh
 export ASE_SOURCE_SCOPE=github:example-org
@@ -106,6 +106,19 @@ ase start --once --refresh-source "$ASE_SOURCE_SCOPE" --trusted-local-providers
 The client reads the default HEAD advertised by Git smart HTTP and fetches that SHA-1 commit at depth one. Gitoxide decodes packet framing. Libgit2 indexes the verified pack in a disposable bare repository. Syft receives regular dependency manifests from the commit tree. A.S.E. skips executable entries, symlinks and submodules and performs no checkout. It groups manifests from the same source directory under a generated directory name. The resulting CycloneDX subject names the repository URL and immutable commit. Generated inventory has Syft origin and unknown deployment context. Provider upload requires separate consent for the resulting observation.
 
 Manifest selection includes npm, Yarn, pnpm, Cargo, Composer, Go, Bundler, Poetry, Pipenv, uv, pip requirements, NuGet and Gradle lockfiles and regular Maven `pom.xml` files. The Maven-only Git fixture identified the exact version of a direct dependency from its POM. Maven plugins and builds do not run. Remote or local Maven repository lookup and transitive resolution are disabled. Multi-module inheritance and effective POM resolution remain unqualified. Coverage depends on what Syft can identify in those files. A commit with no supported manifest fails the refresh and preserves the earlier selection. The advertisement limit is 4 MiB. The pack transfer limit is 64 MiB with a 32 MiB per-object and 256 MiB total expansion budget. Discovery selects at most 1,024 regular manifest files, each up to 4 MiB and 32 MiB in total. A provider timeout, invalid pack, changed identity or permission failure preserves the earlier inventory. A hosted SBOM response with HTTP 404, 409 or 410 can trigger Git acquisition with both authorizations. Other HTTP failures and malformed published inventories surface directly.
+
+For each local or Git project directory, the legacy `npm-shrinkwrap.json`
+takes precedence over the adjacent `package-lock.json`. Discovery skips
+embedded npm lockfiles under `node_modules`. Git acquisition also skips
+embedded Yarn lockfiles. A malformed selected JSON lockfile aborts the
+refresh and preserves the previous inventory.
+
+Register a standalone local `npm-shrinkwrap.json` with
+`ase add /path/to/npm-shrinkwrap.json --source-kind file` to discover its
+locked packages. A.S.E. stages it under the package-lock cataloger's
+filename and retains the original filename as the inventory subject.
+During a directory scan, A.S.E. supplements the Syft inventory directly
+from the selected shrinkwrap while retaining its source path.
 
 List OCI Distribution tags, then resolve the chosen tag using the registry manifest bytes. A page with a final tag includes a cursor. Continue until the registry returns an empty page. Registry metadata and content use HTTPS on the chosen host. Redirects, external descriptor URLs and authentication challenge destinations receive no requests.
 

@@ -23,8 +23,11 @@ pub struct Advisory {
     pub id: String,
     pub aliases: Vec<String>,
     pub modified: String,
+    pub published: Option<String>,
     pub withdrawn: Option<String>,
     pub severity: Vec<AdvisorySeverity>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub package_severity: std::collections::BTreeMap<String, Vec<AdvisorySeverity>>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub published_fixes: std::collections::BTreeMap<String, String>,
 }
@@ -65,6 +68,20 @@ pub(crate) fn is_ghsa(id: &str) -> bool {
 
 pub(crate) fn is_cross_provider_id(id: &str) -> bool {
     is_cve(id) || is_ghsa(id)
+}
+
+pub(crate) fn single_advisory_identity<'a>(
+    id: &'a str,
+    aliases: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let ids = std::iter::once(id).chain(aliases).collect::<BTreeSet<_>>();
+    let mut cves = ids.iter().copied().filter(|id| is_cve(id));
+    if let Some(cve) = cves.next() {
+        return cves.next().is_none().then_some(cve);
+    }
+    let mut ghsas = ids.into_iter().filter(|id| is_ghsa(id));
+    let ghsa = ghsas.next()?;
+    ghsas.next().is_none().then_some(ghsa)
 }
 
 #[derive(Debug, PartialEq, Serialize)]

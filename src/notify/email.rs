@@ -30,19 +30,29 @@ enum EmailTls {
 }
 
 pub(super) struct PreparedEmail {
+    relay: EmailRelay,
+    to: Mailbox,
+}
+
+pub(crate) struct EmailRelay {
     mailer: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
-    to: Mailbox,
 }
 
 impl EmailDestination {
     pub(super) fn prepare(&self) -> Result<PreparedEmail> {
+        Ok(PreparedEmail {
+            to: parse_mailbox(&self.to)?,
+            relay: self.prepare_relay()?,
+        })
+    }
+
+    pub(super) fn prepare_relay(&self) -> Result<EmailRelay> {
         ensure!(
             smtp_hostname(&self.smtp_host),
             "invalid email relay hostname"
         );
         let from = parse_mailbox(&self.from)?;
-        let to = parse_mailbox(&self.to)?;
         let username = read_env(&self.username_env)?;
         let password = read_env(&self.password_env)?;
         ensure!(
@@ -58,13 +68,12 @@ impl EmailDestination {
             }
         }
         .map_err(|_| anyhow!("could not initialize the notification SMTP client"))?;
-        Ok(PreparedEmail {
+        Ok(EmailRelay {
             mailer: builder
                 .credentials(Credentials::new(username, password))
                 .timeout(Some(SEND_TIMEOUT))
                 .build(),
             from,
-            to,
         })
     }
 }
@@ -94,13 +103,25 @@ fn parse_mailbox(value: &str) -> Result<Mailbox> {
 }
 
 impl PreparedEmail {
-    fn message(&self, lease: &DeliveryLease, kind: NotificationKind) -> Result<Message> {
+    fn message(
+        &self,
+        lease: &DeliveryLease,
+        kind: NotificationKind,
+        changes: Option<&std::collections::BTreeMap<crate::store::notifications::Reason, usize>>,
+    ) -> Result<Message> {
+        let mut body = evaluation_message(lease, kind);
+        if let Some(changes) = changes {
+            body.push_str(&format!(
+                "\nFinding changes: {}",
+                super::change_text(changes)
+            ));
+        }
         Message::builder()
-            .from(self.from.clone())
+            .from(self.relay.from.clone())
             .to(self.to.clone())
             .subject(evaluation_subject(lease, kind))
             .message_id(Some(format!("<ase-{}@ase.invalid>", lease.idempotency_key)))
-            .body(evaluation_message(lease, kind))
+            .body(body)
             .map_err(|_| anyhow!("could not construct notification message"))
     }
 
@@ -108,10 +129,36 @@ impl PreparedEmail {
         &self,
         lease: &DeliveryLease,
         kind: NotificationKind,
+        changes: Option<&std::collections::BTreeMap<crate::store::notifications::Reason, usize>>,
     ) -> DeliveryOutcome {
-        let Ok(message) = self.message(lease, kind) else {
+        let Ok(message) = self.message(lease, kind, changes) else {
             return DeliveryOutcome::PermanentFailure;
         };
+        self.relay.send(message).await
+    }
+}
+
+impl EmailRelay {
+    pub(crate) async fn send_password_reset(&self, recipient: &str, link: &str) -> Result<()> {
+        let address = recipient
+            .parse::<lettre::Address>()
+            .map_err(|_| anyhow!("invalid password recovery address"))?;
+        let message = Message::builder()
+            .from(self.from.clone())
+            .to(Mailbox::new(None, address))
+            .subject("Reset your A.S.E. password")
+            .body(format!(
+                "Open the link below to reset your A.S.E. password. It expires in 15 minutes and can be used once.\n\n{link}\n\nIf you did not request a reset, you can ignore this email."
+            ))
+            .map_err(|_| anyhow!("could not construct password recovery email"))?;
+        ensure!(
+            matches!(self.send(message).await, DeliveryOutcome::Delivered),
+            "password recovery email was not accepted by the relay"
+        );
+        Ok(())
+    }
+
+    async fn send(&self, message: Message) -> DeliveryOutcome {
         match tokio::time::timeout(SEND_TIMEOUT, self.mailer.send(message)).await {
             Ok(Ok(_)) => DeliveryOutcome::Delivered,
             Ok(Err(error)) if error.is_permanent() => DeliveryOutcome::PermanentFailure,
@@ -137,14 +184,17 @@ mod tests {
             attempt: 1,
             expires_at: 100,
             urgent_priority: Some(2),
+            remediation_id: None,
             idempotency_key: "stable".into(),
         }
     }
 
     fn fixture_destination(mailer: AsyncSmtpTransport<Tokio1Executor>) -> Result<PreparedEmail> {
         Ok(PreparedEmail {
-            mailer,
-            from: parse_mailbox("ase@example.org")?,
+            relay: EmailRelay {
+                mailer,
+                from: parse_mailbox("ase@example.org")?,
+            },
             to: parse_mailbox("triage@example.org")?,
         })
     }
@@ -191,7 +241,7 @@ mod tests {
         let endpoint = fixture_destination(mailer)?;
         assert!(matches!(
             endpoint
-                .send(&fixture_lease(), NotificationKind::Advisory)
+                .send(&fixture_lease(), NotificationKind::Advisory, None)
                 .await,
             DeliveryOutcome::Retry { retry_after: None }
         ));
@@ -258,11 +308,17 @@ mod tests {
             .build();
         let destination = fixture_destination(mailer)?;
         let mut lease = fixture_lease();
-        let first = destination.send(&lease, NotificationKind::Advisory).await;
+        let first = destination
+            .send(&lease, NotificationKind::Advisory, None)
+            .await;
         lease.attempt = 2;
-        let second = destination.send(&lease, NotificationKind::Advisory).await;
+        let second = destination
+            .send(&lease, NotificationKind::Advisory, None)
+            .await;
         lease.attempt = 3;
-        let third = destination.send(&lease, NotificationKind::Advisory).await;
+        let third = destination
+            .send(&lease, NotificationKind::Advisory, None)
+            .await;
         let messages = server.join().unwrap()?;
         assert!(matches!(
             first,

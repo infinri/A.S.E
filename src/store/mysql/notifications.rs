@@ -2,12 +2,9 @@ use anyhow::{Context, Result};
 use sqlx::{MySql, MySqlConnection, QueryBuilder};
 
 use super::MysqlInventory;
-use crate::store::{
-    lifecycle::RoutingEvidence,
-    notifications::{
-        DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids,
-        enqueue_destinations, push_due_filter, validate_destinations,
-    },
+use crate::store::notifications::{
+    DeliveryLease, DeliveryStatus, LEASE_SECONDS, MAX_ATTEMPTS, delivery_ids, enqueue_destinations,
+    push_due_filter, validate_destinations,
 };
 
 impl MysqlInventory {
@@ -38,7 +35,7 @@ impl MysqlInventory {
         insert.push(" ON DUPLICATE KEY UPDATE id = id");
         insert.build().execute(&mut *transaction).await?;
         let deliveries: Vec<(Vec<u8>, i64)> = sqlx::query_as(
-            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = ?",
+            "SELECT destination, id FROM notification_deliveries WHERE evaluation_id = ? AND remediation_id IS NULL",
         )
         .bind(evaluation)
         .fetch_all(&mut *transaction)
@@ -111,7 +108,7 @@ impl MysqlInventory {
                     delivery.evaluation_id, snapshot.target_id, delivery.attempts AS attempt,
                     delivery.lease_expires_at AS expires_at,
                     CONVERT(delivery.idempotency_key USING utf8mb4) AS idempotency_key,
-                    delivery.urgent_priority
+                    delivery.urgent_priority, delivery.remediation_id
              FROM notification_deliveries AS delivery
              JOIN advisory_evaluations AS evaluation ON evaluation.id = delivery.evaluation_id
              JOIN provider_scans AS scan ON scan.id = evaluation.scan_id
@@ -174,7 +171,8 @@ impl MysqlInventory {
             "SELECT delivery.id, CONVERT(delivery.destination USING utf8mb4) AS destination,
                     delivery.evaluation_id, snapshot.target_id,
                     CONVERT(delivery.idempotency_key USING utf8mb4) AS idempotency_key,
-                    delivery.urgent_priority, CONVERT(delivery.state USING utf8mb4) AS state,
+                    delivery.urgent_priority, delivery.remediation_id,
+                    CONVERT(delivery.state USING utf8mb4) AS state,
                     delivery.attempts, delivery.queued_at, delivery.next_attempt_at,
                     delivery.lease_expires_at, delivery.last_attempt_at, delivery.finished_at,
                     CONVERT(delivery.last_outcome USING utf8mb4) AS last_outcome
@@ -190,85 +188,17 @@ impl MysqlInventory {
     }
 }
 
-/// The caller holds the target lock used by all advisory and exception writers.
-pub(super) async fn route_evaluation(
-    connection: &mut MySqlConnection,
-    target: i64,
-    evaluation: i64,
-    routing: RoutingEvidence<'_>,
-) -> Result<()> {
-    let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM targets WHERE id = ?")
-        .bind(target)
-        .fetch_one(&mut *connection)
-        .await?;
-    let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
-        return Ok(());
-    };
-    for (destination, threshold) in route.thresholds() {
-        let candidates: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT occurrence.id, CONVERT(occurrence.advisory_id USING utf8mb4), CONVERT(occurrence.purl USING utf8mb4),
-                    watermark.urgent_priority
-             FROM advisory_occurrences AS occurrence
-             LEFT JOIN notification_watermarks AS watermark
-               ON watermark.occurrence_id = occurrence.id AND watermark.destination = ?
-             WHERE occurrence.last_match_evaluation_id = ? AND occurrence.state = 'observed'
-               AND NOT EXISTS (
-                   SELECT 1 FROM advisory_exceptions AS active
-                   WHERE active.occurrence_id = occurrence.id AND active.revoked_at IS NULL
-                     AND active.expires_at > UNIX_TIMESTAMP()
-               )",
-        )
-        .bind(destination.as_bytes())
-        .bind(evaluation)
-        .fetch_all(&mut *connection)
-        .await?;
-        let advances: Vec<_> = candidates
-            .into_iter()
-            .filter_map(|(id, advisory, purl, old)| {
-                let priority = *routing
-                    .priorities
-                    .get(advisory.as_str())?
-                    .get(purl.as_str())?;
-                (priority >= threshold && old.is_none_or(|old| priority > old))
-                    .then_some((id, priority))
-            })
-            .collect();
-        let Some(highest) = advances.iter().map(|(_, priority)| *priority).max() else {
-            continue;
-        };
-        for priority in [1, 2] {
-            let ids: Vec<_> = advances
-                .iter()
-                .filter_map(|(id, rank)| (*rank == priority).then_some(*id))
-                .collect();
-            for group in ids.chunks(512) {
-                let mut upsert = QueryBuilder::<MySql>::new(
-                    "INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority) ",
-                );
-                upsert.push_values(group, |mut row, id| {
-                    row.push_bind(id)
-                        .push_bind(destination.as_bytes())
-                        .push_bind(priority);
-                });
-                upsert
-                    .push(" ON DUPLICATE KEY UPDATE urgent_priority = ")
-                    .push_bind(priority);
-                upsert.build().execute(&mut *connection).await?;
-            }
-        }
-        sqlx::query(
-            "INSERT INTO notification_deliveries
-                 (evaluation_id, destination, queued_at, next_attempt_at, urgent_priority)
-             VALUES (?, ?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), ?)",
-        )
-        .bind(evaluation)
-        .bind(destination.as_bytes())
-        .bind(highest)
-        .execute(&mut *connection)
-        .await?;
-    }
-    Ok(())
-}
+crate::store::notifications::change_report_access!(MysqlInventory, "?");
+crate::store::notifications::remediation_routing!(MySql, MySqlConnection, str::as_bytes);
+crate::store::notifications::change_routing!(
+    MySql,
+    MySqlConnection,
+    str::as_bytes,
+    "CONVERT(occurrence.advisory_id USING utf8mb4), CONVERT(occurrence.purl USING utf8mb4)",
+    "CAST(UNIX_TIMESTAMP() AS SIGNED)",
+    " ON DUPLICATE KEY UPDATE report = VALUES(report)",
+    " ON DUPLICATE KEY UPDATE urgent_priority = VALUES(urgent_priority)"
+);
 
 #[cfg(test)]
 mod tests {
@@ -276,7 +206,7 @@ mod tests {
     use crate::store::{
         InventoryContext, InventoryOrigin,
         advisory::AdvisoryStore,
-        lifecycle::{EvaluationEvidence, OccurrenceUpdate},
+        lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence},
     };
 
     #[tokio::test]
@@ -328,7 +258,7 @@ mod tests {
             queried_purls: None,
             routing: Some(RoutingEvidence {
                 routes: &routes,
-                priorities,
+                priorities: Some(priorities),
             }),
         };
         let evaluation = store
@@ -422,6 +352,6 @@ mod tests {
         assert_eq!(expired.state, "failed");
         assert_eq!(expired.last_outcome.as_deref(), Some("lease_expired"));
         assert_eq!(expired.finished_at, Some(lease_time));
-        Ok(())
+        crate::store::notifications::verify_osv_material_changes(store, target).await
     }
 }
