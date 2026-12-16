@@ -25,6 +25,7 @@ pub(super) fn dashboard_base(value: &str) -> Option<Url> {
 
 fn evidence_url(base: &Url, target: i64, evaluation: i64, filter: Option<(&str, usize)>) -> Url {
     let mut url = base.clone();
+    url.set_query(None);
     {
         let mut query = url.query_pairs_mut();
         query

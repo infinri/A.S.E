@@ -43,9 +43,11 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        export ASE_API_TOKEN="$$(cat /run/secrets/operator_token)"
+        if [ -s /run/secrets/operator_token ]; then
+          export ASE_API_TOKEN="$$(cat /run/secrets/operator_token)"
+        fi
         exec ase serve --port "${ASE_PORT:-8787}"
 
 secrets:
   operator_token:
-    file: ${ASE_TOKEN_FILE:?Set ASE_TOKEN_FILE}
+    file: ${ASE_TOKEN_FILE:-/dev/null}

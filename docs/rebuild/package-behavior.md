@@ -124,8 +124,7 @@ observation and owner route must still apply, and an active exception or
 dismissal holds the delivery. The webhook payload carries only the evidence and
 target IDs, priority and unconfirmed status.
 
-The dashboard exposes imports, correlation, review, exception and queue
-controls under **Package behavior reviews**. The same operations use
+The authenticated package behavior operations use
 `/api/package-behavior`, `/api/package-behavior/{evidence}` and its `/review`
 and `/notifications` routes. Operators can write. Instance auditors can read.
 Project-scoped credentials receive no organization-wide access. API write

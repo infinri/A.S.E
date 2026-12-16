@@ -1,8 +1,6 @@
 mod access;
 
-use access::{
-    Principal, authorize, browser_headers, gateway_browser, grants, protect_browser, session,
-};
+use access::{Principal, authorize, browser_headers, grants, session, view_request};
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddr},
@@ -10,12 +8,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -42,7 +40,7 @@ struct App {
     cached_profile: Mutex<Option<RequestConfig>>,
     profile: Option<PathBuf>,
     database_path: Option<PathBuf>,
-    token_hash: [u8; 32],
+    token_hash: Option<[u8; 32]>,
     auditor_hash: Option<[u8; 32]>,
     operator_gateway: Option<crate::operator_gateway::OperatorGateway>,
     customer_gateway: Option<crate::operator_gateway::CustomerGateway>,
@@ -767,26 +765,33 @@ pub async fn serve(
     profile_path: Option<PathBuf>,
     port: u16,
 ) -> Result<()> {
-    let token = std::env::var("ASE_API_TOKEN")
-        .context("set ASE_API_TOKEN to a random bearer token of at least 32 ASCII characters")?;
-    ensure!(
-        crate::input::is_api_token(&token),
-        "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
-    );
-    let auditor_hash = match std::env::var("ASE_AUDITOR_TOKEN") {
-        Ok(auditor) => {
+    let token_hash = match std::env::var("ASE_API_TOKEN") {
+        Ok(token) => {
             ensure!(
-                crate::input::is_api_token(&auditor) && auditor != token,
-                "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
+                crate::input::is_api_token(&token),
+                "ASE_API_TOKEN requires 32 to 1024 visible ASCII characters"
             );
-            Some(Sha256::digest(auditor.as_bytes()).into())
+            Some(Sha256::digest(token.as_bytes()).into())
         }
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
-    let token_hash = Sha256::digest(token.as_bytes()).into();
-    let mut reserved = vec![token_hash];
-    reserved.extend(auditor_hash);
+    let auditor_hash = match std::env::var("ASE_AUDITOR_TOKEN") {
+        Ok(auditor) => {
+            let digest: [u8; 32] = Sha256::digest(auditor.as_bytes()).into();
+            ensure!(
+                crate::input::is_api_token(&auditor) && token_hash != Some(digest),
+                "ASE_AUDITOR_TOKEN requires a distinct token of 32 to 1024 visible ASCII characters"
+            );
+            Some(digest)
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut reserved = [token_hash, auditor_hash]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     let operator_gateway = std::env::var_os("ASE_OPERATOR_GATEWAY_CONFIG")
         .map(|path| {
             crate::operator_gateway::OperatorGateway::load(std::path::Path::new(&path), &reserved)
@@ -831,6 +836,15 @@ pub async fn serve(
     );
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+async fn dashboard_targets(State(app): State<Shared>) -> ApiResult {
+    let Json(targets) = targets(State(app)).await?;
+    Ok(Json(Value::Array(
+        targets.iter().map(|target| {
+            json!({"id": target.id, "name": crate::finding_evidence::project_name(&target.name)})
+        }).collect()
+    )))
 }
 
 fn router(app: Shared, address: SocketAddr) -> Router {
@@ -922,23 +936,10 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .layer(DefaultBodyLimit::max(MAX_SBOM_BYTES))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
     let hosts = Arc::new([address.to_string(), format!("localhost:{}", address.port())]);
-    Router::new()
+    let browser = Router::new()
         .route(
             "/",
-            get(|State(app): State<Shared>, headers: HeaderMap| async move {
-                let page = include_str!("../dashboard/index.html");
-                Html(if gateway_browser(&app, &headers) {
-                    std::borrow::Cow::Owned(
-                        page.replace(
-                            "<html lang=\"en\">",
-                            "<html lang=\"en\" data-browser-auth=\"customer\">",
-                        )
-                        .replace("<form id=\"login\">", "<form id=\"login\" hidden>"),
-                    )
-                } else {
-                    std::borrow::Cow::Borrowed(page)
-                })
-            }),
+            get(|| async { Html(include_str!("../dashboard/index.html")) }),
         )
         .route(
             "/app.js",
@@ -966,9 +967,31 @@ fn router(app: Shared, address: SocketAddr) -> Router {
                     include_str!("../dashboard/infinri-mark.svg"),
                 )
             }),
+        );
+    let view = Router::new()
+        .route("/targets", get(dashboard_targets))
+        .route("/targets/{target}/graph", get(graph))
+        .route("/targets/{target}/inventory", get(inventory))
+        .route("/targets/{target}/lifecycle", get(lifecycle))
+        .route(
+            "/targets/{target}/evaluation-evidence",
+            get(evaluation_evidence),
         )
-        .route_layer(middleware::from_fn_with_state(app.clone(), protect_browser))
+        .route(
+            "/targets/{target}/function-reachability",
+            get(function_reachability),
+        )
+        .route(
+            "/targets/{target}/java-reachability",
+            get(java_reachability),
+        )
+        .route("/targets/{target}/risk-history", get(risk_history))
+        .route("/targets/{target}/remediation-plan", get(remediation_plan))
+        .route("/targets/{target}/correlation", get(correlation))
+        .route_layer(middleware::from_fn_with_state(app.clone(), view_request));
+    browser
         .nest("/api", api)
+        .nest("/view-api", view)
         .with_state(app)
         .layer(middleware::from_fn_with_state(hosts, browser_headers))
 }

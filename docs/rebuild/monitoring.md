@@ -69,14 +69,26 @@ scan again. Investigate recurring mismatches before relying on the result.
 
 ## Use the dashboard and API
 
-Set `ASE_API_TOKEN` to a random secret of at least 32 visible ASCII
-characters. Supply it through the process environment. For example,
-`openssl rand -hex 32` generates a suitable value. Start `ase serve` in
-a separate terminal using the same profile. Open the displayed loopback
-address and enter the token. Disconnect clears it from the page.
-The server accepts an operator bearer token on each API request. The
-single operator can read health, targets, schedules and persisted evaluation
-evidence and import inventory. The dashboard keeps the token in memory.
+Start `ase serve` with the same database profile as the worker. Open the
+printed loopback address or follow a Slack evidence link. The dashboard and
+its `/view-api/` read endpoints open without credentials and show saved
+data from that instance. Project links select a target. Evidence links
+select a target and evaluation and can select a match, package group, or
+critical-only result set.
+
+Keep the default loopback listener for a local install. For a shared
+dashboard, route the address through a private network, VPN, or firewall
+allowlist. Anyone who can reach the address can read that instance's
+findings. Publishing it on the internet makes those findings publicly
+readable. Scope each audience to a separate instance and database where
+needed. When forwarding through a reverse proxy, use the backend's loopback
+host and port as the upstream Host.
+
+Machine clients and operator changes use the authenticated `/api/` routes
+or the CLI. Supply `ASE_API_TOKEN` for operator bearer requests when needed.
+`openssl rand -hex 32` generates a suitable token. Docker Compose can load it
+from `ASE_TOKEN_FILE`. A dashboard-only deployment can start without either
+credential. The dashboard has no settings or mutation forms.
 
 | Endpoint | Operation |
 | --- | --- |
@@ -102,13 +114,10 @@ evidence and import inventory. The dashboard keeps the token in memory.
 | POST /api/evaluations/{id}/deliveries | Queue delivery to named, configured destinations with JSON `{"destinations":["security"]}` |
 | GET /api/evaluations/{id}/deliveries | Inspect persisted per-destination delivery outcomes |
 
-Importing selects the inventory for future assessments. Use the CLI to
-assert deployment context, bind local executables, configure credentials
-or run delivery workers. The dashboard supports owner assignment,
-recurring schedules, worker permissions, owner routing, inventory and
-findings pagination, remediation and exception history, and named
-notification queues.
-This interface serves the local operator. Optional multi-user access is documented in [organization deployment](organization-deployment.md) and [OIDC gateway](oidc-gateway.md). Owner-environment acceptance remains separate.
+Importing selects the inventory for future assessments. Use the CLI or
+authenticated API to assert deployment context, bind local executables,
+change schedules and routes, or queue notifications. Optional identity
+gateways protect API access. [Organization deployment](organization-deployment.md) · [OIDC gateway](oidc-gateway.md)
 
 ## Reproduce the constrained SQLite deployment
 
@@ -299,8 +308,8 @@ Use the same account and registration name used during installation. Stop the da
 
 ### Manage provider permissions and notification routes
 
-Open **Provider permissions and notification routes** in the authenticated
-dashboard. The worker permission applies to previously configured local
+Use the authenticated profile API or the `ase profile` commands to change
+provider permissions and notification routes. The worker permission applies to previously configured local
 executables. Enabling it verifies their SHA-256 pins and the configured
 Grype cache. The worker rechecks pins before launching a provider.
 Run `ase provider install` and bind its verified output from the local CLI

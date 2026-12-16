@@ -2134,7 +2134,10 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     let home = client.get(url).send().await.unwrap();
     assert_eq!(home.status(), 200);
     assert!(home.headers().contains_key("content-security-policy"));
-    assert!(home.text().await.unwrap().contains("Monitoring dashboard"));
+    let dashboard = home.text().await.unwrap();
+    assert!(dashboard.contains("Monitoring dashboard"));
+    assert!(!dashboard.contains("API token"));
+    assert!(!dashboard.contains("id=\"login\""));
     let risk = format!("{url}/api/risk/simulate");
     let risk_input =
         json!({"signals":{"kev":true},"context":{},"policy":{"version":"review-1","rules":[]}});
@@ -2589,6 +2592,62 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["database"]["migration_ledger"], "current");
+    let public_targets = format!("{url}/view-api/targets");
+    assert_eq!(
+        client.get(&public_targets).send().await.unwrap().status(),
+        200
+    );
+    assert_eq!(
+        client.post(&public_targets).send().await.unwrap().status(),
+        405
+    );
+    assert_eq!(
+        client
+            .get(&public_targets)
+            .header("Host", "foreign.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    for path in ["audit", "profile", "access"] {
+        assert_eq!(
+            client
+                .get(format!("{url}/view-api/{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+    }
+    let view_inventory = client
+        .get(format!("{url}/view-api/targets/{target}/inventory"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(view_inventory, saved);
+    let machine_targets = format!("{url}/api/targets");
+    assert_eq!(
+        client.get(&machine_targets).send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(&machine_targets)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     let missing = format!("{url}/api/targets/{}/inventory", i64::MAX);
     let import_missing = || {
         client

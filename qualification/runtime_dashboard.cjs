@@ -1,116 +1,38 @@
-/* Qualify receipt navigation and the authenticated local deployment view. */
+/* Qualify anonymous dashboard navigation and the authenticated reachability API. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-async function receiptNavigation() {
-  const nodes = new Map(), pending = new Map();
-  function element() {
-    return {
-      children: [],
-      reset() {},
-      handlers: {},
-      addEventListener(type, handler) { this.handlers[type] = handler; },
-      append(value) { this.children.push(value); },
-      replaceChildren() { this.children.length = 0; },
-      elements: {owner: {addEventListener() {}}, remove: {addEventListener() {}}},
+async function viewNavigation() {
+  const script = fs.readFileSync(path.join(__dirname, "../dashboard/app.js"), "utf8");
+  for (const [search, expected] of [
+    ["", "/view-api/targets"],
+    ["?target=7", "/view-api/targets"],
+    ["?target=7&evaluation=12&finding=2", "/view-api/targets/7/evaluation-evidence?evaluation=12&finding=2&after=0"],
+  ]) {
+    const requests = [];
+    const nodes = new Map();
+    const document = {
+      getElementById(id) {
+        if (!nodes.has(id)) nodes.set(id, {replaceChildren() {}, addEventListener() {}});
+        return nodes.get(id);
+      },
     };
+    vm.runInNewContext(script, {
+      document, URLSearchParams, location: {search},
+      fetch(url, options) {
+        requests.push(url);
+        assert.equal(options.credentials, "omit");
+        assert.equal(options.headers, undefined);
+        return new Promise(() => {});
+      },
+    });
+    assert.deepEqual(requests, [expected]);
+    assert.equal(nodes.has("login"), false);
+    assert.equal(nodes.has("token"), false);
   }
-  function getElementById(id) {
-    if (!nodes.has(id)) nodes.set(id, element());
-    return nodes.get(id);
-  }
-  const document = {getElementById, createDocumentFragment: element};
-  const context = vm.createContext({
-    document, URLSearchParams, location: {search: "?sso=1"},
-    fetch(url, options) {
-      assert.equal(options.headers.Authorization, undefined);
-      if (url === "/api/session") return Promise.resolve({status: 503, ok: false});
-      return new Promise(resolve => pending.set(url, [...(pending.get(url) ?? []), resolve]));
-    },
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../dashboard/app.js"), "utf8"), context);
-  // Record the production request handlers' render calls without a browser.
-  vm.runInContext(`
-    table = (panel, heading) => panel.append(heading);
-    evidence = () => {};
-    button = () => {};
-  `, context);
-  const respond = (url, status, json, requestIndex = 0) => {
-    assert(pending.get(url)?.length, "expected request " + url);
-    const [resolve] = pending.get(url).splice(requestIndex, 1);
-    resolve({status, ok: status < 400, json: async () => json});
-  };
-
-  const controls = getElementById("behaviorLoad"), status = getElementById("status");
-  const listUrl = "/api/package-behavior?after=0";
-  await new Promise(setImmediate); // Settle the automatic SSO session request first.
-  status.textContent = "";
-  controls.handlers.click();
-  respond(listUrl, 502);
-  await new Promise(setImmediate);
-  assert.equal(status.textContent, "Request failed (HTTP 502).");
-
-  const olderList = vm.runInContext("listBehavior()", context);
-  const newerList = vm.runInContext("listBehavior()", context);
-  respond(listUrl, 200, {evidence: [], next_after: null}, 1);
-  assert.equal(await newerList, true);
-  respond(listUrl, 200, {evidence: [], next_after: 5});
-  assert.equal(await olderList, false);
-  assert.deepEqual(getElementById("behaviorList").children, ["Saved receipts"]);
-
-  const older = vm.runInContext("showBehavior(1)", context);
-  const newer = vm.runInContext("showBehavior(2)", context);
-  const report = purl => ({
-    receipt: {purl}, policy: {}, correlation: {targets: [], next_after_target: null},
-    events: [], next_after_event: null, related_receipts: [], deliveries: [],
-  });
-  const detailUrl = id => "/api/package-behavior/" + id + "?after_target=0&after_event=0";
-  respond(detailUrl(2), 200, report("pkg:npm/newer@1.0.0"));
-  await newer;
-  respond(detailUrl(1), 200, report("pkg:npm/older@1.0.0"));
-  await older;
-  const headings = getElementById("behaviorDetail").children;
-  assert.equal(headings[0], "pkg:npm/newer@1.0.0");
-  assert(!headings.includes("pkg:npm/older@1.0.0"));
-  await vm.runInContext("refresh()", context);
-  assert.equal(getElementById("behaviorControls").hidden, true);
-  assert.deepEqual(getElementById("behaviorDetail").children, []);
-  assert.deepEqual(getElementById("behaviorList").children, []);
-  const form = getElementById("inventoryPolicyForm");
-  const submitButton = {};
-  let fileRead;
-  form.querySelector = () => submitButton;
-  form.elements = {
-    policy: {files: [{size: 2, text: () => new Promise(resolve => { fileRead = resolve; })}]},
-    asOf: {value: "2026-01-01"}, scope: {value: "combined"},
-  };
-  getElementById("target").value = "7";
-  const submitPolicy = () => form.handlers.submit({preventDefault() {}, currentTarget: form});
-  const stale = submitPolicy();
-  await vm.runInContext("refresh()", context);
-  fileRead("{}");
-  await new Promise(setImmediate);
-  const policyUrl = "/api/targets/7/inventory-policy";
-  assert(!pending.has(policyUrl), "stale policy file submitted after refresh");
-  await stale;
-  const active = submitPolicy();
-  fileRead("{}");
-  await new Promise(setImmediate);
-  respond(policyUrl, 200, {passed: true});
-  await active;
-  assert.match(getElementById("inventoryPolicyResult").textContent, /"passed": true/);
-  let redirect;
-  context.location.assign = path => { redirect = path; };
-  const signedOut = submitPolicy();
-  getElementById("disconnect").handlers.click();
-  assert.equal(redirect, "/oauth2/sign_out?rd=/oauth2/sign_in");
-  fileRead("{}");
-  await new Promise(setImmediate);
-  assert.equal(pending.get(policyUrl).length, 0, "policy file submitted after sign-out");
-  await signedOut;
-  console.log("Dashboard receipt requests kept the newest results and reported SSO errors.");
+  console.log("Dashboard and evidence views request only anonymous, credential-free endpoints.");
 }
 
 async function main() {
@@ -139,8 +61,8 @@ async function main() {
     assert.equal(receipt.report.function_reachability.status, expected);
     const page = await context.newPage();
     await page.goto(origin.origin);
-    await page.getByLabel("API token").fill(token);
-    await page.getByRole("button", {name: "Connect", exact: true}).click();
+    assert.equal(await page.getByLabel("API token").count(), 0);
+    await page.getByText("Target loaded.", {exact: true}).waitFor();
     await page.locator("#target").selectOption(target);
     await page.getByText("Target loaded.", {exact: true}).waitFor();
     const panel = page.locator("summary").filter({hasText: /^Function reachability$/});
@@ -164,5 +86,5 @@ async function main() {
   }
 }
 
-const qualify = process.argv[2] === "--receipt-navigation" ? receiptNavigation : main;
+const qualify = process.argv[2] === "--receipt-navigation" ? viewNavigation : main;
 qualify().catch(error => { console.error(error); process.exitCode = 1; });

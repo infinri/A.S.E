@@ -251,16 +251,7 @@ pub(crate) async fn load(
     for row in &findings {
         *counts.entry(row.severity).or_default() += 1;
     }
-    let project = std::path::Path::new(&saved.project);
-    let project = if project.is_absolute() {
-        project
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Project")
-            .to_owned()
-    } else {
-        saved.project
-    };
+    let project = project_name(&saved.project).to_owned();
     Ok(Some(Evidence {
         project,
         scan: saved.scan_id,
@@ -268,6 +259,17 @@ pub(crate) async fn load(
         findings,
         advisory_evidence,
     }))
+}
+
+pub(crate) fn project_name(value: &str) -> &str {
+    let path = std::path::Path::new(value);
+    if path.is_absolute() {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Project")
+    } else {
+        value
+    }
 }
 
 fn repository_path(

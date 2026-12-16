@@ -76,21 +76,18 @@ h2 { margin-top: 2rem; }
 
 form, nav { display: flex; align-items: end; gap: 0.75rem; flex-wrap: wrap; }
 label { display: grid; gap: 0.3rem; min-width: 0; max-width: 100%; }
-label:has(> input[type="checkbox"]) { display: flex; align-items: baseline; }
-input, button, select, textarea {
+input, button, select {
     max-width: 100%;
     font: inherit;
     border: 1px solid var(--control-border);
     border-radius: 0.5rem;
     padding: 0.45rem 0.8rem;
 }
-input, select, textarea { background: var(--background); color: var(--text); }
-textarea { resize: vertical; }
-input[type="checkbox"] { accent-color: var(--accent); }
+input, select { background: var(--background); color: var(--text); }
 button { background: var(--accent); color: var(--background); cursor: pointer; }
 button:is(:hover, :active):not(:disabled) { background: var(--accent-light); }
 button:disabled { opacity: 0.65; cursor: default; }
-:is(button, summary, input, select, textarea, a):focus-visible {
+:is(button, summary, input, select, a):focus-visible {
     outline: 3px solid var(--accent-light);
     outline-offset: 3px;
 }
@@ -114,5 +111,3 @@ table { width: 100%; border-collapse: collapse; background: var(--surface); }
 th, td { text-align: left; border-bottom: 1px solid var(--border); padding: 0.5rem 0.75rem; }
 td { overflow-wrap: anywhere; }
 th { background: var(--surface-raised); position: sticky; top: 0; }
-#importForm { margin-top: 2rem; }
-#importNote { color: var(--text-muted); font-size: 0.9rem; }
