@@ -71,30 +71,21 @@ Check that the first attempt reports `succeeded` and includes a Grype evaluation
 
 ## 3. Open the dashboard
 
-Open another terminal, make the executable available there, and select the same configuration file using its absolute path. Generate a random secret of at least 32 letters and digits with a password manager. Save it there and enter it at the hidden prompt below. Anyone with this token can act as the local operator.
+Open another terminal and select the same configuration file.
 
-For Bash on Ubuntu or macOS (if you use another shell, type `bash` first):
+On Ubuntu or macOS:
 
-```bash
-export ASE_CONFIG="/absolute/path/to/ase.toml"
-read -rs -p "A.S.E. operator token: " ASE_API_TOKEN
-printf '\n'
-export ASE_API_TOKEN
-ase serve
-unset ASE_API_TOKEN
+```sh
+ase --config /absolute/path/to/ase.toml serve
 ```
 
-For Windows PowerShell:
+On Windows:
 
 ```powershell
-$env:ASE_CONFIG = 'C:\path\to\ase.toml'
-$secret = Read-Host 'A.S.E. operator token' -AsSecureString
-$env:ASE_API_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
-ase.exe serve
-Remove-Item Env:ASE_API_TOKEN
+ase.exe --config 'C:\path\to\ase.toml' serve
 ```
 
-Open the local address printed by A.S.E. in a browser on the same computer. Paste the token into the password field and select **Connect**. Look for your registered target and its operational health. **Disconnect** clears the browser session. Ctrl+C in this terminal stops the dashboard. Keep the dashboard on the local interface.
+Open the local address printed by A.S.E. in a browser on the same computer. The read-only dashboard opens directly and lists your registered targets and findings. Ctrl+C in this terminal stops the dashboard. Keep the dashboard on the local interface. Anyone who can reach a shared dashboard address can read its findings.
 
 The inventory below came from scanning a demonstration application’s package lockfile with the pinned local providers. The file entry has no package identifier, so its coverage stays unknown.
 
@@ -144,9 +135,7 @@ From a reviewed checkout, as a non-root operator:
 export ASE_UID="$(id -u)" ASE_GID="$(id -g)"
 export ASE_STATE_DIR="$PWD/ase-compose-state"
 export ASE_TARGET_DIR="/absolute/path/to/trusted/project"
-export ASE_TOKEN_FILE="$PWD/ase-compose-token.env"
 install -d -m 700 "$ASE_STATE_DIR"
-(umask 077; set -C; openssl rand -hex 32 > "$ASE_TOKEN_FILE")
 docker compose up -d --build
 docker compose exec worker ase add /targets --owner platform --monitor-local
 docker compose exec worker ase doctor
@@ -154,7 +143,7 @@ docker compose exec worker ase doctor
 
 The first startup downloads verified providers and the vulnerability catalog.
 Use `docker compose logs setup worker` to check startup. Open
-`http://127.0.0.1:8787` and enter the operator token from the file. Keep the
-token private. Use `ASE_PORT` if port 8787 is already in use. On later starts,
+`http://127.0.0.1:8787` to open the read-only dashboard. Supply `ASE_TOKEN_FILE`
+only when you need an operator credential for the API. Use `ASE_PORT` if port 8787 is already in use. On later starts,
 Compose reuses the profile and database. Stop the stack before taking and
 verifying a SQLite backup.

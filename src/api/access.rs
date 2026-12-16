@@ -48,7 +48,10 @@ pub(super) async fn authorize(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
     );
-    let (principal, session) = if bool::from(app.token_hash.ct_eq(&digest)) {
+    let (principal, session) = if app
+        .token_hash
+        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)))
+    {
         (
             "operator".to_owned(),
             Session {
@@ -194,26 +197,14 @@ pub(super) async fn authorize(
     result
 }
 
-pub(super) fn gateway_browser(app: &Shared, headers: &axum::http::HeaderMap) -> bool {
-    let Some(token) = bearer(headers) else {
-        return false;
-    };
-    let digest = Sha256::digest(token.as_bytes());
-    app.customer_gateway
-        .iter()
-        .map(|gateway| &gateway.identity)
-        .chain(app.operator_gateway.iter())
-        .any(|gateway| gateway.matches(&digest) && gateway.principal(headers).is_some())
-}
-
-pub(super) async fn protect_browser(
+pub(super) async fn view_request(
     State(app): State<Shared>,
     request: Request,
     next: Next,
 ) -> Response {
-    if app.customer_gateway.is_some() && !gateway_browser(&app, request.headers()) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+    let Ok(_permit) = app.requests.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     next.run(request).await
 }
 

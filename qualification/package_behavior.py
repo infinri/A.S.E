@@ -117,28 +117,17 @@ def local_webhook(root, env):
         yield receipts
 
 
-def exercise_dashboard(url, operator, guarddog, executable):
-    from playwright.sync_api import expect, sync_playwright
+def exercise_dashboard(url, executable):
+    from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=executable)
         try:
             page = browser.new_page()
             page.goto(url)
-            page.get_by_label("API token").fill(operator)
-            page.get_by_role("button", name="Connect").click()
-            page.get_by_text("Package behavior reviews", exact=True).click()
-            page.get_by_label("Exact package URL").fill(PURL)
-            page.get_by_label("Provider JSON receipt").set_input_files(str(guarddog))
-            page.get_by_role("button", name="Import evidence").click()
-            expect(page.get_by_role("heading", name=PURL, exact=True)).to_be_visible()
-            page.get_by_label("Decision", exact=True).select_option("dismiss")
-            page.get_by_label("Reason", exact=True).fill("dashboard review contract")
-            page.get_by_role("button", name="Record decision").click()
-            expect(page.get_by_role("cell", name="dashboard review contract")).to_be_visible()
-            expect(page.get_by_role("cell", name="dismissed", exact=True)).to_be_visible()
-            page.get_by_role("button", name="Disconnect").click()
-            expect(page.get_by_role("heading", name=PURL, exact=True)).to_have_count(0)
+            page.get_by_text("Target loaded.", exact=True).wait_for()
+            assert not page.get_by_label("API token").count()
+            assert not page.get_by_role("button", name="Import evidence").count()
         finally:
             browser.close()
 
@@ -285,10 +274,9 @@ def exercise(binary, root, database, transport, dashboard, browser_executable):
             assert len(receipt["events"]) == (6 if transport else 4)
             assert request("/api/package-behavior?" + urlencode({"provider": "guarddog", "purl": PURL}),
                            operator, guarddog.read_bytes())[0] == 200
-            assert b"Package behavior reviews" in request("/", operator)[1]
-            assert b"showBehavior" in request("/app.js", operator)[1]
+            assert request("/view-api/package-behavior", operator)[0] == 404
             if dashboard:
-                exercise_dashboard(url, operator, guarddog, browser_executable)
+                exercise_dashboard(url, browser_executable)
             events = json.loads(request("/api/audit", auditor)[1])["events"]
             reviews = [event for event in events if event["route_template"].endswith("/review")]
             assert any(event["principal"] == "operator" and event["http_status"] == 200 for event in reviews)
@@ -303,7 +291,7 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("profiles", type=Path, nargs="*", help="dedicated empty database profiles with absolute TLS paths")
     parser.add_argument("--transport", action="store_true", help="exercise a loopback TLS webhook with OpenSSL")
-    parser.add_argument("--dashboard", action="store_true", help="exercise form submission with Playwright Chromium")
+    parser.add_argument("--dashboard", action="store_true", help="verify the read-only dashboard with Playwright Chromium")
     parser.add_argument("--browser-executable", type=Path, help="use a preinstalled Chromium executable")
     args = parser.parse_args()
     binary = args.binary.resolve()

@@ -174,7 +174,17 @@ pub(super) fn scan_health(scan: Option<Scan>, grype: bool, now: DateTime<Utc>) -
     check["status"] = json!(if healthy { "current" } else { "degraded" });
     if !healthy {
         check["action"] = json!(if grype {
-            "Verify the Grype executable and catalog, scan the selected inventory, and evaluate the new report."
+            if age == "current"
+                && check["catalog_freshness"] == "current"
+                && check["evaluated"] == true
+                && check["untracked_matches"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0)
+            {
+                "Review the saved Grype findings. Matches outside supported Grype remediation coverage are kept as scan evidence. Use authorized OSV assessment for eligible application packages."
+            } else {
+                "Verify the Grype executable and catalog, scan the selected inventory, and evaluate the new report."
+            }
         } else {
             "Inspect coverage for this target, refresh authorized OSV matching, and evaluate the current scan. Check KEV and EPSS connectivity for unavailable enrichment."
         });

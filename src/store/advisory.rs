@@ -176,6 +176,38 @@ impl AdvisoryStore<'_> {
         }))
     }
 
+    pub(crate) async fn previous_comparable_evaluation(
+        self,
+        target: i64,
+        evaluation: i64,
+    ) -> Result<Option<i64>> {
+        use sqlx::QueryBuilder;
+        Ok(with_store!(self, db, {
+            QueryBuilder::new(
+                "SELECT prior.id
+                 FROM advisory_evaluations selected
+                 JOIN provider_scans selected_scan ON selected_scan.id = selected.scan_id
+                 JOIN inventory_observations selected_observation ON selected_observation.id = selected_scan.observation_id
+                 JOIN inventory_snapshots selected_inventory ON selected_inventory.id = selected_scan.snapshot_id
+                 JOIN inventory_snapshots prior_inventory ON prior_inventory.target_id = selected_inventory.target_id
+                 JOIN provider_scans prior_scan ON prior_scan.snapshot_id = prior_inventory.id
+                   AND prior_scan.provider = selected_scan.provider
+                 JOIN inventory_observations prior_observation ON prior_observation.id = prior_scan.observation_id
+                   AND prior_observation.context = selected_observation.context
+                   AND prior_observation.origin = selected_observation.origin
+                 JOIN advisory_evaluations prior ON prior.scan_id = prior_scan.id AND prior.id < selected.id
+                 WHERE selected_inventory.target_id = ",
+            )
+            .push_bind(target)
+            .push(" AND selected.id = ")
+            .push_bind(evaluation)
+            .push(" ORDER BY prior.id DESC LIMIT 1")
+            .build_query_scalar()
+            .fetch_optional(&db.pool)
+            .await?
+        }))
+    }
+
     pub async fn risk_history(self, target: i64, after: i64) -> Result<serde_json::Value> {
         use futures_util::TryStreamExt;
         use serde_json::{Value, json};

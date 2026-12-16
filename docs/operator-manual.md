@@ -78,7 +78,7 @@ ASE recovery data. [Routing, retry and tracker setup](rebuild/notifications.md)
 | Finding has unknown coverage | Check whether the exact package identity and source or deployment context were captured. |
 | Alert is queued | Verify the worker selected that destination and check `notify status` for retries or terminal failures. |
 | A ticket create has an uncertain outcome | Use its binding marker to check the exact tracker destination and follow the verified adoption procedure. |
-| Dashboard cannot connect | Verify that `ase serve` is running on the expected loopback port and that the operator token belongs to this profile. |
+| Dashboard cannot connect | Verify that `ase serve` is running on the expected loopback port. For machine API requests, verify that the bearer token belongs to this instance. |
 | Upgrade or database failure | Stop writers and restore into a separate environment before resuming work. |
 
 Before upgrading, keep the verified previous binary, private profile and a

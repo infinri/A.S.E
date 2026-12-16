@@ -146,8 +146,9 @@ def qualify(ase, proxy, operator_mode=False, slack=None, chromium=None, redis_ur
                 if customer_mode and redis_url:
                     env["OAUTH2_PROXY_REDIS_CONNECTION_URL"] = redis_url
                     session_flags.append("--session-store-type=redis")
+                dashboard_config = shipped.with_name("oauth2-proxy-dashboard.cfg")
                 with (root / "proxy.log").open("w") as output:
-                    service = subprocess.Popen([proxy, "--alpha-config", config,
+                    service = subprocess.Popen([proxy, "--config", dashboard_config, "--alpha-config", config,
                         "--redirect-url", gateway + "/oauth2/callback", "--email-domain", "example.invalid",
                         "--cookie-secure=false", "--cookie-samesite=lax", "--api-route=^/api/",
                         "--request-logging=false", "--skip-provider-button=" + str(customer_mode).lower(),
@@ -173,11 +174,12 @@ def qualify(ase, proxy, operator_mode=False, slack=None, chromium=None, redis_ur
                                             reader, gateway_token, project_token, slack, evaluation, chromium)
                             mode = "wrong-group"
                             unauthorized = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
-                            assert request(unauthorized, "/?target=1&evaluation=" + str(evaluation))[0] == 403
+                            assert request(unauthorized, "/oauth2/start?rd=/api/session")[0] == 403
+                            assert request(unauthorized, "/?target=1&evaluation=" + str(evaluation))[0] == 200
                             assert request(unauthorized, "/api/session")[0] == 401
                             logs = (root / "proxy.log").read_text() + (root / "ase.log").read_text()
                             assert all(secret not in logs for secret in [operator, reader, gateway_token, project_token, "opaque-test-token"])
-                            print("Customer browser OIDC, Slack evidence, project scope, trust boundary and machine bearer clients passed")
+                            print("Anonymous dashboard and Slack reads, plus OIDC project scope and machine bearer authorization passed")
                             return
                         for mode in ["allowed", "wrong-group", "wrong-audience", "wrong-issuer",
                                      "expired", "wrong-key", "wrong-nonce"]:
@@ -213,8 +215,8 @@ def qualify(ase, proxy, operator_mode=False, slack=None, chromium=None, redis_ur
                                     assert request(client, "/api/targets", data=b"{}",
                                         headers={"Authorization": "Bearer " + operator, "Content-Type": "application/json"})[0] == 403
                                 assert request(client, "/api/targets")[0] == 200
-                                assert b"Monitoring dashboard" in request(client, "/?sso=1")[1]
-                                assert b"gatewaySession" in request(client, "/app.js")[1]
+                                assert b"Monitoring dashboard" in request(client, "/")[1]
+                                assert b"/view-api/" in request(client, "/app.js")[1]
                                 request(client, "/oauth2/sign_out?rd=/oauth2/sign_in")
                                 assert request(client, "/api/targets")[0] == 401
                             else:
@@ -239,16 +241,21 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         return original.path + "?" + original.query
 
     blocks = json.loads(slack.read_text())["blocks"]
-    review = local_link(blocks[2]["elements"][0]["url"])
-    grouped = local_link(re.search(r"<([^<>]+)\|Evidence>", blocks[3]["text"]["text"])[1])
-    single = local_link(re.search(r"<([^<>]+)\|Evidence>", blocks[4]["text"]["text"])[1])
+    content = "\n".join(block["text"]["text"] for block in blocks if "text" in block)
+    review = local_link(re.search(r"<([^<>]+)\|Review critical findings>", content)[1])
+    report = local_link(re.search(r"<([^<>]+)\|View technical report>", content)[1])
+    # Historical Slack links must still preserve exact package and finding scopes.
+    grouped = report + "&group=2"
+    single = report + "&finding=5"
     prefix = "/api/targets/1/evaluation-evidence?"
     evidence = prefix + urlsplit(grouped).query
     denied = evidence.replace("/targets/1/", "/targets/2/")
     public = build_opener(ProxyHandler({}))
     forge = {"X-Ase-Oidc-Issuer": issuer, "X-Ase-Oidc-Group": group, "X-Ase-Oidc-Subject": "forged"}
-    assert request(public, grouped, base=upstream, headers=forge)[0] == 403
-    assert request(public, "/app.js", base=upstream, headers={"Authorization": "Bearer " + operator})[0] == 403
+    assert request(public, grouped, base=upstream)[0] == 200
+    assert request(public, "/app.js", base=upstream)[0] == 200
+    assert request(public, "/view-api/targets", base=upstream)[0] == 200
+    assert request(public, "/view-api/targets", base=upstream, method="POST")[0] == 405
     assert request(public, evidence, base=upstream, headers=forge)[0] == 401
     assert request(public, evidence, base=upstream, headers={"Authorization": "Bearer " + gateway_token})[0] == 403
     assert request(public, evidence, base=upstream, headers=forge | {"Authorization": "Bearer bad"})[0] == 401
@@ -268,9 +275,13 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         page.goto(gateway + grouped)
         page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
         assert page.url == gateway + grouped and page.locator("#login").is_hidden()
-        assert any(urlsplit(request.url).path == "/authorize" for request in requests)
+        assert not any(urlsplit(request.url).path == "/authorize" for request in requests), [
+            urlsplit(request.url).path for request in requests
+        ]
+        assert not context.cookies()
         panel = page.locator("#evaluationEvidence")
         assert panel.get_by_role("heading", level=3).count() == 4
+        assert panel.get_by_role("link", name="Advisory CVE-2026-10002").get_attribute("href") == "https://www.cve.org/CVERecord?id=CVE-2026-10002"
         assert panel.get_by_text("Reported fixes 1.0.1", exact=False).count() == 2
         for fix in ("Reported fixes 1.0.2", "Reported fixes 1.1.0, 2.0.0"):
             assert panel.get_by_text(fix, exact=False).count() == 1
@@ -278,20 +289,42 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         page.goto(gateway + single)
         page.get_by_role("heading", name="vendor/parser · 1.0.0 · CVE-2026-10004").wait_for()
         assert page.url == gateway + single and page.locator("#login").is_hidden()
-        assert not any(urlsplit(request.url).path == "/authorize" for request in requests)
+        assert not any(urlsplit(request.url).path == "/authorize" for request in requests), [
+            urlsplit(request.url).path for request in requests
+        ]
+        page.goto(gateway + report)
+        page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
+        assert page.url == gateway + report
+        assert panel.get_by_role("heading", level=3).count() == 11
         page.goto(gateway + review)
         page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
+        assert page.url == gateway + review
         assert panel.get_by_role("heading", level=3).count() == 6
+        critical_matches = context.request.get(gateway + prefix.replace("/api/", "/view-api/") + urlsplit(review).query)
+        assert critical_matches.ok
+        selected = critical_matches.json()
+        assert selected["evaluation"] == evaluation and selected["counts"]["critical"] == 6
+        assert [match["index"] for match in selected["findings"]] == [1, 2, 3, 5, 6, 7]
+        assert {match["severity"] for match in selected["findings"]} == {"critical"}
         assert all("authorization" not in request.headers for request in requests)
         assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+        assert not context.cookies()
+        assert context.request.post(gateway + "/view-api/targets", data={"source": "denied"},
+                                    max_redirects=0).status in (401, 302, 403, 405)
+        authenticated = context.request.get(gateway + "/oauth2/start?rd=/api/session")
+        assert authenticated.ok and authenticated.json()["role"] == "project_auditor"
         response = context.request.get(gateway + evidence, headers=forge | {"Authorization": "Bearer " + operator,
             "X-Ase-Oidc-Group": "forged-group", "X-Ase-Oidc-Issuer": "https://forged.invalid"})
-        assert response.ok and len(response.json()["findings"]) == 4
+        assert response.ok
+        group_matches = response.json()
+        assert group_matches["evaluation"] == evaluation
+        assert [match["index"] for match in group_matches["findings"]] == [1, 2, 3, 4]
+        assert {match["severity"] for match in group_matches["findings"]} == {"critical", "high"}
         assert context.request.get(gateway + denied).status == 403
         assert context.request.post(gateway + "/api/targets", data={"source": "denied"}).status == 403
         assert context.request.get(gateway + evidence.replace("evaluation=" + str(evaluation), "evaluation=999")).status == 404
         page.goto(gateway + grouped.replace("target=1", "target=2"))
-        page.get_by_text("Request failed (HTTP 403).", exact=True).wait_for()
+        page.get_by_text("Request failed (HTTP 404).", exact=True).wait_for()
         assert page.locator("#login").is_hidden()
         browser.close()
 

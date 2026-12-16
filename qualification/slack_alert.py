@@ -14,7 +14,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 
-def seed_evaluation(database):
+def seed_evaluation(database, with_history=True):
     project = "Storefront"
     source = "git+https://github.com/example/storefront.git"
     rows = []
@@ -51,21 +51,35 @@ def seed_evaluation(database):
             "advisories": [{"advisory": osv_match | {"aliases": ["CVE-2026-10002"]},
                             "assessment": {"priority": "p0", "cvss": 9.2}}]
         }).encode()))
-        report = {"status": "provider_report", "provider_report": {
-            "provider": "grype", "provider_version": "fixture", "distro": None,
-            "database": {"schema_version": "6", "built": "2026-01-01T00:00:00Z"},
-            "coverage": {"inventory_components": 6, "provider_matches": len(rows), "provider_ignored_matches": 0},
-            "findings": rows,
-        }}
-        scan = db.execute(
-            "INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(1,1,'grype',?)",
-            (json.dumps(report).encode(),)).lastrowid
-        evaluation = db.execute("INSERT INTO advisory_evaluations(scan_id,report) VALUES(?,?)", (scan, b"{}")).lastrowid
+        def record(matches, observation=1):
+            report = {"status": "provider_report", "provider_report": {
+                "provider": "grype", "provider_version": "fixture", "distro": None,
+                "database": {"schema_version": "6", "built": "2026-01-01T00:00:00Z"},
+                "coverage": {"inventory_components": 6, "provider_matches": len(matches),
+                             "provider_ignored_matches": 0},
+                "findings": matches,
+            }}
+            scan = db.execute(
+                "INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(1,?,'grype',?)",
+                (observation, json.dumps(report).encode())).lastrowid
+            evaluation = db.execute("INSERT INTO advisory_evaluations(scan_id,report) VALUES(?,?)",
+                                    (scan, b"{}")).lastrowid
+            return scan, evaluation
+
+        if with_history:
+            record(rows[:3])
+        origin, context = db.execute("SELECT origin, context FROM inventory_observations WHERE id=1").fetchone()
+        other_context = "declared" if context == "deployed" else "deployed"
+        other_observation = db.execute(
+            "INSERT INTO inventory_observations (snapshot_id,origin,context) VALUES(1,?,?)",
+            (origin, other_context)).lastrowid
+        record(rows, other_observation)
+        scan, evaluation = record(rows)
         db.execute("INSERT INTO advisory_evaluations(scan_id,report) VALUES(?,?)", (scan, b"{}"))
     return evaluation
 
 
-def capture(binary, output, baseline, dashboard):
+def capture(binary, output, baseline, dashboard, with_history=True):
     assert socket.gethostbyname("hooks.slack.com") == "127.0.0.1"
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -96,7 +110,7 @@ def capture(binary, output, baseline, dashboard):
             return json.loads(result.stdout)
 
         run("add", "fixture", "--version", "1")
-        evaluation = seed_evaluation(root / "ase.db")
+        evaluation = seed_evaluation(root / "ase.db", with_history)
         run("notify", "enqueue", "--evaluation", str(evaluation), "--destination", "slack")
         received = []
 
@@ -123,24 +137,34 @@ def capture(binary, output, baseline, dashboard):
         if not baseline:
             blocks = payload["blocks"]
             assert [block["type"] for block in blocks] == [
-                "header", "section", "actions", "section", "section", "section", "context", "context"
+                "header", "section", "section", "section", "section", "section", "section", "context"
             ]
-            assert blocks[0]["text"]["text"] == "Storefront"
-            assert blocks[1]["text"]["text"] == (
-                "6 critical matches (5 advisories, 4 identified packages) · 3 high matches · 1 medium match · 1 low match"
+            assert blocks[0]["text"]["text"] == "Security update: Storefront"
+            assert blocks[1]["text"]["text"] == "🔴 *Prompt technical review recommended*"
+            assert "*Security findings (matches)*\n🔴 6 critical · 🟠 3 high · 🟡 1 medium · 🔵 1 low" in blocks[2]["text"]["text"]
+            change = blocks[3]["text"]["text"]
+            assert change.startswith("*What changed*")
+            if with_history:
+                assert "8 newly detected security advisories · 2 previously reported advisories still present" in change
+            else:
+                assert "First comparable assessment for this project." in change
+            assert "5 critical security advisories across 4 identified software packages." in blocks[4]["text"]["text"]
+            assert blocks[5]["text"]["text"] == (
+                "*Recommended action*\nAsk your developer or technology provider to review critical findings and apply applicable updates."
             )
-            review = blocks[2]["elements"][0]
-            assert review["text"]["text"] == "Review all critical matches"
-            assert parse_qs(urlsplit(review["url"]).query) == {
-                "target": ["1"], "evaluation": [str(evaluation)], "critical": ["1"]
+            links = {label: parse_qs(urlsplit(url).query)
+                     for url, label in re.findall(r"<([^<>|]+)\|([^<>|]+)>", blocks[6]["text"]["text"])}
+            exact = {"target": ["1"], "evaluation": [str(evaluation)]}
+            assert links == {
+                "Review critical findings": exact | {"critical": ["1"]},
+                "View technical report": exact,
             }
-            grouped = blocks[3]["text"]["text"]
-            assert grouped.startswith("*vendor/session 1.0.0* · 3 advisories · 4 matches")
-            assert "Reported fix" not in grouped
-            assert parse_qs(urlsplit(re.search(r"<([^<>]+)\|Evidence>", grouped)[1]).query)["group"] == ["2"]
-            assert "Advisory>" in blocks[4]["text"]["text"] and "finding=5" in blocks[4]["text"]["text"]
-            assert payload["text"].count("app/composer.lock") == 1
-            assert "vendor/utility" not in payload["text"] and "vendor/extra" not in payload["text"]
+            fallback = payload["text"]
+            assert all(label in fallback for label in links)
+            assert "Your live systems may be affected if" in fallback
+            assert all(label not in json.dumps(payload) for label in ("Evaluation #", "Scan #"))
+            for technical_detail in ("vendor/", "composer.lock", "CVE-", "Reported fix"):
+                assert technical_detail not in json.dumps(payload)
         output.write_text(json.dumps(payload, indent=2) + "\n")
 
 
@@ -150,5 +174,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--dashboard", default="https://audit.example.test/")
+    parser.add_argument("--first-assessment", action="store_true")
     args = parser.parse_args()
-    capture(args.ase.resolve(), args.output.resolve(), args.baseline, args.dashboard)
+    capture(args.ase.resolve(), args.output.resolve(), args.baseline, args.dashboard, not args.first_assessment)
