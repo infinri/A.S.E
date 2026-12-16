@@ -223,14 +223,27 @@ All four synthetic receipts passed on Linux. Hosted acceptance still needs the S
 
 ## Finding context and ticket handoff
 
-Set `include_findings = true` on an approved Slack, Teams or generic HTTPS
-destination to share a sample from the exact scan attached to an evaluation.
-The default keeps the existing minimal payload. The sample includes the
-advisory, affected package/version, a published fix when matching OSV advisory evidence or a single supported
-direct Grype match supplies one, and a dependency path when the snapshot's
-graph shows it. Follow the advisory or the saved evaluation for full evidence.
-The sample can include packages other than those that triggered the priority
-route. Review the destination's data access before enabling it.
+Slack advisory alerts include the project, raw match counts by severity and the
+saved scan and evaluation IDs. Add these settings to a Slack destination:
+
+```toml
+dashboard_base_url = "https://audit.example.com/"
+include_findings = true
+```
+
+The dashboard URL enables the review action and evidence links. With
+`include_findings` enabled, Slack shows up to three groups with critical matches.
+A group requires the same package URL, installed version and unambiguous
+repository-relative source. A.S.E. ranks the groups using recorded priority and
+match evidence. The evidence page keeps each saved occurrence, including those
+with different or unavailable fixes. Follow the full evaluation link for
+matches of all severities. Configure the
+[customer browser gateway](oidc-gateway.md#project-scoped-customer-browser-mode)
+for token-free browser sign-in.
+
+For Teams and generic HTTPS destinations, `include_findings = true` enables
+the existing bounded sample with advisory, package, published fix and dependency
+path when available. Review the destination's data access before enabling it.
 
 A ticket relay can consume the generic HTTPS payload and use
 `Idempotency-Key` to deduplicate delivery retries. Use a separate persisted

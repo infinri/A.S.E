@@ -48,3 +48,83 @@ python3 qualification/oidc.py /absolute/path/to/ase /absolute/path/to/oauth2-pro
 ```
 
 The fixture requires Python with PyJWT and cryptography, the A.S.E. binary and oauth2-proxy 7.15.6. Both gateway configurations are exercised. It runs a loopback test issuer with a temporary RSA signing key, performs the browser redirect and PKCE exchange, verifies read-only session access, checks that a caller-supplied operator token cannot authorize a write, and exercises denied credentials. The operator flow checks missing, null and cross-site Origins, a same-origin write after forged headers are overwritten, and per-user audit attribution. The fixture uses disposable local HTTP endpoints. Production uses HTTPS and secure cookies. [Upstream release](https://github.com/oauth2-proxy/oauth2-proxy/releases/tag/v7.15.6)
+
+## Project-scoped customer browser mode
+
+Use the customer gateway when Slack readers should open saved evidence using
+their organization's sign-in. The dashboard starts the session from the verified
+gateway request. Slack links carry target and evaluation selectors and require
+no `sso` query parameter.
+
+1. Keep A.S.E. on its loopback listener. Co-locate OAuth2 Proxy in the same
+   private network namespace and expose only the proxy through the HTTPS
+   frontend. For containers, keep the backend port unpublished. Do not route the
+   public origin directly to A.S.E. Keep machine bearer traffic on a separate
+   private path. Use a separate A.S.E. instance and database for each organization
+   that requires tenant isolation.
+2. Set `ASE_CUSTOMER_GATEWAY_CONFIG` on A.S.E. to an administrator-owned policy
+   file. Set `ASE_CUSTOMER_GATEWAY_TOKEN` to a dedicated, random bearer secret
+   distinct from all API and operator gateway credentials. Both are required to
+   enable this mode. Grant the IdP group only the explicit target IDs it should
+   read. The gateway cannot write, list other projects, or use instance-wide
+   auditor routes.
+
+   ```json
+   {
+     "issuer": "https://identity.example.com/tenant",
+     "group": "ase-storefront-developers",
+     "origin": "https://audit.example.com",
+     "targets": [12, 34]
+   }
+   ```
+
+3. Register `https://audit.example.com/oauth2/callback` as an exact IdP
+   redirect. Use [the customer OAuth2 Proxy configuration](../../integrations/oauth2-proxy-customer.yaml)
+   with OAuth2 Proxy 7.15.6. Set `ASE_OIDC_ISSUER` and `ASE_OIDC_GROUP`
+   to the policy values, and supply `ASE_OIDC_CLIENT_ID`,
+   `ASE_OIDC_CLIENT_SECRET`, `OAUTH2_PROXY_COOKIE_SECRET` and
+   `ASE_CUSTOMER_GATEWAY_AUTHORIZATION` using a secret manager. Set
+   `ASE_CUSTOMER_GATEWAY_AUTHORIZATION` to the literal prefix `Bearer `
+   followed by the same dedicated secret. Keep that value on the server.
+4. Direct the frontend to the customer proxy listener at `127.0.0.1:4180`.
+   Strip inbound `Authorization` and all `X-Ase-Oidc-*` headers on that
+   public route. Strip caller-supplied forwarding headers and set the
+   frontend's own trusted forwarding values. OAuth2 Proxy independently drops
+   and replaces the three A.S.E. identity headers with its verified subject and
+   configured issuer and group. A.S.E. requires the dedicated credential and
+   exactly one valid value for each identity header. Direct browser requests
+   to A.S.E. fail in this mode. Existing operator, auditor and project API
+   bearer credentials retain their permissions on the private API path.
+5. Disable gateway request logging and configure the HTTPS frontend to omit
+   authorization headers, cookies and query strings from access logs, including
+   on OAuth callback routes. Use a private Redis session store so IdP tokens stay
+   on the server and the browser holds an opaque, HttpOnly session ticket.
+   Supply `OAUTH2_PROXY_REDIS_CONNECTION_URL` through the secret manager.
+
+```sh
+oauth2-proxy --alpha-config /etc/ase/oauth2-proxy-customer.yaml \
+  --redirect-url https://audit.example.com/oauth2/callback \
+  --email-domain example.com --api-route '^/api/' --skip-provider-button=true \
+  --session-store-type=redis \
+  --cookie-name __Host-ase-customer --cookie-secure=true --cookie-httponly=true \
+  --cookie-samesite=lax --cookie-expire=15m --request-logging=false
+```
+
+Use a separate host and credential for the existing operator gateway. The
+legacy shared-auditor proxy is for standalone deployments. In customer mode
+the public dashboard uses the customer or operator gateway identity. Multiple
+organizations use independent proxy, IdP, credential and database boundaries.
+
+Set the Slack destination's `dashboard_base_url = "https://audit.example.com/"`
+to the customer's public dashboard URL. Set `include_findings = true` to include
+up to three critical package groups. Keep the dashboard and the OAuth callback
+on the same public origin so the session returns to the original evaluation
+or finding URL.
+
+To qualify customer mode locally, capture the synthetic Slack payload using
+`qualification/slack_alert.py` on an isolated network where
+`hooks.slack.com` resolves to the loopback TLS receiver. Pass the capture to
+the OIDC fixture with `--slack /path/to/slack-after.json` and
+`--redis-url redis://127.0.0.1:6379` for a disposable loopback Redis instance.
+Set `--browser-executable /path/to/chromium` when using a system browser. The
+customer fixture uses Playwright and a temporary OIDC issuer.

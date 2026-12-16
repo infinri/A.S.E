@@ -235,6 +235,18 @@ mod tests {
                 None,
             )
             .await?;
+        let saved = store.saved_evaluation(target, evaluation).await?.unwrap();
+        assert_eq!(saved.provider, "OSV");
+        assert_eq!(saved.project, "outbox fixture");
+        assert_eq!(saved.scan_id, scan.id);
+        assert_eq!(saved.scan_report, b"{}");
+        assert_eq!(saved.evaluation_report, b"{}");
+        assert!(
+            store
+                .saved_evaluation(target + 1, evaluation)
+                .await?
+                .is_none()
+        );
         let mut transaction = db.pool.begin().await?;
         route_evaluation(&mut transaction, target, evaluation, routing()).await?;
         transaction.commit().await?;

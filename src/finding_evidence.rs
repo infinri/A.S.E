@@ -1,0 +1,366 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::Result;
+use packageurl::PackageUrl;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{priority::Priority, store::advisory::AdvisoryStore};
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Severity {
+    Unknown,
+    Negligible,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    pub(crate) const LEVELS: [(Self, &'static str); 6] = [
+        (Self::Critical, "critical"),
+        (Self::High, "high"),
+        (Self::Medium, "medium"),
+        (Self::Low, "low"),
+        (Self::Negligible, "negligible"),
+        (Self::Unknown, "unknown"),
+    ];
+
+    fn grype(value: &str) -> Self {
+        Self::LEVELS
+            .into_iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(value))
+            .map_or(Self::Unknown, |(level, _)| level)
+    }
+
+    fn cvss(score: Option<f64>) -> Self {
+        match score {
+            Some(score) if score >= 9.0 => Self::Critical,
+            Some(score) if score >= 7.0 => Self::High,
+            Some(score) if score >= 4.0 => Self::Medium,
+            Some(score) if score > 0.0 => Self::Low,
+            Some(_) => Self::Negligible,
+            None => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Finding {
+    pub index: usize,
+    pub advisory: String,
+    pub namespace: String,
+    pub advisory_url: Option<String>,
+    pub package: String,
+    pub version: String,
+    pub purl: Option<String>,
+    pub source: Option<String>,
+    pub severity: Severity,
+    pub priority: Option<i64>,
+    pub direct: bool,
+    pub fix: Option<String>,
+    pub reported: Value,
+    #[serde(skip)]
+    assessment_index: Option<usize>,
+}
+
+impl Finding {
+    pub(crate) fn group_key(&self) -> Option<(&str, &str, &str)> {
+        let purl = self.purl.as_deref()?;
+        let parsed = purl.parse::<PackageUrl>().ok()?;
+        (parsed.version() == Some(self.version.as_str())).then_some((
+            purl,
+            self.version.as_str(),
+            self.source.as_deref()?,
+        ))
+    }
+
+    pub(crate) fn rank(&self) -> (Option<i64>, bool, bool, bool) {
+        (
+            self.priority,
+            self.direct,
+            self.source.is_some(),
+            self.fix.is_some(),
+        )
+    }
+}
+
+pub(crate) struct Evidence {
+    pub project: String,
+    pub scan: i64,
+    pub counts: BTreeMap<Severity, usize>,
+    pub findings: Vec<Finding>,
+    advisory_evidence: Vec<Value>,
+}
+
+impl Evidence {
+    pub(crate) fn match_json(&self, finding: &Finding) -> Value {
+        let mut row = serde_json::json!(finding);
+        row["assessment"] = finding
+            .assessment_index
+            .and_then(|index| self.advisory_evidence.get(index))
+            .cloned()
+            .unwrap_or(Value::Null);
+        row
+    }
+}
+
+pub(crate) async fn load(
+    store: AdvisoryStore<'_>,
+    target: i64,
+    evaluation: i64,
+) -> Result<Option<Evidence>> {
+    let Some(saved) = store.saved_evaluation(target, evaluation).await? else {
+        return Ok(None);
+    };
+    let scan: Value = serde_json::from_slice(&saved.scan_report)?;
+    let mut report: Value = serde_json::from_slice(&saved.evaluation_report)?;
+    let advisory_evidence = match report["advisories"].take() {
+        Value::Array(entries) => entries,
+        _ => Vec::new(),
+    };
+    let rows = scan
+        .pointer("/provider_report/findings")
+        .and_then(Value::as_array);
+    let mut findings = Vec::with_capacity(rows.map_or(0, Vec::len));
+    let mut counts = BTreeMap::new();
+    if saved.provider == crate::grype::NAME && rows.is_some_and(|rows| !rows.is_empty()) {
+        let grype = crate::grype_remediation::read_report(&saved.scan_report)?;
+        let priorities = store
+            .prior_osv_assessment(saved.observation_id, evaluation)
+            .await?
+            .map(|(scan, report)| -> Result<_> {
+                Ok(osv_priorities(
+                    &serde_json::from_slice(&scan)?,
+                    &serde_json::from_slice(&report)?,
+                ))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        for ((index, raw), matched) in rows.into_iter().flatten().enumerate().zip(&grype.findings) {
+            let artifact = &matched.artifact;
+            let vulnerability = &matched.vulnerability;
+            let priority = artifact
+                .purl
+                .as_ref()
+                .and_then(|purl| priorities.get(&(vulnerability.id.clone(), purl.clone())))
+                .copied();
+            let fix = crate::grype_remediation::verified_fixed_version(&grype, matched)
+                .map(str::to_owned);
+            findings.push(Finding {
+                index: index + 1,
+                advisory: vulnerability.id.clone(),
+                namespace: vulnerability.namespace.clone(),
+                advisory_url: advisory_url(&vulnerability.id, &saved.provider).or_else(|| {
+                    vulnerability
+                        .data_source
+                        .as_deref()
+                        .and_then(crate::grype::safe_data_source)
+                }),
+                package: package_name(artifact.purl.as_deref())
+                    .unwrap_or_else(|| artifact.name.clone()),
+                version: artifact.version.clone(),
+                purl: artifact.purl.clone(),
+                source: repository_path(artifact.locations.as_deref(), &saved.source),
+                severity: Severity::grype(&vulnerability.severity),
+                priority,
+                direct: matched.is_exact_direct_match(),
+                fix,
+                reported: raw.clone(),
+                assessment_index: None,
+            });
+        }
+    } else if saved.provider == "OSV" {
+        let advisories = osv_advisories(&advisory_evidence);
+        for (index, raw) in rows.into_iter().flatten().enumerate() {
+            let id = raw["id"].as_str().unwrap_or_default();
+            let purl = raw["purl"].as_str();
+            let assessment_index = advisories
+                .get(&(Some(id), raw["modified"].as_str()))
+                .copied();
+            let entry = assessment_index.map(|index| &advisory_evidence[index]);
+            let package = purl.and_then(|value| value.parse::<PackageUrl>().ok());
+            let version = package
+                .as_ref()
+                .and_then(PackageUrl::version)
+                .unwrap_or_default()
+                .to_owned();
+            let fix = package.and_then(|mut value| {
+                value.without_version();
+                entry?["advisory"]["published_fixes"][value.to_string()]
+                    .as_str()
+                    .map(str::to_owned)
+            });
+            let assessment = entry.and_then(|entry| assessment(entry, purl.unwrap_or_default()));
+            findings.push(Finding {
+                index: index + 1,
+                advisory: id.to_owned(),
+                namespace: saved.provider.clone(),
+                advisory_url: advisory_url(id, &saved.provider),
+                package: package_name(purl)
+                    .unwrap_or_else(|| purl.unwrap_or("Unknown package").to_owned()),
+                version,
+                purl: purl.map(str::to_owned),
+                source: None,
+                severity: Severity::cvss(assessment.and_then(|item| item["cvss"].as_f64())),
+                priority: urgent(assessment),
+                direct: false,
+                fix,
+                reported: raw.clone(),
+                assessment_index,
+            });
+        }
+    }
+    for row in &findings {
+        *counts.entry(row.severity).or_default() += 1;
+    }
+    let project = std::path::Path::new(&saved.project);
+    let project = if project.is_absolute() {
+        project
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Project")
+            .to_owned()
+    } else {
+        saved.project
+    };
+    Ok(Some(Evidence {
+        project,
+        scan: saved.scan_id,
+        counts,
+        findings,
+        advisory_evidence,
+    }))
+}
+
+fn repository_path(locations: Option<&[crate::grype::Location]>, source: &str) -> Option<String> {
+    if source.starts_with("container:") {
+        return None;
+    }
+    let git = crate::discovery_sources::registered_remote(source)
+        .ok()
+        .flatten()
+        .is_some();
+    let locations = locations?;
+    let paths = locations
+        .iter()
+        .map(|location| {
+            if location.layer_id.is_some() {
+                return None;
+            }
+            let path = &location.path;
+            let path = source
+                .strip_prefix("ase-directory:")
+                .and_then(|root| {
+                    path.strip_prefix(root.trim_end_matches('/'))?
+                        .strip_prefix('/')
+                })
+                .or_else(|| git.then(|| path.strip_prefix('/').unwrap_or(path)))
+                .unwrap_or(path);
+            (!path.contains(['\\', ':'])
+                && !path.chars().any(char::is_control)
+                && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+            .then_some(path)
+        })
+        .collect::<Option<BTreeSet<_>>>()?;
+    (paths.len() == 1).then(|| paths.first().unwrap().to_string())
+}
+
+fn package_name(purl: Option<&str>) -> Option<String> {
+    let purl = purl?.parse::<PackageUrl>().ok()?;
+    Some(match purl.namespace() {
+        Some(namespace) => format!("{namespace}/{}", purl.name()),
+        None => purl.name().to_owned(),
+    })
+}
+
+fn osv_advisories(entries: &[Value]) -> BTreeMap<(Option<&str>, Option<&str>), usize> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            (
+                (
+                    entry["advisory"]["id"].as_str(),
+                    entry["advisory"]["modified"].as_str(),
+                ),
+                index,
+            )
+        })
+        .collect()
+}
+
+fn assessment<'a>(entry: &'a Value, purl: &str) -> Option<&'a Value> {
+    entry["package_policies"][purl]
+        .get("assessment")
+        .or_else(|| entry.get("assessment"))
+}
+
+fn urgent(assessment: Option<&Value>) -> Option<i64> {
+    Priority::deserialize(assessment?.get("priority")?)
+        .ok()?
+        .urgent_rank()
+}
+
+fn osv_priorities(scan: &Value, report: &Value) -> BTreeMap<(String, String), i64> {
+    let entries = report["advisories"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let advisories = osv_advisories(entries);
+    let mut ranks = BTreeMap::new();
+    for row in scan["provider_report"]["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let (Some(id), Some(purl)) = (row["id"].as_str(), row["purl"].as_str()) else {
+            continue;
+        };
+        let Some(index) = advisories.get(&(Some(id), row["modified"].as_str())) else {
+            continue;
+        };
+        let entry = &entries[*index];
+        if !entry["advisory"]["withdrawn"].is_null() {
+            continue;
+        }
+        let Some(rank) = urgent(assessment(entry, purl)) else {
+            continue;
+        };
+        for alias in std::iter::once(id).chain(
+            entry["advisory"]["aliases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        ) {
+            let current = ranks
+                .entry((alias.to_owned(), purl.to_owned()))
+                .or_insert(rank);
+            *current = (*current).max(rank);
+        }
+    }
+    ranks
+}
+
+pub(crate) fn advisory_url(id: &str, provider: &str) -> Option<String> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    if id.starts_with("GHSA-") {
+        Some(format!("https://github.com/advisories/{id}"))
+    } else if provider == "OSV" && !matches!(id, "." | "..") {
+        Some(format!("https://osv.dev/vulnerability/{id}"))
+    } else if id.starts_with("CVE-") {
+        Some(format!("https://www.cve.org/CVERecord?id={id}"))
+    } else {
+        None
+    }
+}

@@ -100,6 +100,25 @@ fn direct_match(finding: &Finding, (distro, release): (&str, &str)) -> Option<Pa
     .then_some(purl)
 }
 
+pub(crate) fn verified_fixed_version<'a>(
+    report: &GrypeReport,
+    finding: &'a Finding,
+) -> Option<&'a str> {
+    if let Some((version, _)) = crate::remediation_plan::renovate_rule(finding) {
+        return Some(version);
+    }
+    direct_match(finding, dpkg_release(report)?)?;
+    let [fixed] = finding.vulnerability.fix.versions.as_deref()? else {
+        return None;
+    };
+    let installed = &finding.artifact.version;
+    (finding.vulnerability.fix.state == "fixed"
+        && valid_debian_version(installed)
+        && valid_debian_version(fixed)
+        && deb_version::compare_versions(installed, fixed).is_lt())
+    .then_some(fixed)
+}
+
 pub(crate) fn direct_application_selector(
     finding: &Finding,
 ) -> Option<(PackageUrl<'static>, String)> {

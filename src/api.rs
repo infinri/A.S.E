@@ -1,6 +1,8 @@
 mod access;
 
-use access::{Principal, authorize, browser_headers, grants, session};
+use access::{
+    Principal, authorize, browser_headers, gateway_browser, grants, protect_browser, session,
+};
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddr},
@@ -13,7 +15,7 @@ use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -43,6 +45,7 @@ struct App {
     token_hash: [u8; 32],
     auditor_hash: Option<[u8; 32]>,
     operator_gateway: Option<crate::operator_gateway::OperatorGateway>,
+    customer_gateway: Option<crate::operator_gateway::CustomerGateway>,
     projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
     package_matches: package_behavior::MatchCache,
@@ -369,6 +372,84 @@ struct LifecyclePage {
     #[serde(default)]
     after: i64,
     report: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct EvidenceQuery {
+    evaluation: i64,
+    finding: Option<usize>,
+    group: Option<usize>,
+    critical: Option<u8>,
+    #[serde(default)]
+    after: usize,
+}
+
+async fn evaluation_evidence(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(query): Query<EvidenceQuery>,
+) -> ApiResult {
+    use crate::finding_evidence::{Severity, load};
+    if query.evaluation <= 0
+        || [
+            query.finding.is_some(),
+            query.group.is_some(),
+            query.critical.is_some(),
+        ]
+        .into_iter()
+        .filter(|selected| *selected)
+        .count()
+            > 1
+        || query.critical.is_some_and(|value| value != 1)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let evidence = load(app.db.advisory(), target, query.evaluation)
+        .await
+        .map_err(stored)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let group = if let Some(index) = query.group {
+        Some(
+            evidence
+                .findings
+                .iter()
+                .find(|row| row.index == index)
+                .and_then(|row| row.group_key())
+                .ok_or(StatusCode::NOT_FOUND)?,
+        )
+    } else {
+        None
+    };
+    if let Some(index) = query.finding
+        && !evidence.findings.iter().any(|row| row.index == index)
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let mut rows = evidence
+        .findings
+        .iter()
+        .filter(|row| {
+            row.index > query.after
+                && query.finding.is_none_or(|index| row.index == index)
+                && group.is_none_or(|key| row.group_key() == Some(key))
+                && (query.critical.is_none() || row.severity == Severity::Critical)
+        })
+        .take(51)
+        .collect::<Vec<_>>();
+    let next = if rows.len() == 51 {
+        rows.pop();
+        rows.last().map(|row| row.index)
+    } else {
+        None
+    };
+    let rows = rows
+        .into_iter()
+        .map(|row| evidence.match_json(row))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "project": evidence.project, "scan": evidence.scan, "evaluation": query.evaluation,
+        "counts": evidence.counts, "findings": rows, "next_after": next,
+    })))
 }
 
 async fn lifecycle(
@@ -712,6 +793,16 @@ pub async fn serve(
         })
         .transpose()?;
     reserved.extend(operator_gateway.as_ref().map(|gateway| gateway.digest));
+    let customer_gateway = std::env::var_os("ASE_CUSTOMER_GATEWAY_CONFIG")
+        .map(|path| {
+            crate::operator_gateway::CustomerGateway::load(std::path::Path::new(&path), &reserved)
+        })
+        .transpose()?;
+    reserved.extend(
+        customer_gateway
+            .as_ref()
+            .map(|gateway| gateway.identity.digest),
+    );
     let projects = std::env::var_os("ASE_PROJECT_ACCOUNTS")
         .map(|path| crate::project_access::Credential::load(std::path::Path::new(&path), &reserved))
         .transpose()?
@@ -725,6 +816,7 @@ pub async fn serve(
         database_path,
         auditor_hash,
         operator_gateway,
+        customer_gateway,
         token_hash,
         projects,
         requests: Semaphore::new(8),
@@ -785,6 +877,10 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .route("/targets/{target}/inventory", get(inventory).post(import))
         .route("/targets/{target}/lifecycle", get(lifecycle))
         .route(
+            "/targets/{target}/evaluation-evidence",
+            get(evaluation_evidence),
+        )
+        .route(
             "/targets/{target}/function-reachability",
             get(function_reachability),
         )
@@ -829,7 +925,20 @@ fn router(app: Shared, address: SocketAddr) -> Router {
     Router::new()
         .route(
             "/",
-            get(|| async { Html(include_str!("../dashboard/index.html")) }),
+            get(|State(app): State<Shared>, headers: HeaderMap| async move {
+                let page = include_str!("../dashboard/index.html");
+                Html(if gateway_browser(&app, &headers) {
+                    std::borrow::Cow::Owned(
+                        page.replace(
+                            "<html lang=\"en\">",
+                            "<html lang=\"en\" data-browser-auth=\"customer\">",
+                        )
+                        .replace("<form id=\"login\">", "<form id=\"login\" hidden>"),
+                    )
+                } else {
+                    std::borrow::Cow::Borrowed(page)
+                })
+            }),
         )
         .route(
             "/app.js",
@@ -858,6 +967,7 @@ fn router(app: Shared, address: SocketAddr) -> Router {
                 )
             }),
         )
+        .route_layer(middleware::from_fn_with_state(app.clone(), protect_browser))
         .nest("/api", api)
         .with_state(app)
         .layer(middleware::from_fn_with_state(hosts, browser_headers))

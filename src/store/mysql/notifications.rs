@@ -334,6 +334,18 @@ mod tests {
         let evaluation = store
             .record_evaluation(target, &scan, 0, b"{}", evidence(&rank), None)
             .await?;
+        let saved = store.saved_evaluation(target, evaluation).await?.unwrap();
+        assert_eq!(saved.provider, "OSV");
+        assert_eq!(saved.project, "outbox fixture");
+        assert_eq!(saved.scan_id, scan.id);
+        assert_eq!(saved.scan_report, b"{}");
+        assert_eq!(saved.evaluation_report, b"{}");
+        assert!(
+            store
+                .saved_evaluation(target + 1, evaluation)
+                .await?
+                .is_none()
+        );
         use crate::store::notifications::{claim_and_schedule_retry, verify_reopened_retry};
         let (now, claim) = claim_and_schedule_retry(store, evaluation).await?;
         drop(db);

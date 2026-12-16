@@ -174,6 +174,9 @@ impl Config {
                 *path = base.join(&path);
             }
         }
+        for destination in config.notifications.values() {
+            destination.dashboard_base()?;
+        }
         for (owner, route) in &config.notification_routes {
             ensure!(
                 !owner.trim().is_empty(),

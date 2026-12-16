@@ -12,7 +12,9 @@ let behaviorListRequest = 0, behaviorDetailRequest = 0;
 async function api(path, options = {}) {
   const response = await fetch("/api/" + path, {...options, headers: {...options.headers, ...(token ? {Authorization: "Bearer " + token} : {})}});
   if (options.allowMissing && response.status === 404) return null;
-  if (response.status === 401) throw new Error("Access denied. Reconnect with the operator token.");
+  if (response.status === 401) throw new Error(gatewaySession
+    ? "Your sign-in session is unavailable. Reload this page to sign in again."
+    : "Access denied. Reconnect with your API token.");
   if (!response.ok) throw new Error("Request failed (HTTP " + response.status + ").");
   return response.json();
 }
@@ -420,6 +422,68 @@ onTargetSubmit(el("inventoryPolicyForm"), async (form, current) => {
   const report = await postJson("targets/" + target + "/inventory-policy", input);
   if (current === generation) el("inventoryPolicyResult").textContent = JSON.stringify(report, null, 2);
 });
+async function openEvaluation() {
+  const current = ++generation, container = el("evaluationEvidence");
+  const query = new URLSearchParams({evaluation: deepLink.get("evaluation")});
+  for (const field of ["finding", "group", "critical"]) {
+    if (deepLink.has(field)) query.set(field, deepLink.get(field));
+  }
+  const route = "targets/" + deepLink.get("target") + "/evaluation-evidence?";
+  el("status").textContent = "Loading saved evaluation…";
+  container.replaceChildren();
+  try {
+    async function page(after, control) {
+      query.set("after", after);
+      const result = await api(route + query);
+      if (current !== generation) return;
+      if (control) control.remove();
+      else {
+        el("login").hidden = true;
+        container.hidden = false;
+        const heading = document.createElement("h2"), counts = document.createElement("p");
+        heading.textContent = result.project + " · Evaluation #" + result.evaluation;
+        const summary = ["critical", "high", "medium", "low", "negligible", "unknown"]
+          .map(level => (result.counts[level] || 0) + " " + level);
+        counts.textContent = "Scan #" + result.scan + " · Raw matches · " + summary.join(" · ");
+        const dashboard = document.createElement("a");
+        dashboard.href = gatewaySession && deepLink.has("sso") ? "/?sso=1" : "/";
+        dashboard.textContent = "Monitoring dashboard";
+        container.append(heading, counts, dashboard);
+        if (["finding", "group", "critical"].some(field => deepLink.has(field))) {
+          const full = document.createElement("a");
+          const params = new URLSearchParams(deepLink);
+          for (const field of ["finding", "group", "critical"]) params.delete(field);
+          full.href = "?" + params;
+          full.textContent = "Full evaluation";
+          container.append(" · ", full);
+        }
+      }
+      for (const finding of result.findings) {
+        const heading = document.createElement("h3"), metadata = document.createElement("p");
+        heading.textContent = [finding.package, finding.version, finding.advisory].filter(Boolean).join(" · ");
+        const reportedFix = finding.reported.vulnerability?.fix;
+        metadata.textContent = [
+          "Match #" + finding.index, finding.severity, finding.purl, finding.source,
+          reportedFix?.versions?.length ? "Reported fixes " + reportedFix.versions.join(", ") :
+            finding.fix ? "Published fix " + finding.fix : null
+        ].filter(Boolean).join(" · ");
+        container.append(heading, metadata);
+        evidence(container, "Recorded match and advisory evidence", {match: finding.reported, assessment: finding.assessment});
+      }
+      if (result.next_after) button(container, "More matches", next => page(result.next_after, next));
+      if (!result.findings.length) {
+        const empty = document.createElement("p");
+        empty.textContent = "No matches for this selection.";
+        container.append(empty);
+      }
+      el("status").textContent = "";
+    }
+    await page(0);
+  } catch (error) {
+    if (current === generation) el("status").textContent = error.message;
+  }
+}
+
 async function refresh(selected) {
   const current = ++generation;
   el("status").textContent = "Loading monitoring data…";
@@ -479,12 +543,28 @@ async function refresh(selected) {
     if (targets.length) await detail(); else el("status").textContent = "No targets registered.";
   } catch (error) { if (current === generation) el("status").textContent = error.message; }
 }
-const gatewaySession = new URLSearchParams(location.search).get("sso") === "1";
+const deepLink = new URLSearchParams(location.search);
+const gatewaySession = document.documentElement?.dataset?.browserAuth === "customer" || deepLink.get("sso") === "1";
+const hasEvaluation = deepLink.has("evaluation") || deepLink.has("target");
+function connect() {
+  if (!hasEvaluation) return refresh();
+  if (!/^[1-9][0-9]*$/.test(deepLink.get("target")) || !/^[1-9][0-9]*$/.test(deepLink.get("evaluation"))) {
+    el("status").textContent = "Invalid evaluation link.";
+    return;
+  }
+  return openEvaluation();
+}
 if (gatewaySession) {
   el("login").hidden = true;
-  refresh();
+  connect();
 }
-el("login").addEventListener("submit", event => {event.preventDefault(); token = el("token").value; el("token").value = ""; refresh();});
+el("login").addEventListener("submit", event => {
+  event.preventDefault();
+  if (gatewaySession) return;
+  token = el("token").value;
+  el("token").value = "";
+  connect();
+});
 el("refresh").addEventListener("click", () => refresh(el("target").value || undefined));
 el("target").addEventListener("change", detail);
 el("disconnect").addEventListener("click", () => {

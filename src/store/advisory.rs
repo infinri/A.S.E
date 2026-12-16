@@ -77,6 +77,18 @@ pub(crate) struct RoutedOccurrence {
     pub urgent_priority: i64,
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct SavedEvaluation {
+    pub provider: String,
+    pub scan_id: i64,
+    pub snapshot_id: i64,
+    pub observation_id: i64,
+    pub project: String,
+    pub source: String,
+    pub scan_report: Vec<u8>,
+    pub evaluation_report: Vec<u8>,
+}
+
 #[derive(Clone, Copy)]
 pub enum AdvisoryStore<'a> {
     Sqlite(&'a Store),
@@ -103,20 +115,22 @@ impl<'a> From<&'a MysqlInventory> for AdvisoryStore<'a> {
 }
 
 impl AdvisoryStore<'_> {
-    pub(crate) async fn notification_scan(
+    pub(crate) async fn saved_evaluation(
         self,
         target: i64,
         evaluation: i64,
-    ) -> Result<Option<(String, Vec<u8>, i64, Option<Vec<u8>>)>> {
+    ) -> Result<Option<SavedEvaluation>> {
         macro_rules! query {
             ($store:expr, $provider:literal, $where:literal) => {
                 sqlx::query_as(concat!(
                     "SELECT ",
                     $provider,
-                    ", s.report, s.snapshot_id, CASE WHEN s.provider = 'OSV' THEN e.report END
+                    " AS provider, s.id AS scan_id, s.snapshot_id, s.observation_id,
+                     t.name AS project, t.source, s.report AS scan_report, e.report AS evaluation_report
                      FROM advisory_evaluations e
                      JOIN provider_scans s ON s.id = e.scan_id
-                     JOIN inventory_snapshots i ON i.id = s.snapshot_id ",
+                     JOIN inventory_snapshots i ON i.id = s.snapshot_id
+                     JOIN targets t ON t.id = i.target_id ",
                     $where
                 ))
                 .bind(target)
@@ -138,6 +152,28 @@ impl AdvisoryStore<'_> {
                 "WHERE i.target_id = ? AND e.id = ?"
             ),
         })
+    }
+
+    pub(crate) async fn prior_osv_assessment(
+        self,
+        observation: i64,
+        evaluation: i64,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        use sqlx::QueryBuilder;
+        Ok(with_store!(self, db, {
+            QueryBuilder::new(
+                "SELECT s.report, e.report FROM advisory_evaluations e
+                 JOIN provider_scans s ON s.id = e.scan_id
+                 WHERE s.provider = 'OSV' AND s.observation_id = ",
+            )
+            .push_bind(observation)
+            .push(" AND e.id < ")
+            .push_bind(evaluation)
+            .push(" ORDER BY e.id DESC LIMIT 1")
+            .build_query_as()
+            .fetch_optional(&db.pool)
+            .await?
+        }))
     }
 
     pub async fn risk_history(self, target: i64, after: i64) -> Result<serde_json::Value> {
@@ -464,11 +500,11 @@ mod tests {
         assert_eq!(view["occurrences"][0]["state"], "not_observed");
         assert_eq!(view["occurrences"][0]["first_evaluation_id"], first_eval);
 
-        let osv = store.notification_scan(target, first_eval).await?.unwrap();
-        assert_eq!(osv.0, "OSV");
-        assert_eq!(osv.1.as_slice(), b"{}");
-        assert_eq!(osv.2, snapshot.id);
-        assert_eq!(osv.3.as_deref(), Some(b"{}".as_slice()));
+        let osv = store.saved_evaluation(target, first_eval).await?.unwrap();
+        assert_eq!(osv.provider, "OSV");
+        assert_eq!(osv.scan_report.as_slice(), b"{}");
+        assert_eq!(osv.snapshot_id, snapshot.id);
+        assert_eq!(osv.evaluation_report, b"{}");
 
         store
             .record_scan(snapshot, crate::grype::NAME, b"{}")
@@ -480,11 +516,11 @@ mod tests {
         let grype_eval = store
             .record_evaluation(target, &grype, 0, b"{}", evidence(), None)
             .await?;
-        let grype = store.notification_scan(target, grype_eval).await?.unwrap();
-        assert_eq!(grype.0, crate::grype::NAME);
-        assert_eq!(grype.1.as_slice(), b"{}");
-        assert_eq!(grype.2, snapshot.id);
-        assert_eq!(grype.3, None);
+        let grype = store.saved_evaluation(target, grype_eval).await?.unwrap();
+        assert_eq!(grype.provider, crate::grype::NAME);
+        assert_eq!(grype.scan_report.as_slice(), b"{}");
+        assert_eq!(grype.snapshot_id, snapshot.id);
+        assert_eq!(grype.evaluation_report, b"{}");
         Ok(())
     }
 

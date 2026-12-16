@@ -1,5 +1,6 @@
 mod context;
 mod email;
+mod slack;
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -42,14 +43,35 @@ pub struct HttpDestination {
     allowed_host: String,
     #[serde(default)]
     include_findings: bool,
+    dashboard_base_url: Option<String>,
 }
 
 enum PreparedDestination {
-    Http(Client, HttpProvider, Url, bool),
+    Http(Client, HttpProvider, Url, bool, Option<Url>),
     Email(Box<email::PreparedEmail>),
 }
 
 impl Destination {
+    pub(crate) fn dashboard_base(&self) -> Result<Option<Url>> {
+        let destination = match self {
+            Self::Slack(destination) | Self::Webhook(destination) | Self::Teams(destination) => {
+                destination
+            }
+            Self::Email(_) => return Ok(None),
+        };
+        destination
+            .dashboard_base_url
+            .as_deref()
+            .map(|value| {
+                ensure!(
+                    matches!(self, Self::Slack(_)),
+                    "dashboard_base_url is only supported for Slack"
+                );
+                slack::dashboard_base(value).context("invalid Slack dashboard_base_url")
+            })
+            .transpose()
+    }
+
     fn prepare(
         &self,
         http_client: &mut Option<Result<Client, reqwest::Error>>,
@@ -74,6 +96,7 @@ impl Destination {
             provider,
             endpoint,
             destination.include_findings,
+            self.dashboard_base()?,
         ))
     }
 }
@@ -329,9 +352,32 @@ pub(crate) async fn deliver(
             .get(lease.destination.as_str())
             .context("claimed notification destination is unavailable")?;
         let outcome = match destination {
-            PreparedDestination::Http(client, provider, endpoint, include_findings) => {
+            PreparedDestination::Http(
+                client,
+                provider,
+                endpoint,
+                include_findings,
+                dashboard_base,
+            ) => {
                 let mut payload = provider.payload(&lease, kind);
-                if *include_findings && matches!(kind, NotificationKind::Advisory) {
+                if matches!(kind, NotificationKind::Advisory)
+                    && matches!(provider, HttpProvider::Slack)
+                {
+                    match crate::finding_evidence::load(store, lease.target_id, lease.evaluation_id)
+                        .await
+                    {
+                        Ok(Some(evidence)) => {
+                            payload = slack::payload(
+                                &evidence,
+                                dashboard_base.as_ref(),
+                                lease.target_id,
+                                lease.evaluation_id,
+                                *include_findings,
+                            );
+                        }
+                        _ => report_context_unavailable(provider, &mut payload),
+                    }
+                } else if *include_findings && matches!(kind, NotificationKind::Advisory) {
                     match sample.get(store, &lease).await {
                         Ok(findings) => provider.enrich(&mut payload, findings),
                         Err(_) => report_context_unavailable(provider, &mut payload),
@@ -456,6 +502,7 @@ mod tests {
             endpoint_env: "ASE_TEST_ENDPOINT".into(),
             allowed_host: "notify.example.org".into(),
             include_findings: false,
+            dashboard_base_url: None,
         };
         assert!(
             destination
