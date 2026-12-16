@@ -76,15 +76,6 @@ impl Finding {
             self.source.as_deref()?,
         ))
     }
-
-    pub(crate) fn rank(&self) -> (Option<i64>, bool, bool, bool) {
-        (
-            self.priority,
-            self.direct,
-            self.source.is_some(),
-            self.fix.is_some(),
-        )
-    }
 }
 
 pub(crate) struct Evidence {
@@ -93,9 +84,23 @@ pub(crate) struct Evidence {
     pub counts: BTreeMap<Severity, usize>,
     pub findings: Vec<Finding>,
     advisory_evidence: Vec<Value>,
+    has_finding_data: bool,
 }
 
 impl Evidence {
+    pub(crate) fn advisory_ids(&self) -> Option<BTreeSet<(&str, &str)>> {
+        if !self.has_finding_data {
+            return None;
+        }
+        self.findings
+            .iter()
+            .map(|row| {
+                (!row.advisory.is_empty() && !row.namespace.is_empty())
+                    .then_some((row.namespace.as_str(), row.advisory.as_str()))
+            })
+            .collect()
+    }
+
     pub(crate) fn match_json(&self, finding: &Finding) -> Value {
         let mut row = serde_json::json!(finding);
         row["assessment"] = finding
@@ -258,6 +263,12 @@ pub(crate) async fn load(
         counts,
         findings,
         advisory_evidence,
+        has_finding_data: rows.is_some_and(|rows| {
+            saved.provider == "OSV"
+                || (saved.provider == crate::grype::NAME
+                    && (!rows.is_empty()
+                        || crate::grype_remediation::read_report(&saved.scan_report).is_ok()))
+        }),
     }))
 }
 

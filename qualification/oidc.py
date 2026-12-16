@@ -241,9 +241,12 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         return original.path + "?" + original.query
 
     blocks = json.loads(slack.read_text())["blocks"]
-    review = local_link(re.search(r"<([^<>]+)\|Review all critical matches>", blocks[2]["text"]["text"])[1])
-    grouped = local_link(re.search(r"<([^<>]+)\|Evidence \(all severities\)>", blocks[3]["text"]["text"])[1])
-    single = local_link(re.search(r"<([^<>]+)\|Evidence>", blocks[4]["text"]["text"])[1])
+    content = "\n".join(block["text"]["text"] for block in blocks if "text" in block)
+    review = local_link(re.search(r"<([^<>]+)\|Review critical findings>", content)[1])
+    report = local_link(re.search(r"<([^<>]+)\|View technical report>", content)[1])
+    # Historical Slack links must still preserve exact package and finding scopes.
+    grouped = report + "&group=2"
+    single = report + "&finding=5"
     prefix = "/api/targets/1/evaluation-evidence?"
     evidence = prefix + urlsplit(grouped).query
     denied = evidence.replace("/targets/1/", "/targets/2/")
@@ -289,6 +292,10 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         assert not any(urlsplit(request.url).path == "/authorize" for request in requests), [
             urlsplit(request.url).path for request in requests
         ]
+        page.goto(gateway + report)
+        page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
+        assert page.url == gateway + report
+        assert panel.get_by_role("heading", level=3).count() == 11
         page.goto(gateway + review)
         page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
         assert page.url == gateway + review

@@ -201,6 +201,14 @@ impl HttpProvider {
                 }
                 payload
             }
+            HttpProvider::Slack if matches!(kind, NotificationKind::Advisory) => {
+                let message = if notification_priority(lease).is_some() {
+                    "Prompt technical review recommended. An A.S.E. security assessment is available."
+                } else {
+                    "An A.S.E. security assessment is available."
+                };
+                json!({ "text": message })
+            }
             HttpProvider::Slack => json!({ "text": evaluation_message(lease, kind) }),
             HttpProvider::Teams => json!({
                 "type": "message",
@@ -367,12 +375,19 @@ pub(crate) async fn deliver(
                         .await
                     {
                         Ok(Some(evidence)) => {
+                            let change = slack::assessment_change(
+                                store,
+                                &evidence,
+                                lease.target_id,
+                                lease.evaluation_id,
+                            )
+                            .await;
                             payload = slack::payload(
                                 &evidence,
                                 dashboard_base.as_ref(),
                                 lease.target_id,
                                 lease.evaluation_id,
-                                *include_findings,
+                                &change,
                             );
                         }
                         _ => report_context_unavailable(provider, &mut payload),
@@ -547,11 +562,9 @@ mod tests {
             HttpProvider::Webhook.payload(&lease, NotificationKind::Advisory)["priority"],
             "P0"
         );
-        assert!(
-            HttpProvider::Slack.payload(&lease, NotificationKind::Advisory)["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("P0: A.S.E. advisory evaluation #2")
+        assert_eq!(
+            HttpProvider::Slack.payload(&lease, NotificationKind::Advisory)["text"],
+            "Prompt technical review recommended. An A.S.E. security assessment is available."
         );
         let message = HttpProvider::Teams.payload(&lease, NotificationKind::Advisory);
         assert_eq!(message["attachments"][0]["content"]["type"], "AdaptiveCard");

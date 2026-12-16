@@ -232,32 +232,34 @@ All four synthetic receipts passed on Linux. Hosted acceptance still needs the S
 
 ## Finding context and ticket handoff
 
-Slack advisory alerts include the project, raw match counts by severity and the
-saved scan and evaluation IDs. Add these settings to a Slack destination:
+Slack advisory alerts explain who should review the findings and what to do.
+They show raw vulnerability matches by severity and count distinct critical
+advisories and identified packages separately. A dependency match can require
+technical review before anyone can determine whether a live system is affected.
+
+The Slack alert compares distinct advisories with the previous saved assessment
+for the same project, scanner, inventory origin, and inventory context. Newly
+detected means absent from that previous assessment, so it can include a
+returning advisory. A first assessment establishes the comparison baseline.
+The dashboard report displays the scan and evaluation IDs.
+
+Set the dashboard base URL on the Slack destination:
 
 ```toml
 dashboard_base_url = "https://audit.example.com/"
-include_findings = true
 ```
+
+**Review critical findings** opens only the critical matches from the saved
+evaluation. **View technical report** opens the full evaluation, including
+advisories, versions, dependency paths, occurrences, and reported fixes. The
+links open the dashboard in read-only mode. Anyone who can reach the dashboard
+address can read its findings.
 
 For automatic Slack delivery after a scheduled Grype scan with matches, set
 `grype_summary = ["security"]` in the owner's notification route. Replace
-`security` with the configured Slack destination name.
-
-The dashboard URL enables the review action and evidence links. With
-`include_findings` enabled, Slack shows up to three groups with critical matches.
-A group requires the same package URL, installed version and unambiguous
-repository-relative source. A.S.E. ranks the groups using recorded priority and
-match evidence. Each group separates its critical count from its total match
-and advisory counts. A shared fix appears only when it covers every occurrence.
-When the supported fixes vary, follow the evidence link for each advisory's
-reported fixes. The evidence page keeps each saved occurrence, including those
-with different or unavailable fixes. **Evidence (all severities)** opens the
-group's package, version and source in the saved evaluation. **Review all
-critical matches** opens only that evaluation's critical matches. The full
-evaluation lists all severities for the project. Configure the
-[customer browser gateway](oidc-gateway.md#project-scoped-customer-browser-mode)
-for token-free browser sign-in.
+`security` with the configured Slack destination name. This route sends
+assessment summaries. Slack keeps package and advisory details in the
+dashboard even if the destination has `include_findings = true`.
 
 For Teams and generic HTTPS destinations, `include_findings = true` enables
 the existing bounded sample with advisory, package, published fix and dependency

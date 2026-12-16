@@ -120,8 +120,9 @@ authenticated API traffic uses the customer or operator gateway identity. Multip
 organizations use independent proxy, IdP, credential and database boundaries.
 
 Set the Slack destination's `dashboard_base_url = "https://audit.example.com/"`
-to the customer's public dashboard URL. Set `include_findings = true` to include
-up to three critical package groups. Use an address your intended Slack readers can reach. The saved evaluation and finding URLs open anonymously.
+to a dashboard address the intended Slack readers can reach. The Slack alert
+links to the critical findings and full technical report for the saved
+evaluation. Both views open anonymously.
 
 To qualify customer mode locally, capture the synthetic Slack payload using
 `qualification/slack_alert.py` on an isolated network where
