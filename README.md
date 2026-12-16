@@ -5,7 +5,7 @@
 
 # A.S.E. V2 (Automated Security Evaluator)
 
-A.S.E. is an open-source, self-hosted vulnerability management platform for small businesses, development teams and software agencies. It monitors software inventories and known vulnerabilities, uses application-specific evidence to prioritize findings, and helps verify that fixes reach deployed applications.
+A.S.E. is an open-source, self-hosted vulnerability management platform that continuously monitors software inventories, prioritizes vulnerabilities using application-specific evidence, and helps verify that fixes reach deployed applications.
 
 **Discover what is vulnerable. Determine what matters. Confirm that fixes reach production.**
 
