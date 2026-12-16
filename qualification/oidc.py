@@ -6,6 +6,7 @@ from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -25,7 +26,8 @@ def b64url(value):
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
 
 
-def qualify(ase, proxy, operator_mode=False):
+def qualify(ase, proxy, operator_mode=False, slack=None, chromium=None, redis_url=None):
+    customer_mode = slack is not None
     signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = signing_key.public_key().public_numbers()
@@ -92,6 +94,20 @@ def qualify(ase, proxy, operator_mode=False):
         Thread(target=idp.serve_forever, daemon=True).start()
         root = Path(directory)
         env = os.environ | {"ASE_API_TOKEN": operator, "ASE_AUDITOR_TOKEN": reader}
+        if customer_mode:
+            from slack_alert import seed_evaluation
+
+            database = root / "test.db"
+            subprocess.run([ase, "--database", database, "add", "fixture", "--version", "1"],
+                           check=True, capture_output=True, timeout=10)
+            evaluation = seed_evaluation(database)
+            settings = root / "customer-policy.json"
+            settings.write_text(json.dumps({"issuer": issuer, "group": group, "origin": browser_origin, "targets": [1]}))
+            env.update(ASE_CUSTOMER_GATEWAY_CONFIG=str(settings), ASE_CUSTOMER_GATEWAY_TOKEN=gateway_token)
+            project_token = secrets.token_hex(32)
+            accounts = root / "machine-projects.json"
+            accounts.write_text(json.dumps([{"name": "machine", "token_env": "FIXTURE_PROJECT_TOKEN", "targets": [1]}]))
+            env.update(ASE_PROJECT_ACCOUNTS=str(accounts), FIXTURE_PROJECT_TOKEN=project_token)
         if operator_mode:
             settings = root / "operator-policy.json"
             settings.write_text(json.dumps({"issuer":issuer, "group":group, "origin":browser_origin}))
@@ -113,7 +129,8 @@ def qualify(ase, proxy, operator_mode=False):
                 with socket.socket() as s:
                     s.bind(("127.0.0.1", 0))
                     gateway = f"http://127.0.0.1:{s.getsockname()[1]}"
-                name = "oauth2-proxy-operator.yaml" if operator_mode else "oauth2-proxy.yaml"
+                name = ("oauth2-proxy-customer.yaml" if customer_mode else
+                        "oauth2-proxy-operator.yaml" if operator_mode else "oauth2-proxy.yaml")
                 shipped = Path(__file__).resolve().parents[1] / "integrations" / name
                 config = root / "proxy.yaml"
                 config.write_text(shipped.read_text().replace("127.0.0.1:4181" if operator_mode else "127.0.0.1:4180", urlsplit(gateway).netloc)
@@ -123,16 +140,22 @@ def qualify(ase, proxy, operator_mode=False):
                                     "ASE_GATEWAY_AUTHORIZATION": "Bearer " + reader,
                                     "ASE_OIDC_OPERATOR_GROUP": group,
                                     "ASE_OPERATOR_GATEWAY_AUTHORIZATION": "Bearer " + gateway_token,
+                                    "ASE_CUSTOMER_GATEWAY_AUTHORIZATION": "Bearer " + gateway_token,
                                     "OAUTH2_PROXY_COOKIE_SECRET": b64url(secrets.token_bytes(32))}
+                session_flags = []
+                if customer_mode and redis_url:
+                    env["OAUTH2_PROXY_REDIS_CONNECTION_URL"] = redis_url
+                    session_flags.append("--session-store-type=redis")
                 with (root / "proxy.log").open("w") as output:
                     service = subprocess.Popen([proxy, "--alpha-config", config,
                         "--redirect-url", gateway + "/oauth2/callback", "--email-domain", "example.invalid",
                         "--cookie-secure=false", "--cookie-samesite=lax", "--api-route=^/api/",
-                        "--request-logging=false"], env=env, stdout=output, stderr=output)
+                        "--request-logging=false", "--skip-provider-button=" + str(customer_mode).lower(),
+                        *session_flags], env=env, stdout=output, stderr=output)
                     try:
-                        def request(client, path, **kwargs):
+                        def request(client, path, base=gateway, **kwargs):
                             try:
-                                with client.open(Request(gateway + path, **kwargs), timeout=5) as response:
+                                with client.open(Request(base + path, **kwargs), timeout=5) as response:
                                     return response.status, response.read()
                             except HTTPError as error:
                                 return error.code, error.read()
@@ -145,6 +168,17 @@ def qualify(ase, proxy, operator_mode=False):
                             except URLError:
                                 pass
                             time.sleep(0.05)
+                        if customer_mode:
+                            customer_checks(request, gateway, upstream, issuer, group, operator,
+                                            reader, gateway_token, project_token, slack, evaluation, chromium)
+                            mode = "wrong-group"
+                            unauthorized = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+                            assert request(unauthorized, "/?target=1&evaluation=" + str(evaluation))[0] == 403
+                            assert request(unauthorized, "/api/session")[0] == 401
+                            logs = (root / "proxy.log").read_text() + (root / "ase.log").read_text()
+                            assert all(secret not in logs for secret in [operator, reader, gateway_token, project_token, "opaque-test-token"])
+                            print("Customer browser OIDC, Slack evidence, project scope, trust boundary and machine bearer clients passed")
+                            return
                         for mode in ["allowed", "wrong-group", "wrong-audience", "wrong-issuer",
                                      "expired", "wrong-key", "wrong-nonce"]:
                             client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
@@ -196,10 +230,81 @@ def qualify(ase, proxy, operator_mode=False):
                 idp.shutdown()
 
 
+def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
+                    gateway_token, project_token, slack, evaluation, chromium):
+    from playwright.sync_api import sync_playwright
+
+    def local_link(url):
+        original = urlsplit(url)
+        return original.path + "?" + original.query
+
+    blocks = json.loads(slack.read_text())["blocks"]
+    review = local_link(blocks[2]["elements"][0]["url"])
+    grouped = local_link(re.search(r"<([^<>]+)\|Evidence>", blocks[3]["text"]["text"])[1])
+    single = local_link(re.search(r"<([^<>]+)\|Evidence>", blocks[4]["text"]["text"])[1])
+    prefix = "/api/targets/1/evaluation-evidence?"
+    evidence = prefix + urlsplit(grouped).query
+    denied = evidence.replace("/targets/1/", "/targets/2/")
+    public = build_opener(ProxyHandler({}))
+    forge = {"X-Ase-Oidc-Issuer": issuer, "X-Ase-Oidc-Group": group, "X-Ase-Oidc-Subject": "forged"}
+    assert request(public, grouped, base=upstream, headers=forge)[0] == 403
+    assert request(public, "/app.js", base=upstream, headers={"Authorization": "Bearer " + operator})[0] == 403
+    assert request(public, evidence, base=upstream, headers=forge)[0] == 401
+    assert request(public, evidence, base=upstream, headers={"Authorization": "Bearer " + gateway_token})[0] == 403
+    assert request(public, evidence, base=upstream, headers=forge | {"Authorization": "Bearer bad"})[0] == 401
+    for token, role in [(operator, "operator"), (reader, "auditor"), (project_token, "project_auditor")]:
+        headers = {"Authorization": "Bearer " + token}
+        status, body = request(public, "/api/session", base=upstream, headers=headers)
+        assert status == 200 and json.loads(body)["role"] == role
+        assert request(public, evidence, base=upstream, headers=headers)[0] == 200
+    assert request(public, denied, base=upstream, headers={"Authorization": "Bearer " + project_token})[0] == 403
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium, args=["--no-sandbox"])
+        context = browser.new_context()
+        page = context.new_page()
+        requests = []
+        page.on("request", requests.append)
+        page.goto(gateway + grouped)
+        page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
+        assert page.url == gateway + grouped and page.locator("#login").is_hidden()
+        assert any(urlsplit(request.url).path == "/authorize" for request in requests)
+        panel = page.locator("#evaluationEvidence")
+        assert panel.get_by_role("heading", level=3).count() == 4
+        assert panel.get_by_text("Reported fixes 1.0.1", exact=False).count() == 2
+        for fix in ("Reported fixes 1.0.2", "Reported fixes 1.1.0, 2.0.0"):
+            assert panel.get_by_text(fix, exact=False).count() == 1
+        requests.clear()
+        page.goto(gateway + single)
+        page.get_by_role("heading", name="vendor/parser · 1.0.0 · CVE-2026-10004").wait_for()
+        assert page.url == gateway + single and page.locator("#login").is_hidden()
+        assert not any(urlsplit(request.url).path == "/authorize" for request in requests)
+        page.goto(gateway + review)
+        page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
+        assert panel.get_by_role("heading", level=3).count() == 6
+        assert all("authorization" not in request.headers for request in requests)
+        assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+        response = context.request.get(gateway + evidence, headers=forge | {"Authorization": "Bearer " + operator,
+            "X-Ase-Oidc-Group": "forged-group", "X-Ase-Oidc-Issuer": "https://forged.invalid"})
+        assert response.ok and len(response.json()["findings"]) == 4
+        assert context.request.get(gateway + denied).status == 403
+        assert context.request.post(gateway + "/api/targets", data={"source": "denied"}).status == 403
+        assert context.request.get(gateway + evidence.replace("evaluation=" + str(evaluation), "evaluation=999")).status == 404
+        page.goto(gateway + grouped.replace("target=1", "target=2"))
+        page.get_by_text("Request failed (HTTP 403).", exact=True).wait_for()
+        assert page.locator("#login").is_hidden()
+        browser.close()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ase", type=Path)
     parser.add_argument("proxy", type=Path)
+    parser.add_argument("--slack", type=Path, help="captured production Slack alert for the customer fixture")
+    parser.add_argument("--browser-executable", type=Path)
+    parser.add_argument("--redis-url", help="disposable Redis URL for the customer session store")
     args = parser.parse_args()
     for operator_mode in (False, True):
         qualify(args.ase.resolve(), args.proxy.resolve(), operator_mode)
+    if args.slack:
+        qualify(args.ase.resolve(), args.proxy.resolve(), slack=args.slack, chromium=args.browser_executable, redis_url=args.redis_url)

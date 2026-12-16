@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::{ApiResult, Shared, current_config};
+use crate::operator_gateway::bearer;
 
 #[derive(Clone)]
 pub(super) struct Principal(pub(super) String);
@@ -38,12 +39,7 @@ pub(super) async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    let Some(token) = token else {
+    let Some(token) = bearer(request.headers()) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let digest = Sha256::digest(token.as_bytes());
@@ -82,6 +78,25 @@ pub(super) async fn authorize(
             Session {
                 role: "operator",
                 targets: vec![],
+            },
+        )
+    } else if let Some(gateway) = app
+        .customer_gateway
+        .as_ref()
+        .filter(|g| g.identity.matches(&digest))
+    {
+        let Some(principal) = gateway.identity.principal(request.headers()) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        allowed = !write
+            && crate::project_access::allows(request.uri().path(), |target| {
+                gateway.targets.binary_search(&target).is_ok()
+            });
+        (
+            principal,
+            Session {
+                role: "project_auditor",
+                targets: gateway.targets.clone(),
             },
         )
     } else if let Some(project) = app.projects.iter().find(|account| account.matches(&digest)) {
@@ -177,6 +192,29 @@ pub(super) async fn authorize(
         );
     }
     result
+}
+
+pub(super) fn gateway_browser(app: &Shared, headers: &axum::http::HeaderMap) -> bool {
+    let Some(token) = bearer(headers) else {
+        return false;
+    };
+    let digest = Sha256::digest(token.as_bytes());
+    app.customer_gateway
+        .iter()
+        .map(|gateway| &gateway.identity)
+        .chain(app.operator_gateway.iter())
+        .any(|gateway| gateway.matches(&digest) && gateway.principal(headers).is_some())
+}
+
+pub(super) async fn protect_browser(
+    State(app): State<Shared>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if app.customer_gateway.is_some() && !gateway_browser(&app, request.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 pub(super) async fn browser_headers(

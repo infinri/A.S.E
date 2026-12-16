@@ -332,6 +332,29 @@ impl AdvisoryStore<'_> {
     }
 }
 
+macro_rules! queue_grype_summary {
+    ($connection:expr, $evaluation:expr, $destinations:expr, $encode:expr) => {{
+        let destinations: std::collections::BTreeSet<_> =
+            $destinations.iter().map(String::as_str).collect();
+        if !destinations.is_empty() {
+            let now = crate::runtime::unix_seconds()?;
+            let mut query = sqlx::QueryBuilder::new(
+                "INSERT INTO notification_deliveries
+                    (evaluation_id, destination, queued_at, next_attempt_at) ",
+            );
+            query.push_values(destinations, |mut row, destination| {
+                row.push_bind($evaluation)
+                    .push_bind($encode(destination))
+                    .push_bind(now)
+                    .push_bind(now);
+            });
+            query.build().execute(&mut *$connection).await?;
+        }
+        Ok(())
+    }};
+}
+pub(super) use queue_grype_summary;
+
 pub(super) async fn route_evaluation(
     connection: &mut SqliteConnection,
     target: i64,
@@ -345,7 +368,15 @@ pub(super) async fn route_evaluation(
     let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
         return Ok(());
     };
-    let priorities = serde_json::to_string(routing.priorities)?;
+    let Some(priorities) = routing.priorities else {
+        return queue_grype_summary!(
+            connection,
+            evaluation,
+            route.grype_summary,
+            std::convert::identity
+        );
+    };
+    let priorities = serde_json::to_string(priorities)?;
     for (destination, threshold) in route.thresholds() {
         let advanced = sqlx::query_scalar::<_, i64>(
             "INSERT INTO notification_watermarks (occurrence_id, destination, urgent_priority)

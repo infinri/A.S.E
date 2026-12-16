@@ -61,6 +61,9 @@ pub enum Change {
         p0: Vec<String>,
         #[arg(long)]
         p1: Vec<String>,
+        #[arg(long)]
+        #[serde(default)]
+        grype_summary: Option<Vec<String>>,
     },
 }
 
@@ -83,7 +86,10 @@ pub(crate) fn describe(config: &Config, revision: &str) -> Value {
             "cve-binary-tool": config.providers.binary_signature_launcher().is_some()
         },
         "routes": config.notification_routes,
-        "destinations": config.notifications.keys().collect::<Vec<_>>()
+        "destinations": config.notifications.keys().collect::<Vec<_>>(),
+        "slack_destinations": config.notifications.iter().filter_map(|(name, destination)| {
+            matches!(destination, crate::notify::Destination::Slack(_)).then_some(name)
+        }).collect::<Vec<_>>()
     })
 }
 
@@ -113,15 +119,32 @@ fn apply(document: &mut DocumentMut, config: &Config, change: Change) -> Result<
             }
             table(document, "worker")?.insert("trusted_local_providers", toml_edit::value(trusted));
         }
-        Change::Route { owner, p0, p1 } => {
+        Change::Route {
+            owner,
+            p0,
+            p1,
+            grype_summary,
+        } => {
             ensure!(!owner.trim().is_empty(), "route requires an owner");
+            let grype_summary = grype_summary.unwrap_or_else(|| {
+                config
+                    .notification_routes
+                    .get(&owner)
+                    .map(|route| route.grype_summary.clone())
+                    .unwrap_or_default()
+            });
             let routes = table(document, "notification_routes")?;
-            if p0.is_empty() && p1.is_empty() {
+            if p0.is_empty() && p1.is_empty() && grype_summary.is_empty() {
                 routes.remove(&owner);
             } else {
                 routes.insert(
                     &owner,
-                    toml_edit::ser::to_document(&OwnerRoute { p0, p1 })?.into_item(),
+                    toml_edit::ser::to_document(&OwnerRoute {
+                        p0,
+                        p1,
+                        grype_summary,
+                    })?
+                    .into_item(),
                 );
             }
         }

@@ -10,6 +10,7 @@
 <h1>Monitoring dashboard</h1>
 <form id="login"><label>API token <input type="password" id="token" required autocomplete="off"></label><button>Connect</button></form>
 <p role="status" id="status"></p>
+<section id="evaluationEvidence" aria-label="Saved evaluation" hidden></section>
 <section id="workspace" hidden><nav aria-label="Session"><button id="refresh">Refresh</button><button id="disconnect">Disconnect</button></nav>
 <h2>Operational health</h2><div id="health"></div>
 <details id="profileControls" hidden><summary>Provider permissions and notification routes</summary>
@@ -17,6 +18,7 @@
 <form id="workerForm"><label><input type="checkbox" name="trusted"> Allow the worker to run configured, pinned local providers</label><button>Save provider permission</button></form>
 <form id="routeForm"><label>Owner <input name="owner" list="routeOwners" required></label><datalist id="routeOwners"></datalist>
 <label>P0 only <select name="p0" multiple></select></label><label>P0 and P1 <select name="p1" multiple></select></label>
+<label>Scheduled Grype alerts <select name="grype_summary" multiple></select></label>
 <button>Save route</button><button name="remove" type="button">Remove route</button></form></details>
 <details><summary>Simulate business risk</summary>
 <form id="riskForm">

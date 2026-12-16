@@ -204,6 +204,14 @@ pub(super) async fn route_evaluation(
     let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
         return Ok(());
     };
+    let Some(priorities) = routing.priorities else {
+        return crate::store::notifications::queue_grype_summary!(
+            connection,
+            evaluation,
+            route.grype_summary,
+            str::as_bytes
+        );
+    };
     for (destination, threshold) in route.thresholds() {
         let candidates: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(
             "SELECT occurrence.id, CONVERT(occurrence.advisory_id USING utf8mb4), CONVERT(occurrence.purl USING utf8mb4),
@@ -225,10 +233,7 @@ pub(super) async fn route_evaluation(
         let advances: Vec<_> = candidates
             .into_iter()
             .filter_map(|(id, advisory, purl, old)| {
-                let priority = *routing
-                    .priorities
-                    .get(advisory.as_str())?
-                    .get(purl.as_str())?;
+                let priority = *priorities.get(advisory.as_str())?.get(purl.as_str())?;
                 (priority >= threshold && old.is_none_or(|old| priority > old))
                     .then_some((id, priority))
             })
@@ -328,12 +333,24 @@ mod tests {
             queried_purls: None,
             routing: Some(RoutingEvidence {
                 routes: &routes,
-                priorities,
+                priorities: Some(priorities),
             }),
         };
         let evaluation = store
             .record_evaluation(target, &scan, 0, b"{}", evidence(&rank), None)
             .await?;
+        let saved = store.saved_evaluation(target, evaluation).await?.unwrap();
+        assert_eq!(saved.provider, "OSV");
+        assert_eq!(saved.project, "outbox fixture");
+        assert_eq!(saved.scan_id, scan.id);
+        assert_eq!(saved.scan_report, b"{}");
+        assert_eq!(saved.evaluation_report, b"{}");
+        assert!(
+            store
+                .saved_evaluation(target + 1, evaluation)
+                .await?
+                .is_none()
+        );
         use crate::store::notifications::{claim_and_schedule_retry, verify_reopened_retry};
         let (now, claim) = claim_and_schedule_retry(store, evaluation).await?;
         drop(db);

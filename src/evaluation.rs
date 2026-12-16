@@ -215,7 +215,7 @@ pub(crate) async fn evaluate(
     }
     let routing = schedule.map(|(_, routes)| RoutingEvidence {
         routes,
-        priorities: &priorities,
+        priorities: Some(&priorities),
     });
     let evaluation = store
         .record_evaluation(

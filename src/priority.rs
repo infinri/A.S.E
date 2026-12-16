@@ -14,7 +14,7 @@ pub struct Signals {
     pub installed: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Priority {
     P0,
@@ -32,6 +32,16 @@ pub struct Assessment {
     missing_signals: Vec<&'static str>,
 }
 
+impl Priority {
+    pub(crate) fn urgent_rank(&self) -> Option<i64> {
+        match self {
+            Self::P0 => Some(2),
+            Self::P1 => Some(1),
+            Self::BelowThreshold | Self::Undetermined => None,
+        }
+    }
+}
+
 impl Assessment {
     pub(crate) fn apply_business_priority(&mut self, priority: Option<&str>) {
         let promoted = match priority {
@@ -44,11 +54,7 @@ impl Assessment {
     }
 
     pub fn urgent_rank(&self) -> Option<i64> {
-        match self.priority {
-            Priority::P0 => Some(2),
-            Priority::P1 => Some(1),
-            Priority::BelowThreshold | Priority::Undetermined => None,
-        }
+        self.priority.urgent_rank()
     }
 }
 

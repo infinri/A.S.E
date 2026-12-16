@@ -178,11 +178,17 @@ async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Re
         .await?
         .unwrap();
     assert_eq!(scan.id, first);
+    let routes = toml::from_str::<crate::config::NotificationRoutes>(
+        "[platform]\np1 = ['priority']\ngrype_summary = ['security', 'security']",
+    )?;
     let evidence = || crate::store::lifecycle::EvaluationEvidence {
         grype_rollbacks: &[],
         matches: &[],
         queried_purls: None,
-        routing: None,
+        routing: Some(crate::store::lifecycle::RoutingEvidence {
+            routes: &routes,
+            priorities: None,
+        }),
     };
     let mut evaluating = lease.clone();
     evaluating.grype_selection_generation = Some(generation);
@@ -194,9 +200,13 @@ async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Re
     );
     assert_eq!(store.evaluation_generation(first).await?, 0);
     evaluating.grype_selection_generation = current;
-    store
+    let evaluation = store
         .record_evaluation(target, &scan, 0, b"{}", evidence(), Some(&evaluating))
         .await?;
+    let deliveries = store.notification_deliveries(evaluation).await?;
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].destination, "security");
+    assert_eq!(deliveries[0].urgent_priority, None);
     assert!(store.pause_evaluation_schedule(target).await?);
     assert!(
         store
@@ -221,7 +231,10 @@ async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Re
 async fn sqlite_scheduled_local_publication_contract() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let store = Store::open(&directory.path().join("ase.db")).await?;
-    let target = store.add_target("local", "source", None).await?.id;
+    let target = store
+        .add_target("local", "source", Some("platform"))
+        .await?
+        .id;
     exercise_local_publication((&store).into(), target).await
 }
 
@@ -230,14 +243,20 @@ async fn sqlite_scheduled_local_publication_contract() -> Result<()> {
 async fn postgres_scheduled_local_publication_contract() -> Result<()> {
     let ca = std::env::var_os("ASE_TEST_POSTGRES_CA_FILE").map(std::path::PathBuf::from);
     let store = PostgresInventory::open("ASE_TEST_POSTGRES_URL", ca.as_deref()).await?;
-    let target = store.add_target("local", "source", None).await?.id;
+    let target = store
+        .add_target("local", "source", Some("platform"))
+        .await?
+        .id;
     exercise_local_publication((&store).into(), target).await
 }
 
 async fn mysql_local_contract(url_env: &str, ca_env: &str) -> Result<()> {
     let ca = std::env::var_os(ca_env).map(std::path::PathBuf::from);
     let store = MysqlInventory::open(url_env, ca.as_deref()).await?;
-    let target = store.add_target("local", "source", None).await?.id;
+    let target = store
+        .add_target("local", "source", Some("platform"))
+        .await?
+        .id;
     exercise_local_publication((&store).into(), target).await
 }
 

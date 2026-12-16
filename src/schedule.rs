@@ -410,7 +410,12 @@ async fn scan_grype(
     };
     let mut lease = lease.clone();
     lease.grype_selection_generation = Some(generation);
-    let receipt = grype_remediation::evaluate_scan(store, target, Some((&lease, scan_id))).await?;
+    let receipt = grype_remediation::evaluate_scan(
+        store,
+        target,
+        Some((&lease, scan_id, &config.notification_routes)),
+    )
+    .await?;
     Ok((scan_id, receipt.evaluation_id))
 }
 

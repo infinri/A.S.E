@@ -124,27 +124,32 @@ impl Credential {
     }
 
     pub fn allows(&self, path: &str) -> bool {
-        if path == "/session" {
-            return true;
-        }
-        let Some((target, resource)) = path
-            .strip_prefix("/targets/")
-            .and_then(|p| p.split_once('/'))
-        else {
-            return false;
-        };
-        matches!(
-            resource,
-            "inventory"
-                | "graph"
-                | "lifecycle"
-                | "risk-history"
-                | "java-reachability"
-                | "function-reachability"
-                | "correlation"
-                | "remediation-plan"
-        ) && target
-            .parse::<i64>()
-            .is_ok_and(|id| id.to_string() == target && self.targets.contains(&id))
+        allows(path, |target| self.targets.contains(&target))
     }
+}
+
+pub(crate) fn allows(path: &str, granted: impl FnOnce(i64) -> bool) -> bool {
+    if path == "/session" {
+        return true;
+    }
+    let Some((target, resource)) = path
+        .strip_prefix("/targets/")
+        .and_then(|p| p.split_once('/'))
+    else {
+        return false;
+    };
+    matches!(
+        resource,
+        "inventory"
+            | "graph"
+            | "lifecycle"
+            | "risk-history"
+            | "evaluation-evidence"
+            | "java-reachability"
+            | "function-reachability"
+            | "correlation"
+            | "remediation-plan"
+    ) && target
+        .parse::<i64>()
+        .is_ok_and(|id| id.to_string() == target && granted(id))
 }

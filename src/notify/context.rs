@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use packageurl::PackageUrl;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -48,14 +48,14 @@ async fn findings_context(
     store: AdvisoryStore<'_>,
     lease: &DeliveryLease,
 ) -> Result<Vec<FindingContext>> {
-    let Some((provider, raw, snapshot, evaluation)) = store
-        .notification_scan(lease.target_id, lease.evaluation_id)
+    let Some(saved) = store
+        .saved_evaluation(lease.target_id, lease.evaluation_id)
         .await?
     else {
         return Ok(Vec::new());
     };
-    let report: Value = serde_json::from_slice(&raw)?;
-    drop(raw);
+    let provider = saved.provider;
+    let report: Value = serde_json::from_slice(&saved.scan_report)?;
     let Some(rows) = report["provider_report"]["findings"].as_array() else {
         return Ok(Vec::new());
     };
@@ -63,9 +63,7 @@ async fn findings_context(
         return Ok(Vec::new());
     }
     let evaluation: Value = if provider == "OSV" {
-        serde_json::from_slice(
-            &evaluation.context("OSV notification is missing its evaluation report")?,
-        )?
+        serde_json::from_slice(&saved.evaluation_report)?
     } else {
         Value::Null
     };
@@ -82,7 +80,7 @@ async fn findings_context(
         })
         .collect();
     let inventory =
-        crate::inventory::parse_inventory(&store.inventory_for_snapshot(snapshot).await?)?;
+        crate::inventory::parse_inventory(&store.inventory_for_snapshot(saved.snapshot_id).await?)?;
     let graph = crate::graph::dependency_report(&inventory);
     let mut seen = BTreeSet::new();
     Ok(rows
@@ -119,19 +117,7 @@ async fn findings_context(
             if !seen.insert((id, purl)) {
                 return None;
             }
-            let safe_id = id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-            let advisory_url = if safe_id && id.starts_with("GHSA-") {
-                Some(format!("https://github.com/advisories/{id}"))
-            } else if safe_id && provider == "OSV" {
-                Some(format!("https://osv.dev/vulnerability/{id}"))
-            } else if safe_id && id.starts_with("CVE-") {
-                Some(format!("https://www.cve.org/CVERecord?id={id}"))
-            } else {
-                None
-            };
+            let advisory_url = crate::finding_evidence::advisory_url(id, &provider);
             let mut path = graph
                 .as_ref()
                 .and_then(|report| report.dependency_path(purl));
