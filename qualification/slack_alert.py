@@ -123,21 +123,23 @@ def capture(binary, output, baseline, dashboard):
         if not baseline:
             blocks = payload["blocks"]
             assert [block["type"] for block in blocks] == [
-                "header", "section", "actions", "section", "section", "section", "context", "context"
+                "header", "section", "section", "section", "section", "section", "context", "context"
             ]
             assert blocks[0]["text"]["text"] == "Storefront"
             assert blocks[1]["text"]["text"] == (
                 "6 critical matches (5 advisories, 4 identified packages) · 3 high matches · 1 medium match · 1 low match"
             )
-            review = blocks[2]["elements"][0]
-            assert review["text"]["text"] == "Review all critical matches"
-            assert parse_qs(urlsplit(review["url"]).query) == {
+            review = re.fullmatch(r"\*<([^<>]+)\|Review all critical matches>\*", blocks[2]["text"]["text"])
+            assert review is not None
+            assert parse_qs(urlsplit(review[1]).query) == {
                 "target": ["1"], "evaluation": [str(evaluation)], "critical": ["1"]
             }
             grouped = blocks[3]["text"]["text"]
-            assert grouped.startswith("*vendor/session 1.0.0* · 3 advisories · 4 matches")
-            assert "Reported fix" not in grouped
-            assert parse_qs(urlsplit(re.search(r"<([^<>]+)\|Evidence>", grouped)[1]).query)["group"] == ["2"]
+            assert grouped.startswith("*vendor/session 1.0.0* · 3 critical · 4 total matches · 3 advisories")
+            assert "Reported fixes vary" in grouped
+            assert "Reported fix 1.0." not in grouped
+            assert "Evidence (all severities):" in payload["text"]
+            assert parse_qs(urlsplit(re.search(r"<([^<>]+)\|Evidence \(all severities\)>", grouped)[1]).query)["group"] == ["2"]
             assert "Advisory>" in blocks[4]["text"]["text"] and "finding=5" in blocks[4]["text"]["text"]
             assert payload["text"].count("app/composer.lock") == 1
             assert "vendor/utility" not in payload["text"] and "vendor/extra" not in payload["text"]

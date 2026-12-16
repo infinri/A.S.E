@@ -54,6 +54,17 @@ fn literal(text: &str, limit: usize) -> String {
         .collect()
 }
 
+fn package_identity(row: &Finding) -> Option<String> {
+    let mut purl = row.purl.as_deref()?.parse::<PackageUrl>().ok()?;
+    purl.without_version();
+    Some(purl.to_string())
+}
+
+fn slack_link(url: &Url, label: &str) -> String {
+    let url = url.as_str().replace('|', "%7C");
+    format!("<{url}|{label}>")
+}
+
 fn section(text: String) -> Value {
     json!({"type":"section","text":{"type":"mrkdwn","text":text,"verbatim":true}})
 }
@@ -80,11 +91,7 @@ pub(super) fn payload(
         .collect::<BTreeSet<_>>()
         .len();
     let packages = critical_rows
-        .filter_map(|row| {
-            let mut purl = row.purl.as_deref()?.parse::<PackageUrl>().ok()?;
-            purl.without_version();
-            Some(purl.to_string())
-        })
+        .filter_map(package_identity)
         .collect::<BTreeSet<_>>()
         .len();
     let summary = Severity::LEVELS.into_iter().filter_map(|(severity, name)| {
@@ -113,7 +120,7 @@ pub(super) fn payload(
             ("Review evaluation", None)
         };
         let url = evidence_url(base, target, evaluation, filter);
-        blocks.push(json!({"type":"actions","elements":[{"type":"button","text":{"type":"plain_text","text":action},"url":url.as_str(),"action_id":"review_saved_evaluation"}]}));
+        blocks.push(section(format!("*{}*", slack_link(&url, action))));
         fallback.push_str(&format!("\n{action}: {url}"));
     }
 
@@ -139,8 +146,28 @@ pub(super) fn payload(
                 Some((lead, group))
             })
             .collect::<Vec<_>>();
-        ranked.sort_by_key(|(lead, _)| (Reverse(lead.rank()), lead.index));
-        ranked.truncate(3);
+        ranked.sort_by_key(|(lead, group)| {
+            let critical = group
+                .iter()
+                .filter(|row| row.severity == Severity::Critical)
+                .count();
+            (Reverse(lead.rank()), Reverse(critical), lead.index)
+        });
+        let mut displayed = BTreeSet::new();
+        let mut ranked = ranked
+            .into_iter()
+            .map(|(lead, group)| {
+                let repeat = package_identity(lead)
+                    .is_some_and(|purl| !displayed.insert((lead.rank(), purl)));
+                ((Reverse(lead.rank()), repeat), (lead, group))
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        let ranked = ranked
+            .into_iter()
+            .take(3)
+            .map(|(_, group)| group)
+            .collect::<Vec<_>>();
         let mut paths = BTreeMap::<_, Vec<_>>::new();
         for (lead, _) in &ranked {
             if let Some(path) = lead.source.as_deref() {
@@ -154,34 +181,51 @@ pub(super) fn payload(
                 .iter()
                 .map(|row| (&row.namespace, &row.advisory))
                 .collect::<BTreeSet<_>>();
-            let detail = if ids.len() == 1 {
-                if group.len() == 1 {
-                    format!(" · {}", literal(&lead.advisory, 128))
-                } else {
-                    format!(
-                        " · {} · {} matches",
-                        literal(&lead.advisory, 128),
-                        group.len()
-                    )
-                }
+            let detail = if group.len() == 1 {
+                format!(" · {}", literal(&lead.advisory, 128))
             } else {
-                format!(" · {} advisories · {} matches", ids.len(), group.len())
+                let critical = group
+                    .iter()
+                    .filter(|finding| finding.severity == Severity::Critical)
+                    .count();
+                let advisories = if ids.len() == 1 {
+                    "advisory"
+                } else {
+                    "advisories"
+                };
+                format!(
+                    " · {critical} critical · {} total matches · {} {advisories}",
+                    group.len(),
+                    ids.len()
+                )
             };
             let mut row_fallback = row_title;
             row.push_str(&detail);
             row_fallback.push_str(&detail);
-            if let Some(fix) = lead
-                .fix
-                .as_deref()
-                .filter(|fix| group.iter().all(|row| row.fix.as_deref() == Some(*fix)))
-            {
-                let detail = format!(" · Reported fix {}", literal(fix, 100));
+            let fixes = group
+                .iter()
+                .filter_map(|finding| finding.fix.as_deref())
+                .collect::<BTreeSet<_>>();
+            let fix_detail = if fixes.len() > 1 {
+                Some(" · Reported fixes vary".to_owned())
+            } else {
+                lead.fix
+                    .as_deref()
+                    .filter(|fix| group.iter().all(|row| row.fix.as_deref() == Some(*fix)))
+                    .map(|fix| format!(" · Reported fix {}", literal(fix, 100)))
+            };
+            if let Some(detail) = fix_detail {
                 row.push_str(&detail);
                 row_fallback.push_str(&detail);
             }
             if let Some(path) = lead.source.as_deref().filter(|path| paths[path].len() == 1) {
-                let path = literal(path, 220);
-                row.push_str(&format!("\n{path}"));
+                let path: String = path.chars().take(220).collect();
+                let code = path
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('`', "＇");
+                row.push_str(&format!("\n`{code}`"));
                 row_fallback.push_str(&format!("\n{path}"));
             }
             if ids.len() == 1
@@ -191,11 +235,14 @@ pub(super) fn payload(
                 row_fallback.push_str(&format!(" · Advisory: {url}"));
             }
             if let Some(base) = base {
-                let filter = if group.len() == 1 { "finding" } else { "group" };
+                let (filter, evidence_label) = if group.len() == 1 {
+                    ("finding", "Evidence")
+                } else {
+                    ("group", "Evidence (all severities)")
+                };
                 let url = evidence_url(base, target, evaluation, Some((filter, lead.index)));
-                let slack_url = url.as_str().replace('|', "%7C");
-                row.push_str(&format!(" · <{slack_url}|Evidence>"));
-                row_fallback.push_str(&format!(" · Evidence: {url}"));
+                row.push_str(&format!(" · {}", slack_link(&url, evidence_label)));
+                row_fallback.push_str(&format!(" · {evidence_label}: {url}"));
             }
             blocks.push(section(row));
             fallback.push_str(&format!("\n{row_fallback}"));
@@ -206,7 +253,8 @@ pub(super) fn payload(
                 .map(|row| label(row))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let detail = format!("Shared source for {packages}: {}", literal(path, 220));
+            let path: String = path.chars().take(220).collect();
+            let detail = format!("Shared source for {packages}: {path}");
             blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":detail}]}));
             fallback.push_str(&format!("\n{detail}"));
         }

@@ -175,6 +175,11 @@ cannot disclose an actual customer inventory or page a production team.
    interruption. SMTP acceptance by a relay and inbox receipt are
    separate checks.
 
+For Slack, a retry can create another message if Slack posted the alert before
+A.S.E. recorded the response. Slack's incoming webhook contract does not
+document deduplication using `Idempotency-Key`. Compare the scan and evaluation
+IDs when alerts repeat. [Slack incoming webhook documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+
 Local fixtures validate request contracts and retry behavior. Hosted
 delivery qualification needs access to those destinations.
 
@@ -219,6 +224,10 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
   mcr.microsoft.com/playwright/python:v1.51.0-noble python3 /fixture.py /ase
 ```
 
+Pass `--interrupt slack` to exercise the recovery window with the local Slack
+receiver. The fixture records both requests and compares their payloads and
+idempotency keys.
+
 All four synthetic receipts passed on Linux. Hosted acceptance still needs the Slack incoming webhook for a test channel, Teams workflow URL and hostname for a test channel, a verified SMTP relay account and access to the recipient inbox, and a controlled HTTPS endpoint with request logs and a configurable 429 response. Use the hosted procedure above and retain redacted receiver timestamps and delivery identifiers.
 
 ## Finding context and ticket handoff
@@ -239,9 +248,14 @@ The dashboard URL enables the review action and evidence links. With
 `include_findings` enabled, Slack shows up to three groups with critical matches.
 A group requires the same package URL, installed version and unambiguous
 repository-relative source. A.S.E. ranks the groups using recorded priority and
-match evidence. The evidence page keeps each saved occurrence, including those
-with different or unavailable fixes. Follow the full evaluation link for
-matches of all severities. Configure the
+match evidence. Each group separates its critical count from its total match
+and advisory counts. A shared fix appears only when it covers every occurrence.
+When the supported fixes vary, follow the evidence link for each advisory's
+reported fixes. The evidence page keeps each saved occurrence, including those
+with different or unavailable fixes. **Evidence (all severities)** opens the
+group's package, version and source in the saved evaluation. **Review all
+critical matches** opens only that evaluation's critical matches. The full
+evaluation lists all severities for the project. Configure the
 [customer browser gateway](oidc-gateway.md#project-scoped-customer-browser-mode)
 for token-free browser sign-in.
 

@@ -239,8 +239,8 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         return original.path + "?" + original.query
 
     blocks = json.loads(slack.read_text())["blocks"]
-    review = local_link(blocks[2]["elements"][0]["url"])
-    grouped = local_link(re.search(r"<([^<>]+)\|Evidence>", blocks[3]["text"]["text"])[1])
+    review = local_link(re.search(r"<([^<>]+)\|Review all critical matches>", blocks[2]["text"]["text"])[1])
+    grouped = local_link(re.search(r"<([^<>]+)\|Evidence \(all severities\)>", blocks[3]["text"]["text"])[1])
     single = local_link(re.search(r"<([^<>]+)\|Evidence>", blocks[4]["text"]["text"])[1])
     prefix = "/api/targets/1/evaluation-evidence?"
     evidence = prefix + urlsplit(grouped).query
@@ -271,6 +271,7 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         assert any(urlsplit(request.url).path == "/authorize" for request in requests)
         panel = page.locator("#evaluationEvidence")
         assert panel.get_by_role("heading", level=3).count() == 4
+        assert panel.get_by_role("link", name="Advisory CVE-2026-10002").get_attribute("href") == "https://www.cve.org/CVERecord?id=CVE-2026-10002"
         assert panel.get_by_text("Reported fixes 1.0.1", exact=False).count() == 2
         for fix in ("Reported fixes 1.0.2", "Reported fixes 1.1.0, 2.0.0"):
             assert panel.get_by_text(fix, exact=False).count() == 1
@@ -281,12 +282,23 @@ def customer_checks(request, gateway, upstream, issuer, group, operator, reader,
         assert not any(urlsplit(request.url).path == "/authorize" for request in requests)
         page.goto(gateway + review)
         page.get_by_role("heading", name=f"Storefront · Evaluation #{evaluation}").wait_for()
+        assert page.url == gateway + review
         assert panel.get_by_role("heading", level=3).count() == 6
+        critical_matches = context.request.get(gateway + prefix + urlsplit(review).query)
+        assert critical_matches.ok
+        selected = critical_matches.json()
+        assert selected["evaluation"] == evaluation and selected["counts"]["critical"] == 6
+        assert [match["index"] for match in selected["findings"]] == [1, 2, 3, 5, 6, 7]
+        assert {match["severity"] for match in selected["findings"]} == {"critical"}
         assert all("authorization" not in request.headers for request in requests)
         assert page.evaluate("localStorage.length + sessionStorage.length") == 0
         response = context.request.get(gateway + evidence, headers=forge | {"Authorization": "Bearer " + operator,
             "X-Ase-Oidc-Group": "forged-group", "X-Ase-Oidc-Issuer": "https://forged.invalid"})
-        assert response.ok and len(response.json()["findings"]) == 4
+        assert response.ok
+        group_matches = response.json()
+        assert group_matches["evaluation"] == evaluation
+        assert [match["index"] for match in group_matches["findings"]] == [1, 2, 3, 4]
+        assert {match["severity"] for match in group_matches["findings"]} == {"critical", "high"}
         assert context.request.get(gateway + denied).status == 403
         assert context.request.post(gateway + "/api/targets", data={"source": "denied"}).status == 403
         assert context.request.get(gateway + evidence.replace("evaluation=" + str(evaluation), "evaluation=999")).status == 404

@@ -469,6 +469,12 @@ async function openEvaluation() {
             finding.fix ? "Published fix " + finding.fix : null
         ].filter(Boolean).join(" · ");
         container.append(heading, metadata);
+        if (finding.advisory_url) {
+          const advisory = document.createElement("a");
+          advisory.href = finding.advisory_url;
+          advisory.textContent = "Advisory " + finding.advisory;
+          container.append(advisory);
+        }
         evidence(container, "Recorded match and advisory evidence", {match: finding.reported, assessment: finding.assessment});
       }
       if (result.next_after) button(container, "More matches", next => page(result.next_after, next));
