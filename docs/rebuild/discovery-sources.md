@@ -65,7 +65,7 @@ ase inventory --target 1 --raw
 ase coverage --target 1
 ```
 
-For a registered GitHub repository, discovery requests its dependency graph SBOM and saves the SPDX document bytes with imported origin and declared context. Repository code stays on GitHub. GitHub dependency graph availability and supported manifests determine coverage. An empty graph can produce a valid inventory with zero components. Run `coverage` to inspect component eligibility before deciding whether to authorize a provider upload.
+For a registered GitHub repository, discovery requests an asynchronous dependency graph SBOM, waits up to 60 seconds for the report, and saves the SPDX document bytes with imported origin and declared context. GitHub provides a temporary download URL, which A.S.E. fetches without the repository token. Repository code stays on GitHub during the SBOM export. GitHub dependency graph availability and supported manifests determine coverage. An empty graph can produce a valid inventory with zero components. Run `coverage` to inspect component eligibility before deciding whether to authorize a provider upload.
 
 GitLab.com, Bitbucket Cloud and Azure DevOps can read a committed `sbom.json` from the root of the default branch. The file must contain a supported CycloneDX or SPDX document. For another Git host or a repository without this document, acquire its manifests over smart HTTPS as described below, discover a trusted local checkout or import an externally generated SBOM. For an image, discover a local OCI archive. These commands associate inventory with the registered target. Only mark inventory as deployed after capturing it from that deployment.
 
