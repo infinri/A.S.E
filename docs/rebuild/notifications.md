@@ -231,6 +231,10 @@ dashboard_base_url = "https://audit.example.com/"
 include_findings = true
 ```
 
+For automatic Slack delivery after a scheduled Grype scan with matches, set
+`grype_summary = ["security"]` in the owner's notification route. Replace
+`security` with the configured Slack destination name.
+
 The dashboard URL enables the review action and evidence links. With
 `include_findings` enabled, Slack shows up to three groups with critical matches.
 A group requires the same package URL, installed version and unambiguous

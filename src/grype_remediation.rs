@@ -7,16 +7,16 @@ use packageurl::PackageUrl;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::evaluation::EvaluationOutcome;
 use crate::grype::{self, Finding, GrypeReport};
 use crate::inventory::{Inventory, parse_cyclonedx};
 use crate::providers::{is_cross_provider_id, is_cve};
 use crate::store::{
     StoredScan,
     advisory::AdvisoryStore,
-    lifecycle::{EvaluationEvidence, OccurrenceUpdate},
+    lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence},
     remediation::RemediationCandidate,
 };
+use crate::{config::NotificationRoutes, evaluation::EvaluationOutcome};
 
 fn supported_dpkg_release(distro: &str, release: &str) -> bool {
     match distro {
@@ -161,14 +161,18 @@ pub(crate) fn direct_application_selector(
 pub(crate) async fn evaluate_scan(
     store: AdvisoryStore<'_>,
     target: i64,
-    scheduled: Option<(&crate::store::schedule::EvaluationLease, i64)>,
+    scheduled: Option<(
+        &crate::store::schedule::EvaluationLease,
+        i64,
+        &NotificationRoutes,
+    )>,
 ) -> Result<EvaluationOutcome> {
     let scan = store
         .latest_scan(target, Some(grype::NAME))
         .await?
         .context("target has no Grype report; run scan first")?;
     ensure!(
-        scan.is_current() && scheduled.is_none_or(|(_, expected)| scan.id == expected),
+        scan.is_current() && scheduled.is_none_or(|(_, expected, _)| scan.id == expected),
         "the Grype report describes a different inventory selection; run scan again"
     );
     let previous = store.evaluation_generation(scan.id).await?;
@@ -216,6 +220,12 @@ pub(crate) async fn evaluate_scan(
             withdrawn: false,
         })
         .collect();
+    let routing = scheduled
+        .filter(|_| !report.findings.is_empty())
+        .map(|(_, _, routes)| RoutingEvidence {
+            routes,
+            priorities: None,
+        });
     let evidence = json!({
         "provider": grype::NAME,
         "scan_id": scan.id,
@@ -242,9 +252,9 @@ pub(crate) async fn evaluate_scan(
                 // Grype scans create positive occurrences. Only explicit fix
                 // evidence advances an occurrence to resolved.
                 queried_purls: None,
-                routing: None,
+                routing,
             },
-            scheduled.map(|(lease, _)| lease),
+            scheduled.map(|(lease, _, _)| lease),
         )
         .await?;
     Ok(EvaluationOutcome {

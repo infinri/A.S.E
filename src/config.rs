@@ -16,6 +16,8 @@ pub type NotificationRoutes = BTreeMap<String, OwnerRoute>;
 pub struct OwnerRoute {
     pub p1: Vec<String>,
     pub p0: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grype_summary: Vec<String>,
 }
 
 impl OwnerRoute {
@@ -182,17 +184,30 @@ impl Config {
                 !owner.trim().is_empty(),
                 "notification route owner cannot be blank"
             );
-            let thresholds = route.thresholds();
+            let destinations: std::collections::BTreeSet<_> = route
+                .p0
+                .iter()
+                .chain(&route.p1)
+                .chain(&route.grype_summary)
+                .map(String::as_str)
+                .collect();
             ensure!(
-                (1..=MAX_DESTINATIONS).contains(&thresholds.len()),
+                (1..=MAX_DESTINATIONS).contains(&destinations.len()),
                 "an owner route needs between 1 and {MAX_DESTINATIONS} distinct destinations"
             );
             ensure!(
-                thresholds
-                    .keys()
+                destinations
+                    .iter()
                     .all(|name| is_destination_name(name)
                         && config.notifications.contains_key(*name)),
                 "notification route references an unknown destination"
+            );
+            ensure!(
+                route.grype_summary.iter().all(|name| matches!(
+                    config.notifications.get(name),
+                    Some(Destination::Slack(_))
+                )),
+                "Grype summaries require a Slack destination"
             );
         }
         Ok(config)

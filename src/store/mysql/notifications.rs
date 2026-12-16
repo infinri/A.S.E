@@ -204,6 +204,14 @@ pub(super) async fn route_evaluation(
     let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
         return Ok(());
     };
+    let Some(priorities) = routing.priorities else {
+        return crate::store::notifications::queue_grype_summary!(
+            connection,
+            evaluation,
+            route.grype_summary,
+            str::as_bytes
+        );
+    };
     for (destination, threshold) in route.thresholds() {
         let candidates: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(
             "SELECT occurrence.id, CONVERT(occurrence.advisory_id USING utf8mb4), CONVERT(occurrence.purl USING utf8mb4),
@@ -225,10 +233,7 @@ pub(super) async fn route_evaluation(
         let advances: Vec<_> = candidates
             .into_iter()
             .filter_map(|(id, advisory, purl, old)| {
-                let priority = *routing
-                    .priorities
-                    .get(advisory.as_str())?
-                    .get(purl.as_str())?;
+                let priority = *priorities.get(advisory.as_str())?.get(purl.as_str())?;
                 (priority >= threshold && old.is_none_or(|old| priority > old))
                     .then_some((id, priority))
             })
@@ -328,7 +333,7 @@ mod tests {
             queried_purls: None,
             routing: Some(RoutingEvidence {
                 routes: &routes,
-                priorities,
+                priorities: Some(priorities),
             }),
         };
         let evaluation = store

@@ -142,7 +142,15 @@ pub(super) async fn route_evaluation(
     let Some(route) = owner.as_deref().and_then(|name| routing.routes.get(name)) else {
         return Ok(());
     };
-    let priorities = serde_json::to_string(routing.priorities)?;
+    let Some(priorities) = routing.priorities else {
+        return crate::store::notifications::queue_grype_summary!(
+            connection,
+            evaluation,
+            route.grype_summary,
+            std::convert::identity
+        );
+    };
+    let priorities = serde_json::to_string(priorities)?;
     for (destination, threshold) in route.thresholds() {
         sqlx::query(
             "WITH advanced AS (
@@ -218,7 +226,7 @@ mod tests {
         )]);
         let routing = || RoutingEvidence {
             routes: &routes,
-            priorities: &rank,
+            priorities: Some(&rank),
         };
         let evaluation = store
             .record_evaluation(

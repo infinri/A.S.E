@@ -372,8 +372,8 @@ async function detail() {
 function showRoute() {
   const form = el("routeForm"), owner = form.elements.owner.value;
   const route = profileSettings && Object.hasOwn(profileSettings.routes, owner) ? profileSettings.routes[owner] : null;
-  for (const name of ["p0","p1"]) {
-    for (const option of form.elements[name].options) option.selected = Boolean(route?.[name].includes(option.value));
+  for (const name of ["p0","p1","grype_summary"]) {
+    for (const option of form.elements[name].options) option.selected = Boolean(route?.[name]?.includes(option.value));
   }
 }
 function showProfile(settings) {
@@ -384,8 +384,9 @@ function showProfile(settings) {
   el("providerStatus").textContent = "Configured providers: " + (providers.join(", ") || "none");
   el("workerForm").elements.trusted.checked = settings.trusted;
   el("routeOwners").replaceChildren(...Object.keys(settings.routes).map(owner => new Option(owner, owner)));
-  for (const name of ["p0","p1"]) {
-    el("routeForm").elements[name].replaceChildren(...settings.destinations.map(dest => new Option(dest, dest)));
+  for (const name of ["p0","p1","grype_summary"]) {
+    const destinations = name === "grype_summary" ? settings.slack_destinations : settings.destinations;
+    el("routeForm").elements[name].replaceChildren(...(destinations ?? []).map(dest => new Option(dest, dest)));
   }
   showRoute();
 }
@@ -405,12 +406,12 @@ el("routeForm").elements.owner.addEventListener("input", showRoute);
 el("routeForm").addEventListener("submit", event => {
   event.preventDefault(); const form = event.currentTarget;
   const selected = name => Array.from(form.elements[name].selectedOptions, option => option.value);
-  const p0 = selected("p0"), p1 = selected("p1");
-  if (!p0.length && !p1.length) { el("status").textContent = "Select a destination to save a route."; return; }
-  saveProfile({action:"route", owner:form.elements.owner.value, p0, p1});
+  const p0 = selected("p0"), p1 = selected("p1"), grype_summary = selected("grype_summary");
+  if (!p0.length && !p1.length && !grype_summary.length) { el("status").textContent = "Select a destination to save a route."; return; }
+  saveProfile({action:"route", owner:form.elements.owner.value, p0, p1, grype_summary});
 });
 el("routeForm").elements.remove.addEventListener("click", () => {
-  if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[]});
+  if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[], grype_summary:[]});
 });
 
 onTargetSubmit(el("inventoryPolicyForm"), async (form, current) => {

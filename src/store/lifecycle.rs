@@ -42,13 +42,18 @@ pub struct EvaluationEvidence<'a> {
 #[derive(Clone, Copy)]
 pub struct RoutingEvidence<'a> {
     pub routes: &'a NotificationRoutes,
-    pub priorities: &'a BTreeMap<&'a str, BTreeMap<&'a str, i64>>,
+    /// Priority evidence from OSV. Grype scan summaries have no occurrence priority.
+    pub priorities: Option<&'a BTreeMap<&'a str, BTreeMap<&'a str, i64>>>,
 }
 
 impl<'a> EvaluationEvidence<'a> {
     pub(super) fn routing(&self) -> Option<RoutingEvidence<'a>> {
-        self.routing
-            .filter(|routing| !routing.priorities.is_empty() && !routing.routes.is_empty())
+        self.routing.filter(|routing| {
+            !routing.routes.is_empty()
+                && routing
+                    .priorities
+                    .is_none_or(|priorities| !priorities.is_empty())
+        })
     }
 }
 
@@ -712,7 +717,7 @@ mod tests {
                         queried_purls: None,
                         routing: Some(RoutingEvidence {
                             routes: &routes,
-                            priorities: &priorities,
+                            priorities: Some(&priorities),
                         }),
                     },
                     Some(&lease),
@@ -828,7 +833,7 @@ mod tests {
             queried_purls: None,
             routing: Some(RoutingEvidence {
                 routes: &routes,
-                priorities: &priorities,
+                priorities: Some(&priorities),
             }),
         };
         let record = async |bytes: &'static [u8], context| {
