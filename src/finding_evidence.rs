@@ -139,6 +139,36 @@ pub(crate) async fn load(
             })
             .transpose()?
             .unwrap_or_default();
+        let inventory = if matches!(
+            crate::discovery::registered_source(&saved.source),
+            Some((crate::discovery::SourceKind::Directory, _))
+        ) {
+            Some(crate::inventory::parse_inventory(
+                &store.inventory_for_snapshot(saved.snapshot_id).await?,
+            )?)
+        } else {
+            None
+        };
+        let directory_locations = inventory
+            .as_ref()
+            .filter(|inventory| {
+                inventory.subject.as_ref().is_some_and(|subject| {
+                    saved.source.strip_prefix("ase-directory:") == Some(subject.name.as_str())
+                })
+            })
+            .into_iter()
+            .flat_map(|inventory| inventory.components_including_subject())
+            .filter_map(|component| Some((component.purl.as_deref()?, &component.syft_evidence)))
+            .flat_map(|(purl, properties)| {
+                properties
+                    .iter()
+                    .filter(|property| {
+                        property.name.starts_with("syft:location:")
+                            && property.name.ends_with(":path")
+                    })
+                    .map(move |property| (purl, property.value.as_str()))
+            })
+            .collect();
         for ((index, raw), matched) in rows.into_iter().flatten().enumerate().zip(&grype.findings) {
             let artifact = &matched.artifact;
             let vulnerability = &matched.vulnerability;
@@ -163,7 +193,12 @@ pub(crate) async fn load(
                     .unwrap_or_else(|| artifact.name.clone()),
                 version: artifact.version.clone(),
                 purl: artifact.purl.clone(),
-                source: repository_path(artifact.locations.as_deref(), &saved.source),
+                source: repository_path(
+                    artifact.locations.as_deref(),
+                    &saved.source,
+                    artifact.purl.as_deref(),
+                    &directory_locations,
+                ),
                 severity: Severity::grype(&vulnerability.severity),
                 priority,
                 direct: matched.is_exact_direct_match(),
@@ -235,7 +270,12 @@ pub(crate) async fn load(
     }))
 }
 
-fn repository_path(locations: Option<&[crate::grype::Location]>, source: &str) -> Option<String> {
+fn repository_path(
+    locations: Option<&[crate::grype::Location]>,
+    source: &str,
+    purl: Option<&str>,
+    directory_locations: &BTreeSet<(&str, &str)>,
+) -> Option<String> {
     if source.starts_with("container:") {
         return None;
     }
@@ -257,7 +297,10 @@ fn repository_path(locations: Option<&[crate::grype::Location]>, source: &str) -
                     path.strip_prefix(root.trim_end_matches('/'))?
                         .strip_prefix('/')
                 })
-                .or_else(|| git.then(|| path.strip_prefix('/').unwrap_or(path)))
+                .or_else(|| {
+                    (git || purl.is_some_and(|purl| directory_locations.contains(&(purl, path))))
+                        .then(|| path.strip_prefix('/').unwrap_or(path))
+                })
                 .unwrap_or(path);
             (!path.contains(['\\', ':'])
                 && !path.chars().any(char::is_control)
@@ -362,5 +405,55 @@ pub(crate) fn advisory_url(id: &str, provider: &str) -> Option<String> {
         Some(format!("https://www.cve.org/CVERecord?id={id}"))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_syft_paths_require_matching_inventory_evidence() {
+        let location = |path: &str, layer_id: Option<&str>| crate::grype::Location {
+            path: path.into(),
+            layer_id: layer_id.map(str::to_owned),
+        };
+        let purl = "pkg:npm/example@1.0.0";
+        let paths = BTreeSet::from([(purl, "/package-lock.json")]);
+        let resolve = |locations: &[crate::grype::Location], package| {
+            repository_path(
+                Some(locations),
+                "ase-directory:/workspace/app",
+                package,
+                &paths,
+            )
+        };
+        let lockfile = [location("/package-lock.json", None)];
+        assert_eq!(
+            resolve(&lockfile, Some(purl)).as_deref(),
+            Some("package-lock.json")
+        );
+        assert!(resolve(&lockfile, Some("pkg:npm/example@2.0.0")).is_none());
+        assert!(
+            resolve(
+                &[location("/package-lock.json", Some("sha256:layer"))],
+                Some(purl)
+            )
+            .is_none()
+        );
+        assert!(
+            resolve(
+                &[
+                    location("/package-lock.json", None),
+                    location("/other.lock", None)
+                ],
+                Some(purl)
+            )
+            .is_none()
+        );
+        assert_eq!(
+            resolve(&[location("/workspace/app/other.lock", None)], Some(purl)).as_deref(),
+            Some("other.lock")
+        );
     }
 }
