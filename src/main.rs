@@ -15,6 +15,7 @@ mod doctor;
 mod enrollment;
 mod evaluation;
 mod evidence;
+mod finding_evidence;
 mod function_reachability;
 mod graph;
 mod grype;

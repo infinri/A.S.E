@@ -1,4 +1,5 @@
 """Qualify all notification transports in a network-disabled container with loopback aliases."""
+import argparse
 from collections import defaultdict
 from email import message_from_bytes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,13 +13,12 @@ from socketserver import StreamRequestHandler, ThreadingTCPServer
 import sqlite3
 import ssl
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
 
 
-def qualify(binary, root, outputs=None):
+def qualify(binary, root, outputs=None, interrupted_destination="webhook"):
     hosts = {"slack": "hooks.slack.com", "teams": "teams.test", "webhook": "audit.test", "email": "smtp.test"}
     assert all(socket.gethostbyname(host) == "127.0.0.1" for host in hosts.values())
     ca, ca_key, csr, cert, key = [root / name for name in ("ca.pem", "ca.key", "request", "cert.pem", "server.key")]
@@ -238,9 +238,10 @@ def qualify(binary, root, outputs=None):
         assert received["email"][-1]["Message-ID"] != received["email"][0]["Message-ID"]
         # Kill a separate sender after the receiver records the request and before it replies.
         second = str(run("evaluate", "--target", "1", "--allow-advisory-lookup")["evaluation_id"])
-        run("notify", "enqueue", "--evaluation", second, "--destination", "webhook")
-        env["FIXTURE_WEBHOOK"] = "https://audit.test/interrupted"
-        retry = ["notify", "deliver", "--destination", "webhook", "--allow-notification-delivery"]
+        run("notify", "enqueue", "--evaluation", second, "--destination", interrupted_destination)
+        host = hosts[interrupted_destination]
+        env["FIXTURE_" + interrupted_destination.upper()] = f"https://{host}/interrupted"
+        retry = ["notify", "deliver", "--destination", interrupted_destination, "--allow-notification-delivery"]
         with subprocess.Popen([binary, "--config", profile, *retry], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sender:
             try:
@@ -258,6 +259,7 @@ def qualify(binary, root, outputs=None):
         row, = run("notify", "status", "--evaluation", second)
         assert row["state"] == "delivered" and row["attempts"] == 2
         assert len(received["interrupted"]) == 2 and received["interrupted"][0] == received["interrupted"][1]
+        assert received["interrupted"][0][0]
         web.shutdown()
         relay.shutdown()
     print("Four advisory and four verified-remediation deliveries accepted. HTTPS retried with the same key "
@@ -265,5 +267,10 @@ def qualify(binary, root, outputs=None):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("outputs", nargs="?", type=Path)
+    parser.add_argument("--interrupt", choices=("webhook", "slack"), default="webhook")
+    args = parser.parse_args()
     with TemporaryDirectory() as directory:
-        qualify(Path(sys.argv[1]).resolve(), Path(directory), Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None)
+        qualify(args.binary.resolve(), Path(directory), args.outputs.resolve() if args.outputs else None, args.interrupt)

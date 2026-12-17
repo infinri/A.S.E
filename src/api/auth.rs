@@ -155,6 +155,7 @@ struct AuthStatus {
     setup_required: bool,
     trusted_local_enabled: bool,
     sso_enabled: bool,
+    public_dashboard: bool,
     email_recovery_enabled: bool,
 }
 
@@ -869,7 +870,8 @@ async fn status(State(app): State<Shared>) -> HttpResult<Json<AuthStatus>> {
             .browser_auth
             .as_ref()
             .is_some_and(|auth| auth.trusted_local),
-        sso_enabled: app.operator_gateway.is_some(),
+        sso_enabled: app.operator_gateway.is_some() || app.customer_gateway.is_some(),
+        public_dashboard: app.public_dashboard,
         email_recovery_enabled: !setup_required
             && app
                 .browser_auth

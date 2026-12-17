@@ -371,6 +371,7 @@ def exercise(binary, root, database, transport, dashboard, browser_executable, s
                            operator, guarddog.read_bytes())[0] == 200
             assert b"Package behavior reviews" in request("/", operator)[1]
             assert b"showBehavior" in request("/app.js", operator)[1]
+            assert request("/view-api/package-behavior", operator)[0] == 404
             if dashboard:
                 exercise_dashboard(url, password, guarddog, browser_executable, slack_url, slack_outputs)
             events = json.loads(request("/api/audit", auditor)[1])["events"]
@@ -410,7 +411,7 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("profiles", type=Path, nargs="*", help="dedicated empty database profiles with absolute TLS paths")
     parser.add_argument("--transport", action="store_true", help="exercise a loopback TLS webhook with OpenSSL")
-    parser.add_argument("--dashboard", action="store_true", help="exercise form submission with Playwright Chromium")
+    parser.add_argument("--dashboard", action="store_true", help="exercise the operator review form with Playwright Chromium")
     parser.add_argument("--browser-executable", type=Path, help="use a preinstalled Chromium executable")
     parser.add_argument("--slack-outputs", type=Path, help="capture Slack delivery and test its dashboard link")
     args = parser.parse_args()

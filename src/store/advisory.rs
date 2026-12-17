@@ -89,6 +89,20 @@ pub(crate) struct GrypeEvidence {
     pub evaluated_at: i64,
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct SavedEvaluation {
+    pub provider: String,
+    pub scan_id: i64,
+    pub snapshot_id: i64,
+    pub observation_id: i64,
+    pub project: String,
+    pub source: String,
+    pub scan_report: Vec<u8>,
+    pub evaluation_report: Vec<u8>,
+    pub context: String,
+    pub evaluated_at: i64,
+}
+
 #[derive(Clone, Copy)]
 pub enum AdvisoryStore<'a> {
     Sqlite(&'a Store),
@@ -120,37 +134,20 @@ impl AdvisoryStore<'_> {
         target: i64,
         evaluation: i64,
     ) -> Result<Option<GrypeEvidence>> {
-        use sqlx::QueryBuilder;
-        macro_rules! query {
-            ($db:expr, $clock:literal) => {{
-                QueryBuilder::new(concat!(
-                    "SELECT s.id AS scan_id, s.snapshot_id, s.observation_id, o.context,
-                        t.name AS project, t.source, s.report, ",
-                    $clock,
-                    " AS evaluated_at
-                 FROM advisory_evaluations e
-                 JOIN provider_scans s ON s.id = e.scan_id
-                 JOIN inventory_observations o ON o.id = s.observation_id
-                 JOIN inventory_snapshots i ON i.id = s.snapshot_id
-                 JOIN targets t ON t.id = i.target_id
-                 WHERE s.provider = 'grype' AND t.id = ",
-                ))
-                .push_bind(target)
-                .push(" AND e.id = ")
-                .push_bind(evaluation)
-                .build_query_as()
-                .fetch_optional(&$db.pool)
-                .await?
-            }};
-        }
-        Ok(match self {
-            Self::Sqlite(db) => query!(db, "unixepoch(e.evaluated_at)"),
-            Self::Postgres(db) => query!(
-                db,
-                "floor(extract(epoch FROM e.evaluated_at::timestamptz))::bigint"
-            ),
-            Self::Mysql(db) => query!(db, "CAST(floor(UNIX_TIMESTAMP(e.evaluated_at)) AS SIGNED)"),
-        })
+        Ok(self
+            .saved_evaluation(target, evaluation)
+            .await?
+            .filter(|saved| saved.provider == crate::grype::NAME)
+            .map(|saved| GrypeEvidence {
+                scan_id: saved.scan_id,
+                snapshot_id: saved.snapshot_id,
+                observation_id: saved.observation_id,
+                context: saved.context,
+                project: saved.project,
+                source: saved.source,
+                report: saved.scan_report,
+                evaluated_at: saved.evaluated_at,
+            }))
     }
 
     pub(crate) async fn prior_osv_assessment(
@@ -207,20 +204,24 @@ impl AdvisoryStore<'_> {
         }))
     }
 
-    pub(crate) async fn notification_scan(
+    pub(crate) async fn saved_evaluation(
         self,
         target: i64,
         evaluation: i64,
-    ) -> Result<Option<(String, Vec<u8>, i64, Option<Vec<u8>>, i64)>> {
+    ) -> Result<Option<SavedEvaluation>> {
         macro_rules! query {
-            ($store:expr, $provider:literal, $where:literal) => {
+            ($store:expr, $provider:literal, $at:literal, $where:literal) => {
                 sqlx::query_as(concat!(
                     "SELECT ",
                     $provider,
-                    ", s.report, s.snapshot_id, CASE WHEN s.provider = 'OSV' THEN e.report END, s.id
+                    " AS provider, s.id AS scan_id, s.snapshot_id, s.observation_id,
+                     t.name AS project, t.source, s.report AS scan_report, e.report AS evaluation_report, o.context, ",
+                     $at, " AS evaluated_at
                      FROM advisory_evaluations e
                      JOIN provider_scans s ON s.id = e.scan_id
-                     JOIN inventory_snapshots i ON i.id = s.snapshot_id ",
+                     JOIN inventory_observations o ON o.id = s.observation_id
+                     JOIN inventory_snapshots i ON i.id = s.snapshot_id
+                     JOIN targets t ON t.id = i.target_id ",
                     $where
                 ))
                 .bind(target)
@@ -231,17 +232,48 @@ impl AdvisoryStore<'_> {
         }
         Ok(match self {
             Self::Sqlite(store) => {
-                query!(store, "s.provider", "WHERE i.target_id = ? AND e.id = ?")
+                query!(
+                    store,
+                    "s.provider",
+                    "unixepoch(e.evaluated_at)",
+                    "WHERE i.target_id = ? AND e.id = ?"
+                )
             }
             Self::Postgres(store) => {
-                query!(store, "s.provider", "WHERE i.target_id = $1 AND e.id = $2")
+                query!(
+                    store,
+                    "s.provider",
+                    "floor(extract(epoch FROM e.evaluated_at::timestamptz))::bigint",
+                    "WHERE i.target_id = $1 AND e.id = $2"
+                )
             }
             Self::Mysql(store) => query!(
                 store,
                 "CONVERT(s.provider USING utf8mb4)",
+                "CAST(floor(UNIX_TIMESTAMP(e.evaluated_at)) AS SIGNED)",
                 "WHERE i.target_id = ? AND e.id = ?"
             ),
         })
+    }
+
+    pub(crate) async fn notification_scan(
+        self,
+        target: i64,
+        evaluation: i64,
+    ) -> Result<Option<(String, Vec<u8>, i64, Option<Vec<u8>>, i64)>> {
+        Ok(self
+            .saved_evaluation(target, evaluation)
+            .await?
+            .map(|saved| {
+                let evaluation = (saved.provider == "OSV").then_some(saved.evaluation_report);
+                (
+                    saved.provider,
+                    saved.scan_report,
+                    saved.snapshot_id,
+                    evaluation,
+                    saved.scan_id,
+                )
+            }))
     }
 
     pub async fn risk_history(self, target: i64, after: i64) -> Result<serde_json::Value> {

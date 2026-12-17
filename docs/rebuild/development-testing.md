@@ -37,7 +37,7 @@ ase provider verify grype
 ase doctor
 ```
 
-Expect a fresh instance to report zero targets. In a second terminal, load the same absolute profile and database environment, set `ASE_API_TOKEN` to an independently generated secret, and run `ase serve`. Open the printed loopback address and enter the token. Run workers separately so each process only receives its own credentials.
+Expect a fresh instance to report zero targets. In a second terminal, load the same absolute profile and database environment, set `ASE_API_TOKEN` to an independently generated secret, and run `ase serve`. Use the token for authenticated API requests. Set up browser authentication or a hosted sign-in gateway to open the console when credentials are configured. Run workers separately so each process only receives its own credentials.
 
 ## Register sources and monitor
 
@@ -63,7 +63,7 @@ ase start --once --refresh-source "$ASE_SOURCE_SCOPE" --trusted-local-providers
 ase schedule show --target "$REPO_ID"
 ```
 
-Run the same worker without `--once` for continuous monitoring. Use the authenticated dashboard to check last refresh, owner, schedule state and findings. To exercise delivery, select a saved evaluation ID, configure the named test destination, and check both sender and receiver.
+Run the same worker without `--once` for continuous monitoring. Use the authenticated dashboard to review findings, refresh timing, ownership, and schedule state. To exercise delivery, select a saved evaluation ID, configure the named test destination, and check both sender and receiver.
 
 ```sh
 ase notify enqueue --evaluation "$EVAL_ID" --destination security

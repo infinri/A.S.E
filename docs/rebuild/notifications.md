@@ -262,6 +262,11 @@ cannot disclose an actual customer inventory or page a production team.
    interruption. SMTP acceptance by a relay and inbox receipt are
    separate checks.
 
+For Slack, a retry can create another message if Slack posted the alert before
+A.S.E. recorded the response. Slack's incoming webhook contract does not
+document deduplication using `Idempotency-Key`. Compare the scan and evaluation
+records through their evidence links when alerts repeat. [Slack incoming webhook documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+
 Local fixtures validate request contracts and retry behavior. Hosted
 delivery qualification needs access to those destinations.
 
@@ -305,6 +310,10 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
   -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/qualification/notification_delivery.py:/fixture.py:ro" \
   mcr.microsoft.com/playwright/python:v1.51.0-noble python3 /fixture.py /ase
 ```
+
+Pass `--interrupt slack` to exercise the recovery window with the local Slack
+receiver. The fixture records both requests and compares their payloads and
+idempotency keys.
 
 All four synthetic receipts passed on Linux. Hosted acceptance still needs the Slack incoming webhook for a test channel, Teams workflow URL and hostname for a test channel, a verified SMTP relay account and access to the recipient inbox, and a controlled HTTPS endpoint with request logs and a configurable 429 response. Use the hosted procedure above and retain redacted receiver timestamps and delivery identifiers.
 

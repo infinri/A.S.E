@@ -71,6 +71,8 @@ jobs:
           jq -c '{scan_id, provider, matches: (.report.provider_report.findings | length)}' "$RUNNER_TEMP/findings.json"
           umask 077
           printf 'Authorization: Bearer %s\n' "$(cat "$ASE_TOKEN_FILE")" > "$RUNNER_TEMP/ase-dashboard-header"
+          curl --silent --show-error --fail "http://127.0.0.1:$ASE_PORT/view-api/targets" | jq -e 'length > 0'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$ASE_PORT/view-api/targets")" = 405
           test "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ASE_PORT/api/targets")" = 401
           curl --silent --show-error --fail --header @"$RUNNER_TEMP/ase-dashboard-header" "http://127.0.0.1:$ASE_PORT/api/targets" > /dev/null
       - name: Stop the isolated stack

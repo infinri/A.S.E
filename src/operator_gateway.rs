@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, header};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -15,6 +15,20 @@ struct Settings {
     origin: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomerSettings {
+    issuer: String,
+    group: String,
+    origin: String,
+    targets: Vec<i64>,
+}
+
+pub(crate) struct CustomerGateway {
+    pub(crate) identity: OperatorGateway,
+    pub(crate) targets: Vec<i64>,
+}
+
 pub(crate) struct OperatorGateway {
     settings: Settings,
     pub(crate) digest: [u8; 32],
@@ -26,15 +40,49 @@ fn single<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
+    single(headers, header::AUTHORIZATION.as_str())?.strip_prefix("Bearer ")
+}
+
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255
         && value.bytes().all(|b| b.is_ascii_graphic() && b != b',')
 }
 
+impl CustomerGateway {
+    pub(crate) fn load(path: &Path, reserved: &[[u8; 32]]) -> Result<Self> {
+        let mut config: CustomerSettings =
+            serde_json::from_slice(&crate::input::read_limited(path, 8192)?)?;
+        ensure!(
+            !config.targets.is_empty() && config.targets.iter().all(|id| *id > 0),
+            "customer browser gateway requires positive project target IDs"
+        );
+        config.targets.sort_unstable();
+        config.targets.dedup();
+        let identity = OperatorGateway::from_settings(
+            Settings {
+                issuer: config.issuer,
+                group: config.group,
+                origin: config.origin,
+            },
+            "ASE_CUSTOMER_GATEWAY_TOKEN",
+            reserved,
+        )?;
+        Ok(Self {
+            identity,
+            targets: config.targets,
+        })
+    }
+}
+
 impl OperatorGateway {
     pub(crate) fn load(path: &Path, reserved: &[[u8; 32]]) -> Result<Self> {
         let settings: Settings = serde_json::from_slice(&crate::input::read_limited(path, 8192)?)?;
+        Self::from_settings(settings, "ASE_OPERATOR_GATEWAY_TOKEN", reserved)
+    }
+
+    fn from_settings(settings: Settings, token_env: &str, reserved: &[[u8; 32]]) -> Result<Self> {
         let issuer = Url::parse(&settings.issuer)?;
         ensure!(
             (issuer.scheme() == "https"
@@ -44,22 +92,22 @@ impl OperatorGateway {
                 && issuer.password().is_none()
                 && issuer.fragment().is_none()
                 && issuer.query().is_none(),
-            "invalid operator gateway issuer"
+            "invalid browser gateway issuer"
         );
         let origin = Url::parse(&settings.origin)?;
         ensure!(
             origin.scheme() == "https" && origin.origin().ascii_serialization() == settings.origin,
-            "operator gateway requires an exact HTTPS origin without a path"
+            "browser gateway requires an exact HTTPS origin without a path"
         );
         ensure!(
             valid_identifier(&settings.group),
-            "operator gateway group requires one printable group identifier"
+            "browser gateway group requires one printable group identifier"
         );
-        let token = std::env::var("ASE_OPERATOR_GATEWAY_TOKEN")
-            .context("operator gateway token unavailable")?;
+        let token =
+            std::env::var(token_env).with_context(|| format!("{token_env} is unavailable"))?;
         ensure!(
             crate::input::is_api_token(&token),
-            "operator gateway token requires 32 to 1024 visible ASCII characters"
+            "browser gateway token requires 32 to 1024 visible ASCII characters"
         );
         let digest = Sha256::digest(token.as_bytes()).into();
         ensure!(

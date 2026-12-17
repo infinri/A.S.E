@@ -3,7 +3,7 @@ mod auth;
 mod portfolio;
 mod system;
 
-use access::{Principal, authorize, browser_headers, grants, session};
+use access::{Principal, authorize, browser_headers, grants, session, view_request};
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddr},
@@ -49,6 +49,8 @@ struct App {
     auditor_hash: Option<[u8; 32]>,
     operator_gateway: Option<crate::operator_gateway::OperatorGateway>,
     browser_auth: Option<auth::BrowserAuth>,
+    public_dashboard: bool,
+    customer_gateway: Option<crate::operator_gateway::CustomerGateway>,
     projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
     package_matches: package_behavior::MatchCache,
@@ -418,6 +420,84 @@ struct LifecyclePage {
     after: i64,
     report: Option<bool>,
     occurrence: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct EvidenceQuery {
+    evaluation: i64,
+    finding: Option<usize>,
+    group: Option<usize>,
+    critical: Option<u8>,
+    #[serde(default)]
+    after: usize,
+}
+
+async fn evaluation_evidence(
+    State(app): State<Shared>,
+    Path(target): Path<i64>,
+    Query(query): Query<EvidenceQuery>,
+) -> ApiResult {
+    use crate::finding_evidence::{Severity, load};
+    if query.evaluation <= 0
+        || [
+            query.finding.is_some(),
+            query.group.is_some(),
+            query.critical.is_some(),
+        ]
+        .into_iter()
+        .filter(|selected| *selected)
+        .count()
+            > 1
+        || query.critical.is_some_and(|value| value != 1)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let evidence = load(app.db.advisory(), target, query.evaluation)
+        .await
+        .map_err(stored)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let group = if let Some(index) = query.group {
+        Some(
+            evidence
+                .findings
+                .iter()
+                .find(|row| row.index == index)
+                .and_then(|row| row.group_key())
+                .ok_or(StatusCode::NOT_FOUND)?,
+        )
+    } else {
+        None
+    };
+    if let Some(index) = query.finding
+        && !evidence.findings.iter().any(|row| row.index == index)
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let mut rows = evidence
+        .findings
+        .iter()
+        .filter(|row| {
+            row.index > query.after
+                && query.finding.is_none_or(|index| row.index == index)
+                && group.is_none_or(|key| row.group_key() == Some(key))
+                && (query.critical.is_none() || row.severity == Severity::Critical)
+        })
+        .take(51)
+        .collect::<Vec<_>>();
+    let next = if rows.len() == 51 {
+        rows.pop();
+        rows.last().map(|row| row.index)
+    } else {
+        None
+    };
+    let rows = rows
+        .into_iter()
+        .map(|row| evidence.match_json(row))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "project": evidence.project, "scan": evidence.scan, "evaluation": query.evaluation,
+        "counts": evidence.counts, "findings": rows, "next_after": next,
+    })))
 }
 
 async fn lifecycle(
@@ -858,6 +938,16 @@ pub async fn serve(
         })
         .transpose()?;
     reserved.extend(operator_gateway.as_ref().map(|gateway| gateway.digest));
+    let customer_gateway = std::env::var_os("ASE_CUSTOMER_GATEWAY_CONFIG")
+        .map(|path| {
+            crate::operator_gateway::CustomerGateway::load(std::path::Path::new(&path), &reserved)
+        })
+        .transpose()?;
+    reserved.extend(
+        customer_gateway
+            .as_ref()
+            .map(|gateway| gateway.identity.digest),
+    );
     let projects = std::env::var_os("ASE_PROJECT_ACCOUNTS")
         .map(|path| crate::project_access::Credential::load(std::path::Path::new(&path), &reserved))
         .transpose()?
@@ -865,6 +955,7 @@ pub async fn serve(
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let address = listener.local_addr()?;
     let multi_user = operator_gateway.is_some()
+        || customer_gateway.is_some()
         || auditor_hash.is_some()
         || std::env::var_os("ASE_PROJECT_ACCOUNTS").is_some()
         || auth::has_managed_project_accounts(&config);
@@ -873,14 +964,13 @@ pub async fn serve(
         .then(|| database_path.as_deref().unwrap_or(config.database_path()));
     let browser_auth =
         auth::BrowserAuth::from_environment(address, multi_user, monitoring_path, &config).await?;
-    ensure!(
-        token_hash.is_some()
-            || auditor_hash.is_some()
-            || operator_gateway.is_some()
-            || !projects.is_empty()
-            || browser_auth.is_some(),
-        "set ASE_BROWSER_AUTH_DB for password login or configure an API bearer credential"
-    );
+    let public_dashboard = token_hash.is_none()
+        && auditor_hash.is_none()
+        && operator_gateway.is_none()
+        && customer_gateway.is_none()
+        && projects.is_empty()
+        && browser_auth.is_none()
+        && !auth::has_managed_project_accounts(&config);
     let db = Database::open(&config, database_path.as_deref()).await?;
     let app = Arc::new(App {
         db,
@@ -890,8 +980,10 @@ pub async fn serve(
         database_path,
         auditor_hash,
         operator_gateway,
+        customer_gateway,
         token_hash,
         browser_auth,
+        public_dashboard,
         projects,
         requests: Semaphore::new(8),
         package_matches: Default::default(),
@@ -931,6 +1023,15 @@ pub async fn auth_recovery_code(path: &std::path::Path, username: &str) -> Resul
 
 pub async fn auth_local_activation(path: &std::path::Path, port: u16) -> Result<String> {
     auth::local_activation(path, port).await
+}
+
+async fn dashboard_targets(State(app): State<Shared>) -> ApiResult {
+    let Json(targets) = targets(State(app)).await?;
+    Ok(Json(Value::Array(
+        targets.iter().map(|target| {
+            json!({"id": target.id, "name": crate::finding_evidence::project_name(&target.name)})
+        }).collect()
+    )))
 }
 
 fn router(app: Shared, address: SocketAddr) -> Router {
@@ -983,6 +1084,10 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .route("/targets/{target}/lifecycle", get(lifecycle))
         .route("/targets/{target}/grype-triage", get(grype_triage))
         .route(
+            "/targets/{target}/evaluation-evidence",
+            get(evaluation_evidence),
+        )
+        .route(
             "/targets/{target}/function-reachability",
             get(function_reachability),
         )
@@ -1027,7 +1132,7 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize))
         .merge(auth::public_routes());
     let hosts = Arc::new([address.to_string(), format!("localhost:{}", address.port())]);
-    Router::new()
+    let browser = Router::new()
         .route(
             "/",
             get(|| async { Html(include_str!("../dashboard/index.html")) }),
@@ -1067,8 +1172,32 @@ fn router(app: Shared, address: SocketAddr) -> Router {
                     include_str!("../dashboard/infinri-mark.svg"),
                 )
             }),
+        );
+    let view = Router::new()
+        .route("/targets", get(dashboard_targets))
+        .route("/targets/{target}/graph", get(graph))
+        .route("/targets/{target}/inventory", get(inventory))
+        .route("/targets/{target}/lifecycle", get(lifecycle))
+        .route("/targets/{target}/grype-triage", get(grype_triage))
+        .route(
+            "/targets/{target}/evaluation-evidence",
+            get(evaluation_evidence),
         )
+        .route(
+            "/targets/{target}/function-reachability",
+            get(function_reachability),
+        )
+        .route(
+            "/targets/{target}/java-reachability",
+            get(java_reachability),
+        )
+        .route("/targets/{target}/risk-history", get(risk_history))
+        .route("/targets/{target}/remediation-plan", get(remediation_plan))
+        .route("/targets/{target}/correlation", get(correlation))
+        .route_layer(middleware::from_fn_with_state(app.clone(), view_request));
+    browser
         .nest("/api", api)
+        .nest("/view-api", view)
         .with_state(app)
         .layer(middleware::from_fn_with_state(hosts, browser_headers))
 }

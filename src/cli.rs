@@ -334,7 +334,7 @@ enum Command {
     },
     /// Run the foreground monitoring worker for the configured schedules.
     Start(onboarding::Start),
-    /// Serve the operator dashboard and API on IPv4 loopback.
+    /// Serve the dashboard and protected API on IPv4 loopback.
     Serve {
         #[arg(long, default_value_t = 8787)]
         port: u16,

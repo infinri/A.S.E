@@ -481,12 +481,32 @@ fn normalize_match(output: OutputMatch) -> Result<Finding> {
         .map(|detail| detail.match_type)
         .collect();
     Ok(Finding {
-        vulnerability,
+        vulnerability: Vulnerability {
+            data_source: vulnerability
+                .data_source
+                .as_deref()
+                .and_then(safe_data_source),
+            ..vulnerability
+        },
         artifact,
         match_types,
         direct_version_constraint,
         direct_package_name,
     })
+}
+
+pub(crate) fn safe_data_source(value: &str) -> Option<String> {
+    if value.len() > 512 || value.contains(['|', '<', '>']) || value.chars().any(char::is_control) {
+        return None;
+    }
+    let url = reqwest::Url::parse(value).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.to_string())
 }
 
 fn label(value: &str) -> bool {

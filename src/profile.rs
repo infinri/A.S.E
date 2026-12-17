@@ -68,7 +68,7 @@ pub enum Change {
         p1: Vec<String>,
         #[arg(long)]
         #[serde(default)]
-        grype_summary: Vec<String>,
+        grype_summary: Option<Vec<String>>,
         #[arg(long)]
         #[serde(default)]
         verified_remediation: Vec<String>,
@@ -159,6 +159,13 @@ fn apply(document: &mut DocumentMut, config: &Config, change: Change) -> Result<
             verified_remediation,
         } => {
             ensure!(!owner.trim().is_empty(), "route requires an owner");
+            let grype_summary = grype_summary.unwrap_or_else(|| {
+                config
+                    .notification_routes
+                    .get(&owner)
+                    .map(|route| route.grype_summary.clone())
+                    .unwrap_or_default()
+            });
             let routes = table(document, "notification_routes")?;
             if p0.is_empty()
                 && p1.is_empty()

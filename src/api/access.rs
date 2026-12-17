@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::{ApiResult, RequestConfig, Shared, current_config};
+use crate::operator_gateway::bearer;
 
 #[derive(Clone)]
 pub(super) struct Principal(pub(super) String);
@@ -81,12 +82,7 @@ pub(super) async fn authorize(
         if self_account {
             return StatusCode::FORBIDDEN.into_response();
         }
-        let mut headers = request.headers().get_all(header::AUTHORIZATION).iter();
-        let token = headers
-            .next()
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "));
-        let Some(token) = token.filter(|_| headers.next().is_none()) else {
+        let Some(token) = bearer(request.headers()) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
         let digest = Sha256::digest(token.as_bytes());
@@ -123,6 +119,26 @@ pub(super) async fn authorize(
                 Session {
                     role: "operator",
                     targets: vec![],
+                },
+            )
+        } else if let Some(gateway) = app
+            .customer_gateway
+            .as_ref()
+            .filter(|g| g.identity.matches(&digest))
+        {
+            let Some(principal) = gateway.identity.principal(request.headers()) else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            allowed = !write
+                && crate::project_access::Credential::path_allowed(
+                    request.uri().path(),
+                    |target| gateway.targets.binary_search(&target).is_ok(),
+                );
+            (
+                principal,
+                Session {
+                    role: "project_auditor",
+                    targets: gateway.targets.clone(),
                 },
             )
         } else if let Some(project) = app.projects.iter().find(|account| account.matches(&digest)) {
@@ -303,6 +319,33 @@ pub(super) async fn authorize(
         );
     }
     result
+}
+
+pub(super) async fn view_request(
+    State(app): State<Shared>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    if !app.public_dashboard {
+        return authorize(State(app), request, next).await;
+    }
+    let Ok(_permit) = app.requests.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let config = match current_config(&app).await {
+        Ok(config) => config,
+        Err(status) => return status.into_response(),
+    };
+    if super::auth::has_managed_project_accounts(&config.config) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    next.run(request).await
 }
 
 pub(super) async fn browser_headers(

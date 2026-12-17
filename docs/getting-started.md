@@ -82,7 +82,7 @@ ase auth init --username admin
 ase serve
 ```
 
-For Windows PowerShell:
+On Windows:
 
 ```powershell
 $data = Join-Path $env:USERPROFILE 'ase-data'

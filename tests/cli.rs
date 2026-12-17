@@ -2771,6 +2771,73 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["database"]["migration_ledger"], "current");
+    let view_targets = format!("{url}/view-api/targets");
+    assert_eq!(
+        client.get(&view_targets).send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        client.post(&view_targets).send().await.unwrap().status(),
+        405
+    );
+    assert_eq!(
+        client
+            .get(&view_targets)
+            .header("Host", "foreign.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    for path in ["audit", "profile", "access"] {
+        assert_eq!(
+            client
+                .get(format!("{url}/view-api/{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+    }
+    assert_eq!(
+        client
+            .get(&view_targets)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let view_inventory = client
+        .get(format!("{url}/view-api/targets/{target}/inventory"))
+        .bearer_auth(project_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(view_inventory, saved);
+    let machine_targets = format!("{url}/api/targets");
+    assert_eq!(
+        client.get(&machine_targets).send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(&machine_targets)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     let missing = format!("{url}/api/targets/{}/inventory", i64::MAX);
     let import_missing = || {
         client

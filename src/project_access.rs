@@ -263,6 +263,7 @@ impl Credential {
                 | "graph"
                 | "lifecycle"
                 | "grype-triage"
+                | "evaluation-evidence"
                 | "risk-history"
                 | "java-reachability"
                 | "function-reachability"

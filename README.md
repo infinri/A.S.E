@@ -5,29 +5,48 @@
 
 # A.S.E. V2 (Automated Security Evaluator)
 
-A.S.E. helps you answer three questions about the software you run. What is installed? Which known vulnerabilities need attention first? Did the fix reach the deployed application? It keeps inventory, risk evidence and fix history on your own computer or server.
+A.S.E. is an open-source, self-hosted vulnerability management platform that continuously monitors software inventories, prioritizes vulnerabilities using application-specific evidence, and helps verify that fixes reach deployed applications.
 
-![Authenticated A.S.E. monitoring dashboard showing operational health and a demonstration target](docs/assets/ase-v2-dashboard.webp)
+**Discover what is vulnerable. Determine what matters. Confirm that fixes reach production.**
 
-*The running application in an isolated demonstration environment.*
+## Manage the vulnerability lifecycle
 
-## What you can do
+```mermaid
+flowchart LR
+    D["Discover"] --> P["Prioritize"] --> R["Remediate"] --> V["Verify"] --> M["Monitor"]
+    M -->|"New findings or regressions"| P
+    M -->|"Inventory changes"| D
+```
 
-- Register an application directory, repository, container image or existing software inventory. Schedule checks as the software changes.
-- Prioritize findings using business context and available evidence. For qualified builds, inspect whether the deployed application reaches an affected function. [Coverage and limits](docs/rebuild/function-reachability.md)
-- Route alerts to the responsible team, review a proposed update and verify the deployed fix. A.S.E. can reopen a finding after a rollback.
+| Stage | What A.S.E. helps you do |
+| --- | --- |
+| Discover | Inventory applications, repositories, containers and imported software inventories; match known vulnerabilities. |
+| Prioritize | Evaluate severity, business context and available deployment or function-level evidence. |
+| Remediate | Route relevant findings to responsible teams and review available updates. |
+| Verify | Evaluate whether a fix reached a deployed application using independent deployment inventory and advisory evidence. |
+| Monitor | Track findings over time and reopen verified remediations when supported evidence shows a vulnerable version has returned. |
+
+## Evidence, not just alerts
+
+- **Application-specific risk:** Review the evidence behind a finding instead of treating severity alone as a measure of exposure.
+- **Function-level reachability:** For qualified builds and analysis modes, inspect evidence of affected function calls. Missing or inconclusive evidence is not proof of safety. [Coverage and limits](docs/rebuild/function-reachability.md)
+- **Deployment verification:** A merged pull request or changed lockfile is not proof of a deployed fix. A.S.E. requires qualifying deployment and advisory evidence before recording verified remediation. [Verification and reopening](docs/rebuild/remediation.md)
+- **Continuous monitoring:** Use scheduled assessments, lifecycle history and notification routing to keep track of changes.
+- **Self-hosted operation:** Inventory, risk evidence and remediation history stay in your own database. Optional provider lookups and external integrations follow configured permissions.
+
+A.S.E. uses Syft for software discovery and Grype for vulnerability matching, with a built-in worker for scheduled assessments and delivery. The standalone application is written in Rust and requires no Dependency-Track service, manual OSV mirror or cron setup.
 
 ## Get started
 
-**Current evaluation build: `2.0.0-rc.1`.** Request a reviewed native package from the maintainer for an isolated evaluation. Public signed V2 packages and production acceptance are pending.
+**Current evaluation build: `2.0.0-rc.1`.** Public signed V2 packages and production acceptance are pending. Request a reviewed native package from the maintainer or [build from source](docs/rebuild/development-testing.md) for an isolated evaluation.
 
-**V2 runs standalone.** Its built-in worker schedules scans with Syft and Grype and stores results in SQLite or a supported server database. Setup requires no Dependency-Track instance, manual OSV mirroring, or cron. The worker handles completed scan results and queued alerts without a fixed processing delay when delivery is configured. [How the worker runs](docs/getting-started.md#before-you-start)
+Choose SQLite for the simplest local installation. Follow [installation and first scan](docs/getting-started.md) to configure verified providers, register a project, run an assessment and open the dashboard.
 
-Choose SQLite for a local installation. The guide takes you through package verification, initial setup, your first scan with Syft and Grype, and signing in to the dashboard. [Installation and first scan](docs/getting-started.md)
-
-| Runs on | Stores data in |
+| Target platforms | Database options |
 | --- | --- |
 | Ubuntu x86-64 or ARM64, macOS Intel or Apple silicon, Windows x86-64 | SQLite, PostgreSQL, MySQL or MariaDB |
+
+Coverage varies by ecosystem, inventory and evidence availability. A finding that disappears from a partial scan is not evidence of remediation. See [technology coverage](docs/rebuild/technology-coverage.md) and the [owner acceptance checklist](docs/rebuild/v2-owner-acceptance.md) for qualification status and remaining release gates.
 
 [Operator manual](docs/operator-manual.md) · [Documentation](docs/README.md) · [Support](https://github.com/infinri/A.S.E/issues) · [Private security reporting](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Infinri](https://infinri.com)
 

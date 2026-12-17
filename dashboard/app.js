@@ -26,6 +26,7 @@ const pages = {
 };
 const roleNames = {operator:"Operator", auditor:"Instance auditor", project_auditor:"Project auditor"};
 let linkedTriage = null;
+let publicDashboard = false;
 let emailRecoveryEnabled = false, emailRecoveryCode = "";
 const gatewaySession = dashboardQuery.get("sso") === "1";
 
@@ -36,12 +37,16 @@ function readRoute() {
   const params = new URLSearchParams(hash ? (delimiter < 0 ? "" : hash.slice(delimiter + 1)) : dashboardQuery);
   const target = params.get("target");
   const evaluation = params.get("evaluation");
-  const page = Object.hasOwn(pages, name) ? name :
+  let page = Object.hasOwn(pages, name) ? name :
     !hash && positiveId(target) ? (positiveId(evaluation) ? "vulnerabilities" : "projects") : "overview";
-  const finding = params.get("finding");
+  if (publicDashboard && (page !== "vulnerabilities" || !positiveId(target) || !positiveId(evaluation))) {
+    page = "projects";
+  }
+  const finding = params.get("finding"), group = params.get("group");
   const triage = page === "vulnerabilities" && positiveId(target) && positiveId(evaluation) ?
-    {target, evaluation, severity: params.get("severity") || (params.get("critical") === "1" || finding ? "critical" : "all"), finding} : null;
+    {target, evaluation, severity: params.get("severity") || (params.get("critical") === "1" || finding ? "critical" : "all"), finding, group} : null;
   if (triage && params.get("review") === "1") triage.review = "1";
+  if (triage && (positiveId(group) || (positiveId(finding) && !params.has("severity")))) triage.legacy = true;
   return {page, params, target, triage};
 }
 
@@ -62,7 +67,8 @@ async function api(path, options = {}) {
   const headers = {...options.headers};
   if (requestCsrf && options.method && !["GET", "HEAD"].includes(options.method)) headers["X-ASE-CSRF"] = requestCsrf;
   const redirect = path.startsWith("auth/") && options.method === "POST" ? "error" : options.redirect;
-  const response = await fetch("/api/" + path, {...options, headers, redirect, credentials: "same-origin"});
+  const prefix = publicDashboard && !path.startsWith("auth/") ? "/view-api/" : "/api/";
+  const response = await fetch(prefix + path, {...options, headers, redirect, credentials: "same-origin"});
   if (options.allowMissing && response.status === 404) return null;
   if (!response.ok) {
     const error = new Error(response.status === 401 ? "Please sign in to continue." :
@@ -289,15 +295,51 @@ function triageLink(url, label) {
   anchor.href = url; anchor.textContent = label;
   return anchor;
 }
+// Previously issued Slack URLs use the saved-evaluation grouping contract.
+async function renderLegacyEvidence(container, selected, current) {
+  const query = new URLSearchParams({evaluation:selected.evaluation});
+  if (selected.group) query.set("group", selected.group);
+  else if (selected.finding) query.set("finding", selected.finding);
+  else if (selected.severity === "critical") query.set("critical", "1");
+  const route = "targets/" + selected.target + "/evaluation-evidence";
+  const report = await api(route + "?" + query);
+  if (current !== generation) return;
+  const row = report.findings[0];
+  container.append(element("h2", selected.finding && row
+    ? [row.package, row.version, row.advisory].join(" · ")
+    : report.project + " · Evaluation #" + report.evaluation));
+  async function draw(data) {
+    for (const item of data.findings) {
+      const section = element("section", null, "panel");
+      section.append(element("h3", item.package + " · " + item.version));
+      section.append(element("p", [item.advisory, readable(item.severity), item.source].filter(Boolean).join(" · ")));
+      if (item.advisory_url) section.append(triageLink(item.advisory_url, "Advisory " + item.advisory));
+      if (item.fix) section.append(element("p", "Verified fix " + item.fix));
+      const reported = item.reported?.vulnerability?.fix?.versions;
+      if (reported?.length) section.append(element("p", "Reported fixes " + reported.join(", ")));
+      evidence(section, "Recorded evidence", item);
+      container.append(section);
+    }
+    if (data.next_after != null) button(container, "More matches", async control => {
+      query.set("after", data.next_after);
+      const next = await api(route + "?" + query);
+      if (current === generation) { control.remove(); await draw(next); }
+    });
+  }
+  await draw(report);
+}
+
 async function renderTriage(container, selected, current) {
+  if (selected.legacy) return renderLegacyEvidence(container, selected, current);
   const query = new URLSearchParams({evaluation:selected.evaluation});
   if (selected.severity === "all") query.set("all", "true");
   else query.set("severity", selected.severity);
   if (selected.finding) query.set("finding", selected.finding);
   if (selected.review) query.set("review", "true");
   const route = "targets/" + selected.target + "/grype-triage";
-  const report = await api(route + "?" + query);
+  const report = await api(route + "?" + query, {allowMissing:true});
   if (current !== generation) return;
+  if (!report) return renderLegacyEvidence(container, selected, current);
   const title = document.createElement("h2");
   title.textContent = report.project + " · Grype evaluation #" + report.evaluation;
   const readout = document.createElement("p");
@@ -417,7 +459,7 @@ async function detail(confirmation) {
       if (current === generation) setStatus("");
       return;
     }
-    const scoped = role === "project_auditor";
+    const scoped = role === "project_auditor" || publicDashboard;
     const project = sessionTargets.find(row => String(row.id) === target);
     const [life, schedule, inventory, summary] = await Promise.all([
       api("targets/" + target + "/lifecycle"),
@@ -445,7 +487,7 @@ async function detail(confirmation) {
     for (const page of ["technologies", "vulnerabilities", "evidence", "remediation"]) {
       projectLinks.append(pageLink(page, {target}, pages[page][0], "control-link"));
     }
-    overview.append(projectLinks);
+    if (!publicDashboard) overview.append(projectLinks);
     container.append(overview);
     renderInventory(container, target, inventory, current);
     renderReachability(container, target, inventory, current);
@@ -467,8 +509,8 @@ async function detail(confirmation) {
     function findingsPage(page) {
       const rows = page.occurrences.map(row => {
         const action = document.createElement("span");
-        if (role !== "project_auditor") button(action, row.remediation_status || "View history", () => showHistory(row));
-        if (role !== "project_auditor") button(action, "Exposure across targets", async () => {
+        if (role !== "project_auditor" && !publicDashboard) button(action, row.remediation_status || "View history", () => showHistory(row));
+        if (role !== "project_auditor" && !publicDashboard) button(action, "Exposure across targets", async () => {
           async function page(after) {
             const query = new URLSearchParams({advisory: row.advisory_id, after});
             const report = await api("exposure?" + query);
@@ -648,7 +690,7 @@ el("routeForm").addEventListener("submit", event => {
   saveProfile({action:"route", owner:form.elements.owner.value, p0, p1, grype_summary, verified_remediation});
 });
 el("routeForm").elements.remove.addEventListener("click", () => {
-  if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[]});
+  if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[], grype_summary:[], verified_remediation:[]});
 });
 
 onTargetSubmit(el("inventoryPolicyForm"), async (form, current) => {
@@ -816,6 +858,23 @@ async function showAuthentication(feedback = "", tone = "") {
     const options = await api("auth/status");
     if (generation !== current || connected) return;
     emailRecoveryEnabled = Boolean(options.email_recovery_enabled);
+    if (options.public_dashboard && !gatewaySession && !feedback) {
+      publicDashboard = true;
+      role = "project_auditor";
+      authMethod = "public";
+      sessionTargets = (await api("targets")).map(target => ({...target, resolved:true}));
+      if (generation !== current || connected) return;
+      connected = true;
+      el("workspace").hidden = false;
+      el("authentication").hidden = true;
+      el("workspaceStatus").append(el("status"));
+      el("sessionRole").textContent = "Read-only dashboard";
+      el("accountButton").hidden = true;
+      el("disconnect").hidden = true;
+      el("systemNav").hidden = true;
+      el("target").replaceChildren(...targetOptions());
+      return renderRoute();
+    }
     if (options.setup_required) {
       el("authHeading").textContent = "Set up A.S.E.";
       el("authDescription").replaceChildren("Run ", element("code", "ase auth init"),
@@ -981,7 +1040,10 @@ el("recoverPassword").addEventListener("submit", async event => {
     control.disabled = false;
   }
 });
-el("refresh").addEventListener("click", () => refresh());
+el("refresh").addEventListener("click", () => {
+  if (publicDashboard) return renderRoute();
+  return refresh();
+});
 el("target").addEventListener("change", event => openProject(event.currentTarget.value));
 el("disconnect").addEventListener("click", async event => {
   const control = event.currentTarget;
@@ -1699,7 +1761,7 @@ async function renderRoute(confirmation) {
   document.title = title + " | A.S.E.";
   for (const anchor of el("sidebar").querySelectorAll("a[data-page]")) {
     const name = anchor.dataset.page;
-    anchor.hidden = limited && pages[name][1] === "System";
+    anchor.hidden = (limited && pages[name][1] === "System") || (publicDashboard && name !== "projects");
     if (name === page) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   }
@@ -1746,6 +1808,12 @@ async function renderRoute(confirmation) {
       await detail(confirmation);
     } else if (portfolioView) {
       const panel = el("portfolioData");
+      if (publicDashboard) {
+        table(panel, "Projects", ["Project"], sessionTargets.map(project => [
+          pageLink("projects", {target:project.id}, project.name),
+        ]));
+        return;
+      }
       const evaluation = route.params.get("evaluation");
       const occurrence = route.params.get("occurrence");
       const behavior = route.params.get("behavior");
