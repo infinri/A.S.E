@@ -40,6 +40,7 @@ jobs:
           fixture="$RUNNER_TEMP/ase-compose-smoke"
           install -d -m 700 "$fixture" "$fixture/state" "$fixture/initial" "$fixture/example"
           (umask 077; openssl rand -hex 32 > "$fixture/token")
+          (umask 077; openssl rand -hex 32 > "$fixture/password")
           (umask 077; printf '{}\n' > "$fixture/compose-targets.json")
           cat > "$fixture/example/package-lock.json" <<'JSON'
           {"name":"ase-compose-smoke","version":"1.0.0","lockfileVersion":3,
@@ -54,7 +55,10 @@ jobs:
             printf 'ASE_PORT=18787\nCOMPOSE_PROJECT_NAME=ase-smoke\n'
           } >> "$GITHUB_ENV"
       - name: Build and start the standalone stack
-        run: docker compose up -d --build
+        run: |
+          docker compose up -d --build
+          docker compose run --rm --no-deps -T --entrypoint ase dashboard auth init --username smoke-admin \
+            < "$RUNNER_TEMP/ase-compose-smoke/password"
       - name: Record a scheduled finding and verify the private dashboard
         shell: bash
         run: |
@@ -71,10 +75,20 @@ jobs:
           jq -c '{scan_id, provider, matches: (.report.provider_report.findings | length)}' "$RUNNER_TEMP/findings.json"
           umask 077
           printf 'Authorization: Bearer %s\n' "$(cat "$ASE_TOKEN_FILE")" > "$RUNNER_TEMP/ase-dashboard-header"
-          curl --silent --show-error --fail "http://127.0.0.1:$ASE_PORT/view-api/targets" | jq -e 'length > 0'
-          test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$ASE_PORT/view-api/targets")" = 405
-          test "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ASE_PORT/api/targets")" = 401
-          curl --silent --show-error --fail --header @"$RUNNER_TEMP/ase-dashboard-header" "http://127.0.0.1:$ASE_PORT/api/targets" > /dev/null
+          origin="http://localhost:$ASE_PORT"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$origin/view-api/targets")" = 401
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$origin/api/targets")" = 401
+          jq -n --rawfile password "$RUNNER_TEMP/ase-compose-smoke/password" \
+            '{username:"smoke-admin", password:($password | rtrimstr("\n")), remember_me:false}' |
+            curl -fsS --cookie-jar "$RUNNER_TEMP/ase-dashboard-cookies" \
+              --header "Origin: $origin" --header 'Content-Type: application/json' \
+              --data-binary @- "$origin/api/auth/login"
+          curl -fsS --cookie "$RUNNER_TEMP/ase-dashboard-cookies" "$origin/view-api/targets" |
+            jq -e --argjson target "$target" 'any(.[]; .id == $target)' > /dev/null
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --cookie "$RUNNER_TEMP/ase-dashboard-cookies" \
+            -X POST "$origin/view-api/targets")" = 405
+          curl -fsS --header @"$RUNNER_TEMP/ase-dashboard-header" "$origin/api/targets" |
+            jq -e --argjson target "$target" 'any(.[]; .id == $target)' > /dev/null
       - name: Stop the isolated stack
         if: always() && env.COMPOSE_PROJECT_NAME != ''
         run: docker compose down --remove-orphans
