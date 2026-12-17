@@ -51,6 +51,7 @@ pub enum ProviderCommand {
 #[serde(default, deny_unknown_fields)]
 pub struct LocalProviders {
     syft: Option<Executable>,
+    pub(crate) syft_memory_limit_mib: Option<std::num::NonZeroU16>,
     grype: Option<GrypeSetup>,
     cve_binary_tool: Option<Executable>,
 }

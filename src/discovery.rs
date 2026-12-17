@@ -173,6 +173,7 @@ pub(crate) async fn discover_configured_local(
         expected_sha256,
         None,
         binary_provider,
+        providers.syft_memory_limit_mib,
     )
     .await
 }
@@ -187,7 +188,16 @@ pub(crate) async fn discover_local(
     expected_sha256: &str,
     identity: Option<(&str, &str)>,
 ) -> Result<Vec<u8>> {
-    capture_local(kind, source, provider, expected_sha256, identity, None).await
+    capture_local(
+        kind,
+        source,
+        provider,
+        expected_sha256,
+        identity,
+        None,
+        None,
+    )
+    .await
 }
 
 async fn capture_local(
@@ -197,6 +207,7 @@ async fn capture_local(
     expected_sha256: &str,
     identity: Option<(&str, &str)>,
     binary_provider: Option<(&Path, &str)>,
+    syft_memory_limit_mib: Option<std::num::NonZeroU16>,
 ) -> Result<Vec<u8>> {
     let source = source.to_path_buf();
     let provider = provider.to_path_buf();
@@ -255,7 +266,7 @@ async fn capture_local(
     } else {
         &source
     };
-    let mut command = syft_command(&executable, &working, kind, input);
+    let mut command = syft_command(&executable, &working, kind, input, syft_memory_limit_mib);
     if relative_input {
         command.current_dir(source.parent().context("discovery source has no parent")?);
     }
@@ -359,7 +370,13 @@ fn copy_verified_provider(
     Ok(())
 }
 
-fn syft_command(executable: &Path, temp: &Path, kind: SourceKind, path: &Path) -> Command {
+fn syft_command(
+    executable: &Path,
+    temp: &Path,
+    kind: SourceKind,
+    path: &Path,
+    memory_limit_mib: Option<std::num::NonZeroU16>,
+) -> Command {
     let mut source = OsString::from(match kind {
         SourceKind::Directory => "dir:",
         SourceKind::OciArchive => "oci-archive:",
@@ -369,6 +386,9 @@ fn syft_command(executable: &Path, temp: &Path, kind: SourceKind, path: &Path) -
     let path = dunce::simplified(path);
     source.push(path);
     let mut command = isolated_command(executable, temp);
+    if let Some(limit) = memory_limit_mib {
+        command.env("GOMEMLIMIT", format!("{limit}MiB"));
+    }
     command
         .arg("scan")
         .arg(source)
@@ -500,6 +520,7 @@ mod tests {
             temp.path(),
             SourceKind::Directory,
             &target,
+            std::num::NonZeroU16::new(512),
         );
         let args: Vec<_> = command.as_std().get_args().collect();
         assert_eq!(args[0], "scan");
@@ -512,6 +533,12 @@ mod tests {
                 .as_std()
                 .get_envs()
                 .any(|(key, value)| key == "PATH" && value == Some(OsStr::new("")))
+        );
+        assert!(
+            command
+                .as_std()
+                .get_envs()
+                .any(|(key, value)| key == "GOMEMLIMIT" && value == Some(OsStr::new("512MiB")))
         );
         Ok(())
     }
@@ -535,10 +562,17 @@ mod tests {
             working.path(),
             SourceKind::OciArchive,
             &staged,
+            None,
         );
         assert_eq!(
             command.as_std().get_args().nth(1),
             Some(OsStr::new(&format!("oci-archive:{}", staged.display())))
+        );
+        assert!(
+            command
+                .as_std()
+                .get_envs()
+                .all(|(key, _)| key != "GOMEMLIMIT")
         );
         Ok(())
     }

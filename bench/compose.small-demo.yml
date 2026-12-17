@@ -1,0 +1,18 @@
+# Example overlay for a separately provisioned ase-demo.slice on systemd cgroup v2.
+x-ase-small-demo: &small-demo
+  cgroup_parent: ase-demo.slice
+  cpus: 0.50
+  mem_limit: 768m
+  memswap_limit: 768m
+  tmpfs: !override ["/tmp:mode=1777,exec,size=256m"]
+
+services:
+  setup:
+    <<: *small-demo
+    image: ${ASE_DEMO_IMAGE:?Set a prebuilt release image}
+  worker:
+    <<: *small-demo
+    image: ${ASE_DEMO_IMAGE:?Set a prebuilt release image}
+  dashboard:
+    <<: *small-demo
+    image: ${ASE_DEMO_IMAGE:?Set a prebuilt release image}

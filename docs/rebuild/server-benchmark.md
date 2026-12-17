@@ -1,5 +1,9 @@
 # PostgreSQL deployment on the constrained host
 
+For the December 16 release, see the [one-vCPU deployment feasibility
+benchmark](deployment-feasibility-2026-12.md) for the SQLite and MariaDB
+portfolio comparison, catalog refresh measurements and deployment budget.
+
 Two offline trials on December 8, 2026 placed PostgreSQL 18.1, A.S.E., Syft and Grype in the same Ubuntu 24.04 container. Inside each trial, the harness checked CPU 0, `cpu.max=100000 100000`, `memory.max=2147483648` and `memory.swap.max=0`. Docker networking was disabled. SQLx connected over verified TLS on container loopback using an unprivileged database owner and a disposable SCRAM password. PostgreSQL used its default 128 MB shared buffer setting. Each trial started with a fresh database cluster and installed providers from verified local archives. The host page cache was shared.
 
 | Measure | Trial 1 | Trial 2 |

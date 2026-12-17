@@ -6,6 +6,11 @@ local advisory database. A.S.E. passes the original SBOM bytes to Grype.
 Verified distribution remediation still requires CycloneDX deployment evidence.
 Configure each provider once and reuse the settings across targets.
 
+On memory-constrained workers, setting `syft_memory_limit_mib = 512` under
+`[providers]` gives configured local Syft discovery a soft Go runtime memory
+target. Use a container or service cgroup for hard resource limits and
+qualify representative inputs. [Deployment benchmark](deployment-feasibility-2026-12.md#syft-memory-tuning)
+
 ## Install a pinned release
 
 Use an operator-controlled installation directory. The installer selects the
