@@ -33,6 +33,142 @@ impl Inventory {
     pub(crate) fn components_including_subject(&self) -> impl Iterator<Item = &Component> {
         self.subject.iter().chain(&self.components)
     }
+
+    pub(crate) fn dependency_scopes(&self) -> std::collections::BTreeMap<&str, DependencyScope> {
+        let mut evidence = std::collections::BTreeMap::new();
+        for component in self.components_including_subject() {
+            let Some(purl) = component.purl.as_deref() else {
+                continue;
+            };
+            *evidence.entry(purl).or_insert(0_u8) |= component.dependency_scope() as u8;
+        }
+        evidence
+            .into_iter()
+            .map(|(purl, scopes)| (purl, DependencyScope::from_evidence(scopes)))
+            .collect()
+    }
+
+    pub(crate) fn dependency_locations(&self) -> std::collections::BTreeMap<&str, Vec<&str>> {
+        let mut locations = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for component in self.components_including_subject() {
+            let Some(purl) = component.purl.as_deref() else {
+                continue;
+            };
+            let entries = locations.entry(purl).or_default();
+            let start = entries.len();
+            entries.extend(component.dependency_locations());
+            if entries.len() == start {
+                entries.push("");
+            }
+        }
+        locations
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub(crate) enum DependencyScope {
+    Production = 1,
+    DevelopmentOnly = 2,
+    Mixed = Self::Production as u8 | Self::DevelopmentOnly as u8,
+    Excluded = 4,
+    #[default]
+    Unknown = 8,
+}
+
+impl DependencyScope {
+    pub(crate) fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Production => Some("Production dependency"),
+            Self::DevelopmentOnly => Some("Development-only dependency"),
+            Self::Mixed => Some("Production and development dependency"),
+            Self::Excluded => Some("Excluded dependency"),
+            Self::Unknown => None,
+        }
+    }
+
+    pub(crate) fn aggregate(scopes: impl IntoIterator<Item = Self>) -> Self {
+        Self::from_evidence(scopes.into_iter().fold(0, |bits, scope| bits | scope as u8))
+    }
+
+    fn from_evidence(scopes: u8) -> Self {
+        let production = scopes & Self::Production as u8 != 0;
+        let development = scopes & Self::DevelopmentOnly as u8 != 0;
+        match (production, development) {
+            (true, true) => Self::Mixed,
+            (true, false) => Self::Production,
+            (false, true) if scopes & Self::Unknown as u8 == 0 => Self::DevelopmentOnly,
+            _ if scopes == Self::Excluded as u8 => Self::Excluded,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Applicability {
+    Production,
+    DevelopmentOrBuild,
+    InactiveTestData,
+    #[default]
+    Unknown,
+}
+
+pub(crate) fn classify_dependency_use(
+    context: &str,
+    scope: DependencyScope,
+    locations: &[&str],
+    corroborated: bool,
+) -> Applicability {
+    let has_locations = !locations.is_empty();
+    let lock_path = |path: &str| {
+        let names = path.split(['/', '\\']).filter(|name| !name.is_empty());
+        names.clone().next_back().is_some_and(|name| {
+            matches!(
+                name,
+                "npm-shrinkwrap.json"
+                    | "go.sum"
+                    | "packages.lock.json"
+                    | "package-lock.json"
+                    | "Package.resolved"
+            ) || name.ends_with(".lock")
+        })
+    };
+    if !corroborated
+        && has_locations
+        && locations.iter().all(|path| {
+            let names = || path.split(['/', '\\']);
+            lock_path(path)
+                && names().any(|name| matches!(name, "test" | "tests" | "testsuite" | "spec"))
+                && names().any(|name| {
+                    matches!(
+                        name,
+                        "fixtures" | "testdata" | "_files" | "__files" | "__fixtures__"
+                    )
+                })
+        })
+    {
+        return Applicability::InactiveTestData;
+    }
+    if !corroborated
+        && has_locations
+        && locations.iter().all(|path| {
+            lock_path(path)
+                && path
+                    .split(['/', '\\'])
+                    .any(|name| matches!(name, "vendor" | "examples" | "example" | "fixtures"))
+        })
+    {
+        return Applicability::Unknown;
+    }
+    match (context, scope) {
+        ("deployed", DependencyScope::Production | DependencyScope::Mixed) => {
+            Applicability::Production
+        }
+        (_, DependencyScope::DevelopmentOnly) => Applicability::DevelopmentOrBuild,
+        _ => Applicability::Unknown,
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,6 +191,8 @@ pub struct Component {
     pub component_type: String,
     pub group: Option<String>,
     pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lockfile: Option<LockfileEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licenses: Vec<LicenseEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +201,47 @@ pub struct Component {
     pub identification_evidence: Vec<IdentificationEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub syft_evidence: Vec<EvidenceProperty>,
+}
+
+impl Component {
+    pub(crate) fn dependency_locations(&self) -> impl Iterator<Item = &str> {
+        self.lockfile.iter().map(|lock| lock.path.as_str()).chain(
+            self.syft_evidence.iter().filter_map(|property| {
+                (property.name.starts_with("syft:location:")
+                    && (property.name.ends_with(":path")
+                        || property.name.ends_with(":virtualPath")))
+                .then_some(property.value.as_str())
+            }),
+        )
+    }
+
+    pub(crate) fn dependency_scope(&self) -> DependencyScope {
+        match (
+            self.scope.as_deref(),
+            self.lockfile
+                .as_ref()
+                .map(|lockfile| lockfile.scope.as_str()),
+        ) {
+            (Some("excluded"), _) => DependencyScope::Excluded,
+            (Some("development" | "test" | "build"), _) | (_, Some("development")) => {
+                DependencyScope::DevelopmentOnly
+            }
+            (Some("required" | "runtime"), _) | (_, Some("production")) => {
+                DependencyScope::Production
+            }
+            _ => DependencyScope::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LockfileEvidence {
+    pub path: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub development_dependencies: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -271,10 +450,36 @@ fn collect_component(
             tools: identity.tools.map(|tools| tools.0).unwrap_or_default(),
         })
         .collect();
-    let syft_evidence = input
+    let mut lockfile = None;
+    let properties: Vec<_> = input
         .properties
         .into_iter()
         .flat_map(|list| list.0)
+        .collect();
+    let property = |name| {
+        properties
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| entry.value.as_ref())
+    };
+    if let (Some(path), Some(scope @ ("production" | "development"))) = (
+        property(crate::discovery::lockfiles::LOCK_PATH),
+        property(crate::discovery::lockfiles::LOCK_SCOPE),
+    ) {
+        lockfile = Some(LockfileEvidence {
+            path: path.to_owned(),
+            scope: scope.to_owned(),
+            installed_path: property(crate::discovery::lockfiles::INSTALLED_PATH)
+                .map(str::to_owned),
+            development_dependencies: properties
+                .iter()
+                .filter(|property| property.name == crate::discovery::lockfiles::DEV_EDGE)
+                .map(|property| String::from(property.value.clone()))
+                .collect(),
+        });
+    }
+    let syft_evidence = properties
+        .into_iter()
         .filter(|property| {
             matches!(
                 property.name.as_str(),
@@ -299,6 +504,7 @@ fn collect_component(
         component_type: input.component_type.to_string(),
         group: input.group.map(String::from),
         scope: input.scope.map(|value| value.to_string()),
+        lockfile,
         licenses,
         hashes,
         identification_evidence,
@@ -345,6 +551,27 @@ pub(crate) fn registry_name<'a>(ecosystem: &str, name: &'a str) -> std::borrow::
             .into(),
         _ => name.into(),
     }
+}
+
+pub(crate) fn canonical_registry_purl(purl: PackageUrl<'_>) -> PackageUrl<'_> {
+    if !matches!(purl.ty(), "pypi" | "nuget")
+        || !purl.qualifiers().is_empty()
+        || purl.subpath().is_some()
+    {
+        return purl;
+    }
+    let Ok(mut canonical) = PackageUrl::new(
+        purl.ty().to_owned(),
+        registry_name(purl.ty(), purl.name()).into_owned(),
+    ) else {
+        return purl;
+    };
+    if let Some(version) = purl.version()
+        && canonical.with_version(version.to_owned()).is_err()
+    {
+        return purl;
+    }
+    canonical
 }
 
 pub(super) fn normalize_package_identity(
@@ -457,6 +684,77 @@ fn normalize_generators(tools: Tools) -> Vec<Generator> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Applicability, DependencyScope, classify_dependency_use};
+
+    #[test]
+    fn distinguishes_fixture_inventory_from_deployment_and_build_evidence() {
+        let fixture = "/vendor/magento/dev/tests/integration/testsuite/_files/sample/composer.lock";
+        let cases = [
+            (
+                "deployed",
+                DependencyScope::Production,
+                vec![fixture],
+                false,
+                Applicability::InactiveTestData,
+            ),
+            (
+                "deployed",
+                DependencyScope::Production,
+                vec![fixture],
+                true,
+                Applicability::Production,
+            ),
+            (
+                "deployed",
+                DependencyScope::Mixed,
+                vec![fixture, "/composer.lock"],
+                false,
+                Applicability::Production,
+            ),
+            (
+                "declared",
+                DependencyScope::Production,
+                vec!["/composer.lock"],
+                false,
+                Applicability::Unknown,
+            ),
+            (
+                "deployed",
+                DependencyScope::DevelopmentOnly,
+                vec!["/composer.lock"],
+                false,
+                Applicability::DevelopmentOrBuild,
+            ),
+            (
+                "deployed",
+                DependencyScope::Production,
+                vec!["/vendor/lib/composer.lock"],
+                false,
+                Applicability::Unknown,
+            ),
+            (
+                "deployed",
+                DependencyScope::Production,
+                vec!["/examples/sample/package-lock.json"],
+                false,
+                Applicability::Unknown,
+            ),
+            (
+                "deployed",
+                DependencyScope::Unknown,
+                vec![fixture, ""],
+                false,
+                Applicability::Unknown,
+            ),
+        ];
+        for (context, scope, paths, corroborated, expected) in cases {
+            assert_eq!(
+                classify_dependency_use(context, scope, &paths, corroborated),
+                expected,
+                "{paths:?}"
+            );
+        }
+    }
     use anyhow::Context;
     use serde_json::json;
 

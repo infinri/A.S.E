@@ -145,6 +145,7 @@ pub mod lifecycle;
 pub mod notifications;
 pub mod package_behavior;
 pub mod portable;
+pub(crate) mod portfolio;
 pub mod remediation;
 pub mod schedule;
 mod targets;

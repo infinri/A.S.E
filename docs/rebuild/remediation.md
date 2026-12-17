@@ -24,20 +24,23 @@ ase remediation-history --target 1 --occurrence 42
 ```
 
 The latest remediation status is shown independently of historical match
-evidence. A later positive OSV evaluation of the same advisory and package
-on a deployed observation reopens the episode, including when the affected
-version comes from a rollback to an earlier inventory. Reopening and
+evidence. A later positive OSV evaluation of the same advisory or an explicit
+OSV alias for the same package reopens the episode on a deployed observation,
+including when the affected version comes from a rollback to an earlier inventory. Reopening and
 automatic notification routing commit together. Urgent occurrences may
 notify again while their existing exceptions and delivery history retain
 their ordinary behavior.
 
 This path verifies exact OSV `fixed` events from SEMVER and ECOSYSTEM
-ranges using the published package URL. For Cargo, npm and Go SEMVER ranges and
+ranges using the published package URL or the registered ecosystem and package name.
+For Cargo, npm and Go SEMVER ranges and
 PyPI ECOSYSTEM ranges, A.S.E. also accepts later releases when the affected
 deployment falls in the published affected set and the new version reaches
 or exceeds every published fix boundary. Every range for that package must
-have one ordered introduced/fixed pair. Listed affected versions block
-verification, including versions equivalent under ecosystem ordering. This veto also applies to exact fixes. An unclosed SEMVER or ECOSYSTEM range for the same package blocks exact-fix verification, as does an affected entry whose package cannot be identified. Rust's
+have complete introduced/fixed pairs. Listed affected versions and overlapping
+affected intervals block exact-fix verification, including versions equivalent
+under ecosystem ordering. Unclosed or unsupported ranges for the same package
+and affected entries with unidentified packages also block verification. Rust's
 `semver` and `pep440_rs` libraries provide version precedence. Ambiguous
 package identity, open-ended ranges, unsupported range events and downstream
 Python local versions disable the later-version proof.

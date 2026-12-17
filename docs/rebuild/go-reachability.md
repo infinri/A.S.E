@@ -26,7 +26,9 @@ The first replay returned three matching findings, including one called-symbol f
 
 ## Coverage outside Go
 
-OSV-Scanner also offers experimental Rust call analysis. It builds the project, including dependency build scripts, and reads DWARF information from the binary. Its documented exclusions include procedural macros, dynamically linked dependencies and dependencies linking non-Rust code. Its JSON groups can contain advisory-specific call results. Dependency presence alone supplies no call evidence. A.S.E.'s passive Git acquisition never builds the repository, and the Go and Java evidence adapters cover their respective source and bytecode protocols. A Rust deployment remains unknown in reachability policy. [OSV-Scanner source analysis](https://google.github.io/osv-scanner/usage/scan-source) · [Provider output contract](https://google.github.io/osv-scanner/output/)
+OSV-Scanner also offers experimental Rust call analysis. It builds the project, including dependency build scripts, and reads DWARF information from the binary. Its documented exclusions include procedural macros, dynamically linked dependencies and dependencies linking non-Rust code. Its JSON groups can contain advisory-specific call results. Dependency presence alone supplies no call evidence. A.S.E.'s passive Git acquisition never builds the repository. An OSV-Scanner Rust receipt leaves deployment reachability unknown. [OSV-Scanner source analysis](https://google.github.io/osv-scanner/usage/scan-source) · [Provider output contract](https://google.github.io/osv-scanner/output/)
+
+Rust deployments can use signed Callgrind results whose application, library and advisory mapping bind to the selected deployed inventory. [Deployment-bound function evidence](function-reachability.md)
 
 The separate [Semgrep report inspector](semgrep-reachability.md) exposes dependency-bound source pattern evidence for JavaScript, TypeScript, Python, Java, PHP, C#, Rust and Ruby in the qualified fixtures. Establishing function-level call paths for a deployed build requires an authorized result that identifies the analysis mode, advisory, exact package and build. The Semgrep inspector does not feed the deployed policy. The competitive matrix also tracks Mend and Endor Labs, which still require authorized provider output for qualification. [Provider comparison](competitors.md)
 
@@ -109,9 +111,11 @@ again when a rollback reselects it.
 An approved, unexpired package-scoped business risk binding can reference the
 stored receipt using `java_reachability_evidence`. The binding must match the
 target, deployed observation, affected package, and advisory or its published
-alias. A positive path satisfies a `reachable` rule. Scoped negative,
-unknown, and unsupported results leave the risk input unknown. The receipt
-preserves all results for review.
+alias. A positive path on an affected release satisfies a `reachable` rule.
+Scoped negative, unknown, and unsupported results leave the risk input
+unknown. A signed patched-release attribution on an affected match stays
+visible as an applicability conflict without promoting reachability. The
+receipt preserves all results for review.
 
 ```sh
 cargo build --locked

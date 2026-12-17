@@ -9,9 +9,20 @@ on:
       - Cargo.lock
       - build.rs
       - qualification/database_contracts.sh
+      - qualification/data_lifecycle.py
       - qualification/package_behavior.py
+      - qualification/slack_grype_triage.py
       - tests/cli.rs
+      - tests/fixtures/database_transfer.py
+      - src/api.rs
       - src/correlation.rs
+      - src/api/portfolio.rs
+      - src/api/portfolio/**/*.rs
+      - src/evaluation.rs
+      - src/grype_remediation.rs
+      - src/grype_triage.rs
+      - src/notify.rs
+      - src/notify/**/*.rs
       - src/schedule.rs
       - src/schedule/**/*.rs
       - migrations/**/*.sql
@@ -36,6 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client mariadb-client
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |

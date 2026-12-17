@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Run A.S.E. commands against the Linux Compose installation."""
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import subprocess
+import sys
+import tempfile
+
+
+def add_source(args):
+    """Find the positional source in an add command, leaving validation to A.S.E."""
+    global_options = {"--config", "--database"}
+    add_options = {"--name", "--owner", "--source-kind", "--version"}
+    command = None
+    source = None
+    options = True
+    values = set()
+    arguments = iter(enumerate(args))
+    for index, argument in arguments:
+        if options and argument == "--":
+            options = False
+            continue
+        if options and argument.startswith("-"):
+            key, separator, _ = argument.partition("=")
+            if key in global_options or command == "add" and key in add_options:
+                values.add(key)
+                if not separator and next(arguments, None) is None:
+                    return None
+            elif command == "add" and argument == "--monitor-local":
+                values.add(argument)
+            else:
+                return None
+        elif command is None:
+            if argument != "add":
+                return None
+            command = argument
+        elif source is None:
+            source = index
+        else:
+            return None
+    return (source, values) if source is not None and "--version" not in values else None
+
+
+def compose_command(mount_file):
+    base = Path(__file__).resolve().parents[1] / "compose.yaml"
+    separator = os.environ.get("COMPOSE_PATH_SEPARATOR", ":")
+    files = os.environ.get("COMPOSE_FILE", str(base)).split(separator)
+    files = [str(Path(file).resolve()) for file in files]
+    if mount_file and mount_file.exists() and str(mount_file) not in files:
+        files.append(str(mount_file))
+    return ["docker", "compose", *(arg for file in files for arg in ("-f", file))]
+
+
+def local_source(compose, mount_file, path):
+    config = json.loads(subprocess.check_output([*compose, "config", "--format", "json"]))
+    volumes = [
+        (Path(volume["source"]).resolve(), PurePosixPath(volume["target"]), volume.get("read_only"))
+        for volume in config["services"]["worker"].get("volumes", [])
+        if volume["type"] == "bind"
+    ]
+    if mount_file and (
+        mount_file.is_relative_to(path)
+        or any(mount_file.is_relative_to(source) for source, _, _ in volumes)
+    ):
+        raise ValueError("keep ASE_COMPOSE_MOUNTS outside the worker's bind mounts")
+
+    mounted = [
+        (source, target / path.relative_to(source))
+        for source, target, read_only in volumes
+        if read_only and path.is_relative_to(source)
+    ]
+    if mounted:
+        _, target = max(mounted, key=lambda pair: len(pair[0].parts))
+    else:
+        if not mount_file:
+            raise ValueError("set ASE_COMPOSE_MOUNTS to a private host-side file for checkout mounts")
+        if path == path.parent:
+            raise ValueError("choose an individual project instead of the filesystem root")
+        target = PurePosixPath("/mnt/ase-projects") / hashlib.sha256(os.fsencode(path)).hexdigest()
+        config = json.loads(mount_file.read_text()) if mount_file.exists() else {}
+        worker = config.setdefault("services", {}).setdefault("worker", {})
+        worker.setdefault("volumes", []).append({
+            "type": "bind",
+            "source": str(path).replace("$", "$$"),
+            "target": str(target),
+            "read_only": True,
+            "bind": {"create_host_path": False},
+        })
+        with tempfile.NamedTemporaryFile(mode="w", dir=mount_file.parent, delete=False) as staged:
+            json.dump(config, staged, indent=2)
+            staged.write("\n")
+        os.replace(staged.name, mount_file)
+        compose = compose_command(mount_file)
+
+    target = str(target)
+    available = subprocess.run(
+        [*compose, "exec", "-T", "worker", "test", "-e", target],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+    if not available:
+        subprocess.run([*compose, "up", "-d", "--no-build", "--pull", "never", "worker"], check=True)
+    return compose, target
+
+
+def main():
+    args = sys.argv[1:]
+    mount_setting = os.environ.get("ASE_COMPOSE_MOUNTS")
+    mount_file = Path(mount_setting).resolve() if mount_setting else None
+    compose = compose_command(mount_file)
+    selection = add_source(args)
+    if selection:
+        index, values = selection
+        path = Path(args[index]).expanduser()
+        if (
+            path.is_dir() or path.is_absolute()
+            or values.intersection({"--source-kind", "--monitor-local"})
+        ):
+            path = path.resolve(strict=True)
+            if not (path.is_dir() or path.is_file()):
+                raise ValueError("choose a local directory or regular file")
+            if mount_file:
+                with mount_file.with_name(mount_file.name + ".lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    compose, target = local_source(compose_command(mount_file), mount_file, path)
+                    sys.exit(subprocess.call(ase_command(compose, args, index, values, path, target)))
+            else:
+                compose, target = local_source(compose, None, path)
+                os.execvp(compose[0], ase_command(compose, args, index, values, path, target))
+    os.execvp(compose[0], ase_command(compose, args))
+
+
+def ase_command(compose, args, index=None, options=(), path=None, target=None):
+    if index is not None:
+        args = args.copy()
+        args[index] = target
+        if "--name" not in options:
+            position = args.index("--") if "--" in args[:index] else index
+            args[position:position] = ["--name", str(path)]
+    terminal = [] if sys.stdin.isatty() and sys.stdout.isatty() else ["-T"]
+    return [*compose, "exec", *terminal, "worker", "ase", *args]
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(f"ase: {error}")
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

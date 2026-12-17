@@ -1,6 +1,9 @@
 use anyhow::{Result, ensure};
 use cvss::Cvss;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::inventory::DependencyScope;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,15 +26,6 @@ pub(crate) enum Priority {
     Undetermined,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Assessment {
-    pub(crate) priority: Priority,
-    reason: &'static str,
-    cvss: Option<f64>,
-    epss: Option<f64>,
-    missing_signals: Vec<&'static str>,
-}
-
 impl Priority {
     pub(crate) fn urgent_rank(&self) -> Option<i64> {
         match self {
@@ -40,6 +34,15 @@ impl Priority {
             Self::BelowThreshold | Self::Undetermined => None,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Assessment {
+    pub(crate) priority: Priority,
+    reason: &'static str,
+    cvss: Option<f64>,
+    epss: Option<f64>,
+    missing_signals: Vec<&'static str>,
 }
 
 impl Assessment {
@@ -56,6 +59,83 @@ impl Assessment {
     pub fn urgent_rank(&self) -> Option<i64> {
         self.priority.urgent_rank()
     }
+}
+
+#[derive(Serialize)]
+pub(crate) struct SavedDecision {
+    pub(crate) priority: String,
+    pub(crate) reason: String,
+    pub(crate) action: &'static str,
+    pub(crate) matched_rule: Option<String>,
+    pub(crate) reachability_status: String,
+    pub(crate) reachability_evidence_id: Option<i64>,
+    pub(crate) possible_higher_priority: Option<String>,
+    pub(crate) applicability_conflict: Option<String>,
+}
+
+pub(crate) fn saved_decision(
+    advisory: &Value,
+    purl: &str,
+    scope: DependencyScope,
+) -> Option<SavedDecision> {
+    let policy = &advisory["package_policies"][purl];
+    let assessment = saved_assessment(advisory, purl)?;
+    let priority = assessment["priority"].as_str()?;
+    let decision = policy["business_policy"]
+        .get("decision")
+        .unwrap_or(&advisory["business_policy"]["decision"]);
+    let matched_rule = decision["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|rule| rule["status"] == "matched" && rule["priority"] == decision["priority"])
+        .and_then(|rule| rule["name"].as_str().map(str::to_owned));
+    let reachability = decision
+        .get("function_reachability")
+        .unwrap_or(&decision["java_reachability"]);
+    let reachability_status = reachability["function_reachability"]["status"]
+        .as_str()
+        .unwrap_or(match decision["evidence"]["reachable"].as_bool() {
+            Some(true) => "reachable",
+            Some(false) => "scoped_negative",
+            None => "unknown",
+        });
+    let applicability_conflict = reachability["applicability_conflict"]
+        .as_str()
+        .map(str::to_owned);
+    let action = match scope {
+        _ if applicability_conflict.is_some() => {
+            "Reconcile applicability and keep the finding open"
+        }
+        DependencyScope::DevelopmentOnly => "Review build or test exposure",
+        DependencyScope::Excluded => "Verify the exclusion and review dependency exposure",
+        _ if matches!(priority, "p0" | "p1") => "Prioritize remediation",
+        _ => "Review and plan remediation",
+    };
+    Some(SavedDecision {
+        priority: priority.to_owned(),
+        reason: assessment["reason"].as_str()?.to_owned(),
+        action,
+        matched_rule,
+        reachability_status: reachability_status.to_owned(),
+        reachability_evidence_id: reachability["evidence_id"].as_i64(),
+        possible_higher_priority: decision["possible_higher_policy_priority"]
+            .as_str()
+            .map(str::to_owned),
+        applicability_conflict,
+    })
+}
+
+pub(crate) fn saved_assessment<'a>(advisory: &'a Value, purl: &str) -> Option<&'a Value> {
+    let package = purl.parse::<packageurl::PackageUrl>().ok()?;
+    [
+        &advisory["package_policies"][purl]["assessment"],
+        &advisory["deployment_assessments"][purl],
+        &advisory["package_assessments"][crate::osv::package_selector_key(&package)],
+        &advisory["assessment"],
+    ]
+    .into_iter()
+    .find(|assessment| assessment.is_object())
 }
 
 pub fn assess(input: Signals) -> Result<Assessment> {

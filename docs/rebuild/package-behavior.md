@@ -104,10 +104,14 @@ organization database. Each match includes the target, owner, snapshot,
 observation and deployment context. Qualified package URLs and version
 differences exclude a match. The receipt digest identifies the provider input.
 Artifact-level binding stays unknown.
+Review results include the dependency scope of each match and count the deployed
+targets eligible for urgent routing. Development-only and explicitly excluded
+matches remain available for review. A match with production evidence remains
+eligible for the deployed route even when other occurrences are development-only.
 
-The assessment reports P1 for a deployed release with GuardDog heuristics where
+The assessment reports P1 for an eligible deployed release with GuardDog heuristics where
 the report names the release, or when an operator escalates evidence for a
-deployed release. Other heuristic and observed dynamic signals are P2.
+eligible deployed release. Other heuristic and observed dynamic signals are P2.
 Absent provider observations leave urgency unknown. All receipts retain
 unconfirmed maliciousness. Dismiss and reopen decisions and time-limited
 notification exceptions have append-only history. Use `--action except
@@ -120,11 +124,11 @@ The existing notification worker and `ase notify deliver` use the same
 configured destinations, delivery permission, retry transitions and lease
 duration as advisory deliveries. Package behavior deliveries have their own
 persisted history and stable delivery keys. At claim time the selected
-observation and owner route must still apply, and an active exception or
-dismissal holds the delivery. The webhook payload carries only the evidence and
+observation, dependency scope and owner route must still qualify. An active
+exception or dismissal holds the delivery. The webhook payload carries only the evidence and
 target IDs, priority and unconfirmed status.
 
-The authenticated package behavior operations use
+The authenticated dashboard offers these actions under **Package behavior reviews**. The same operations use
 `/api/package-behavior`, `/api/package-behavior/{evidence}` and its `/review`
 and `/notifications` routes. Operators can write. Instance auditors can read.
 Project-scoped credentials receive no organization-wide access. API write

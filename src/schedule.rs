@@ -214,46 +214,67 @@ pub(crate) async fn run_due(
         let mut grype_scan_id = None;
         let mut grype_evaluation_id = None;
         let mut refreshed_snapshot_id = None;
+        let mut evaluation_id = None;
+        let mut grype_error = None;
         let result = async {
             if lease.actions.refresh_inventory {
                 refreshed_snapshot_id = Some(refresh(store, &lease, config, permissions).await?.id);
             }
             if lease.actions.scan_grype {
-                let (scan, evaluation) = scan_grype(store, &lease, config).await?;
-                grype_scan_id = Some(scan);
-                grype_evaluation_id = Some(evaluation);
+                match scan_grype(store, &lease, config).await {
+                    Ok((scan, evaluation)) => {
+                        grype_scan_id = Some(scan);
+                        grype_evaluation_id = Some(evaluation);
+                    }
+                    Err(error) => grype_error = Some(error),
+                }
             }
             if !lease.actions.evaluate_osv {
-                return Ok(None);
+                return grype_error.take().map_or(Ok(false), Err);
             }
-            if lease.rematch_observation_id.is_some() {
-                let matched =
-                    scan::match_osv(store, lease.target_id, provider, Some(&lease)).await?;
-                scan_id = Some(
-                    matched
-                        .scan_id
-                        .context("selected inventory has no OSV-eligible packages")?,
-                );
+            let mut publication = lease.clone();
+            publication.finish_on_publish = grype_error.is_none();
+            let osv = async {
+                if lease.rematch_observation_id.is_some() {
+                    let matched =
+                        scan::match_osv(store, lease.target_id, provider, Some(&lease)).await?;
+                    scan_id = Some(
+                        matched
+                            .scan_id
+                            .context("selected inventory has no OSV-eligible packages")?,
+                    );
+                }
+                evaluation::evaluate(
+                    store,
+                    lease.target_id,
+                    provider,
+                    Some((&publication, &config.notification_routes)),
+                    &config.business_risk,
+                    scan_id,
+                )
+                .await
             }
-            evaluation::evaluate(
-                store,
-                lease.target_id,
-                provider,
-                Some((&lease, &config.notification_routes)),
-                &config.business_risk,
-                scan_id,
-            )
-            .await
-            .map(|receipt| Some(receipt.evaluation_id))
+            .await;
+            match (osv, grype_error.take()) {
+                (Ok(receipt), error) => {
+                    evaluation_id = Some(receipt.evaluation_id);
+                    error.map_or(Ok(true), |error| Err(error.context("Grype scan failed")))
+                }
+                (Err(error), None) => Err(error),
+                (Err(osv), Some(grype)) => {
+                    anyhow::bail!("OSV evaluation failed: {osv:#}. Grype scan failed: {grype:#}")
+                }
+            }
         }
         .await;
-        let retained = store
-            .finish_evaluation(&lease, crate::runtime::unix_seconds()?, result.is_ok())
-            .await?;
-        let (status, evaluation_id, error) = match (retained, result) {
-            (true, Ok(receipt)) => ("succeeded", receipt, None),
-            (true, Err(error)) => ("retry_scheduled", None, Some(format!("{error:#}"))),
-            (false, result) => ("lease_lost", result.ok().flatten(), None),
+        let retained = result.as_ref().is_ok_and(|&finished| finished)
+            || store
+                .finish_evaluation(&lease, crate::runtime::unix_seconds()?, result.is_ok())
+                .await?;
+        let (status, error) = match (retained, result) {
+            (true, Ok(_)) => ("succeeded", None),
+            (true, Err(error)) => ("retry_scheduled", Some(format!("{error:#}"))),
+            (false, _) => ("lease_lost", None),
         };
         attempts.push(Attempt {
             target: lease.target_id,
@@ -385,11 +406,7 @@ async fn scan_grype(
         }
     }
     let scan_id = if let Some(id) = reusable {
-        ensure!(
-            store.selection_generation(target).await? == Some(generation),
-            "inventory changed during catalog verification"
-        );
-        let evaluation = store.evaluation_generation(id).await?;
+        let evaluation = store.current_grype_evaluation(id, generation).await?;
         if evaluation != 0 {
             return Ok((id, evaluation));
         }

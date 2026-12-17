@@ -327,7 +327,10 @@ pub(crate) async fn for_policy<'a>(
         .filter(|receipt| {
             let evidence = &receipt["report"];
             evidence["applicability"] == "signed_function_mapping"
-                && evidence["release_role"] == "affected"
+                && matches!(
+                    evidence["release_role"].as_str(),
+                    Some("affected" | "patched")
+                )
         }))
 }
 

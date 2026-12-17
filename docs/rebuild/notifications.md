@@ -65,11 +65,18 @@ scheduler. The package upload flag enables rematching for schedules that
 already authorize the current inventory observation. Routing commits alongside
 the new evaluation and queues at most one message per destination for that
 evaluation. Each exact provider occurrence and destination retains its highest
-queued priority. A repeated P1 or P0 is quiet, while P1 to P0 queues an
-escalation. An unknown assessment or lack of a current match retains the
-saved priority. The first scheduled evaluation after owner routing is
-configured can send alerts for existing urgent occurrences. Targets with
-no matching owner route and manual evaluations can still be queued explicitly.
+queued priority. A destination can receive an alert for its first eligible
+disclosure, a P1 to P0 escalation, a changed known severity, a newly
+available published fix, or a verified reopening. Severity and fix changes
+must still meet the destination's urgent threshold. An unknown assessment
+or lack of a current match retains the saved priority and disclosure state.
+A newly configured route can send an initial alert for existing eligible
+occurrences. Targets with no matching owner route and manual evaluations
+can still be queued explicitly.
+
+On upgrade, existing OSV urgent-priority watermarks still suppress repeat
+disclosure. The first eligible assessment seeds the severity and fix
+baseline for those older watermarks.
 
 Tests cover the local HTTP contract with an inert receiver, typed Slack and
 Teams payloads, blocked destinations, redacted configuration errors, durable
@@ -81,6 +88,86 @@ cargo test --locked store::notifications::tests
 cargo test --locked --test cli notification
 cargo test --locked scheduled_evaluations_route_once_per_destination_and_escalate
 ```
+
+## Slack summaries for scheduled Grype scans
+
+Select **Grype scan summaries** for the target owner under **Provider
+permissions and notification routes** in the dashboard, or set the route
+in the profile:
+
+```toml
+[notification_routes.platform]
+grype_summary = ["security"]
+```
+
+Set `security` to a configured Slack destination and run the worker with
+`ase start --deliver-to security`. Set `dashboard_base_url` on that destination
+to the dashboard URL Slack recipients can open, such as
+`https://ase.example.org/` or `https://ase.example.org/?sso=1` behind the
+existing SSO gateway. HTTP is accepted for a loopback dashboard. Links
+carry project, evaluation, and finding IDs. The dashboard applies the
+same authentication and project grants as the inventory and lifecycle views.
+
+A scheduled Grype evaluation queues at most one Block Kit alert per
+project and selected destination when it finds a new provider finding, a changed
+known severity, a newly available verified fixed version, or a verified
+reopening. The Slack message shows a plain-language recommendation, severity
+totals for findings requiring review, and what changed since the previous comparable
+assessment. **Review critical findings** opens critical matches requiring review, and
+**View technical report** opens all matches for that exact evaluation.
+Package coordinates, paths, fixes and individual evidence are available in
+the authenticated dashboard. Conflicting provider evidence prompts a
+publisher check before an update is approved. Reused scans and fresh
+assessments with unchanged findings stay quiet.
+
+Advisory, package behavior and verified remediation Slack notifications
+use the same concise layout. Each links to the saved evidence for that
+notification when `dashboard_base_url` is configured. OSV publication
+timestamps distinguish advisories published since the previous comparable
+assessment from older advisories newly detected in the project. Missing
+timestamps and assessments without a comparable baseline leave publication
+timing unverified. Grype detection does not establish a publication date.
+
+Dependency scope and observation context are separate from severity.
+Production exposure requires deployment and usage evidence. Explicit
+development and build dependencies remain reviewable. A match supported
+only by a lockfile in a recognized test-fixture directory stays visible in
+the dashboard and does not trigger a scheduled advisory notification on its
+own. Example and vendored lockfiles with unconfirmed usage remain
+reviewable with unknown applicability.
+
+The network-disabled `qualification/slack_grype_triage.py` fixture
+captures and renders the actual webhook payload with a loopback receiver.
+It checks both report links and the finding endpoint with operator,
+project-scoped, and anonymous requests.
+
+## Verified remediation confirmations
+
+Select **Verified remediations** in **Owner routing**, or add the
+`verified_remediation` list to the target owner's profile route. Any existing
+Slack, Teams, HTTPS webhook, or email destination can receive confirmations.
+
+```toml
+[notification_routes.platform]
+p1 = ["security"]
+verified_remediation = ["security", "service-owners"]
+```
+
+A successful `ase remediate` queues one confirmation per destination for
+the newly verified resolution episode. Routing uses the profile of the
+verification command. A clean scan, a published fix, or a failed
+verification provides no confirmation. Existing remediation records are
+not backfilled when the route is enabled. If a finding reopens, a later
+successful verification can queue another confirmation with its own
+remediation ID and delivery key.
+
+The normal delivery worker sends confirmations with the same retry policy as
+other advisory notifications. Use `ase notify status --evaluation ID` with
+the affected assessment ID to see the confirmation's `remediation_id`.
+HTTPS webhooks use event type `ase.remediation.verified`. With
+`include_findings = true`, HTTP destinations also receive the advisory
+and affected and verified fixed package selectors. Email includes the
+target, remediation, and affected assessment IDs.
 
 ## Email over a verified SMTP relay
 
@@ -144,7 +231,7 @@ and requires no background cleanup. History records granted, expired and
 revoked exceptions.
 
 An active exception suppresses new automatic deliveries for that exact
-occurrence. An urgent evaluation can still create deliveries for other
+occurrence. The evaluation can still create deliveries for other
 occurrences on the target. Queued deliveries retain their original retry
 state. Explicit manual enqueue remains available. A subsequent scheduled
 evaluation can queue a priority first reached during a now-expired or revoked
@@ -178,7 +265,7 @@ cannot disclose an actual customer inventory or page a production team.
 For Slack, a retry can create another message if Slack posted the alert before
 A.S.E. recorded the response. Slack's incoming webhook contract does not
 document deduplication using `Idempotency-Key`. Compare the scan and evaluation
-IDs when alerts repeat. [Slack incoming webhook documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+records through their evidence links when alerts repeat. [Slack incoming webhook documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
 
 Local fixtures validate request contracts and retry behavior. Hosted
 delivery qualification needs access to those destinations.
@@ -232,38 +319,19 @@ All four synthetic receipts passed on Linux. Hosted acceptance still needs the S
 
 ## Finding context and ticket handoff
 
-Slack advisory alerts explain who should review the findings and what to do.
-They show raw vulnerability matches by severity and count distinct critical
-advisories and identified packages separately. A dependency match can require
-technical review before anyone can determine whether a live system is affected.
-
-The Slack alert compares distinct advisories with the previous saved assessment
-for the same project, scanner, inventory origin, and inventory context. Newly
-detected means absent from that previous assessment, so it can include a
-returning advisory. A first assessment establishes the comparison baseline.
-The dashboard report displays the scan and evaluation IDs.
-
-Set the dashboard base URL on the Slack destination:
-
-```toml
-dashboard_base_url = "https://audit.example.com/"
-```
-
-**Review critical findings** opens only the critical matches from the saved
-evaluation. **View technical report** opens the full evaluation, including
-advisories, versions, dependency paths, occurrences, and reported fixes. The
-links open the dashboard in read-only mode. Anyone who can reach the dashboard
-address can read its findings.
-
-For automatic Slack delivery after a scheduled Grype scan with matches, set
-`grype_summary = ["security"]` in the owner's notification route. Replace
-`security` with the configured Slack destination name. This route sends
-assessment summaries. Slack keeps package and advisory details in the
-dashboard even if the destination has `include_findings = true`.
-
-For Teams and generic HTTPS destinations, `include_findings = true` enables
-the existing bounded sample with advisory, package, published fix and dependency
-path when available. Review the destination's data access before enabling it.
+Set `include_findings = true` on an approved Slack, Teams or generic HTTPS
+destination to share a sample from the exact scan attached to an evaluation.
+The default keeps the existing minimal payload. The sample includes the
+advisory, affected package/version, a published fix when matching OSV advisory evidence or a single supported
+direct Grype match supplies one, and a dependency path when the snapshot's
+graph shows it. OSV samples include the saved package-level decision and
+reason when available. When the current reports disagree on the exact
+finding, the sample directs the operator to verify publisher evidence before
+approving a fix. The HTTPS payload retains both provider claims. Follow the
+advisory or the saved evaluation for full evidence.
+Automatic deliveries sample the exact findings that triggered the route.
+Explicit manual deliveries retain the saved evaluation sample. Review the
+destination's data access before enabling it.
 
 A ticket relay can consume the generic HTTPS payload and use
 `Idempotency-Key` to deduplicate delivery retries. Use a separate persisted
@@ -278,7 +346,8 @@ separately because an evaluation-level priority applies to the delivery.
 | Jira | Map owner to project, advisory and package to summary, and the saved evaluation to a linked reference. |
 | Linear | Map owner to team, advisory and package to title, and the saved evaluation to a linked reference. |
 
-Only change ticket state after checking for a verified remediation or
+Verified remediation drives the bound ticket workflow and any configured
+confirmation routes. Only change ticket state after checking for a verified remediation or
 reopening episode. Preserve detection, ownership, fix evidence, deployment
 identity and timestamps for audit. A missing finding or failed scan supplies
 no closure evidence. Jira and Linear mappings are for an external relay.

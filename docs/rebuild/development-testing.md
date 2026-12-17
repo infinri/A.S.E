@@ -37,7 +37,7 @@ ase provider verify grype
 ase doctor
 ```
 
-Expect a fresh instance to report zero targets. In a second terminal, load the same absolute profile and database environment, set `ASE_API_TOKEN` to an independently generated secret, and run `ase serve`. Open the printed loopback address to view saved findings. Use the token for authenticated API requests. Run workers separately so each process only receives its own credentials.
+Expect a fresh instance to report zero targets. In a second terminal, load the same absolute profile and database environment, set `ASE_API_TOKEN` to an independently generated secret, and run `ase serve`. Use the token for authenticated API requests. Set up browser authentication or a hosted sign-in gateway to open the console when credentials are configured. Run workers separately so each process only receives its own credentials.
 
 ## Register sources and monitor
 
@@ -63,7 +63,7 @@ ase start --once --refresh-source "$ASE_SOURCE_SCOPE" --trusted-local-providers
 ase schedule show --target "$REPO_ID"
 ```
 
-Run the same worker without `--once` for continuous monitoring. Use the read-only dashboard to review findings. Inspect refresh timing, ownership and schedule state with `ase targets` and `ase schedule show`. To exercise delivery, select a saved evaluation ID, configure the named test destination, and check both sender and receiver.
+Run the same worker without `--once` for continuous monitoring. Use the authenticated dashboard to review findings, refresh timing, ownership, and schedule state. To exercise delivery, select a saved evaluation ID, configure the named test destination, and check both sender and receiver.
 
 ```sh
 ase notify enqueue --evaluation "$EVAL_ID" --destination security
@@ -129,8 +129,8 @@ Record the private results of the [eight owner-controlled actions](engineering-c
 ### Disposable server database contracts
 
 Run `bash qualification/database_contracts.sh` from the repository root on
-a disposable Ubuntu runner with Docker, sudo, OpenSSL, jq, Python 3.11+ and
-Rust 1.100.1. Use the default Cargo target directory. The **Server database
+a disposable Ubuntu runner with Docker, sudo, OpenSSL, jq, Python 3.11+,
+`psql`, the `mariadb` client and Rust 1.100.1. Use the default Cargo target directory. The **Server database
 contracts** workflow runs the same command on manual dispatch and PRs that
 change the fixture or its workflow, the Cargo manifest or lockfile, the
 migration build script or migrations, persistence or operational health
@@ -142,5 +142,31 @@ The fixture starts PostgreSQL 17, MySQL 8.4 and MariaDB 11.8 in parallel on
 random loopback ports, with generated certificates and credentials. Each
 ignored database contract gets a fresh database. The outbox fixture also
 checks monitoring and ticket selection. Package behavior runs against a
-separate empty database on each server. The script removes its own containers,
+separate empty database on each server. The monitoring lifecycle replay runs
+on SQLite and a fresh database on each server. It compares assessment IDs,
+occurrence history, portfolio counts, evidence and notification rows after
+each cycle. Both projects share one catalog and two workers compete for due
+jobs. The replay covers severity and fix changes, scan failure, recovery,
+verified Debian remediation, rollback, and a second verified resolution.
+The replay checks one confirmation per resolution episode. The shared
+remediation contracts also exercise concurrent verification and retry
+after reopening the database. The portable transfer fixture
+also checks the occurrence history and notification watermarks on all
+three server databases. The script removes its own containers,
 volumes and temporary keys on exit. No customer profiles are required.
+
+To run the lifecycle replay on SQLite and capture the production Slack payloads
+in a network-disabled TLS fixture, run:
+
+```sh
+cargo +1.100.1 build --locked
+python3 qualification/data_lifecycle.py target/debug/ase
+mkdir -p target/lifecycle-slack
+docker run --rm --network none --add-host hooks.slack.com:127.0.0.1 \
+  -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/qualification:/qualification:ro" \
+  -v "$PWD/target/lifecycle-slack:/output" mcr.microsoft.com/playwright/python:v1.51.0-noble \
+  python3 /qualification/slack_grype_triage.py /ase /output /output/ase.db
+```
+
+The fixture writes the initial messages to `captured-slack.json` and the
+severity and fix messages to `captured-change-alerts.json`.

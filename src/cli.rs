@@ -22,6 +22,7 @@ use crate::{
     ticket, ticket_sync, vex,
 };
 
+mod browser_auth;
 mod dispatch;
 pub(crate) use dispatch::run;
 
@@ -333,11 +334,14 @@ enum Command {
     },
     /// Run the foreground monitoring worker for the configured schedules.
     Start(onboarding::Start),
-    /// Serve the read-only dashboard and protected API on IPv4 loopback.
+    /// Serve the dashboard and protected API on IPv4 loopback.
     Serve {
         #[arg(long, default_value_t = 8787)]
         port: u16,
     },
+    /// Set up or recover native dashboard accounts from the local host.
+    #[command(subcommand)]
+    Auth(browser_auth::Command),
     /// Check the database migration ledger and configured local provider pins.
     Doctor,
     /// Inspect or update provider permissions and owner routing in the active profile.

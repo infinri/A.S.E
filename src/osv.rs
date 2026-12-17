@@ -33,11 +33,14 @@ const MAX_ENRICHMENT_DURATION: Duration = Duration::from_secs(120);
 struct AdvisoryDocument {
     id: String,
     modified: String,
+    published: Option<String>,
     withdrawn: Option<String>,
     #[serde(default)]
     aliases: Vec<String>,
     #[serde(default)]
     severity: Vec<SeverityDocument>,
+    #[serde(default)]
+    affected: Vec<Affected>,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +49,88 @@ struct SeverityDocument {
     kind: String,
     #[serde(rename = "score")]
     vector: String,
+}
+
+#[derive(Deserialize)]
+struct Affected {
+    package: Option<AffectedPackage>,
+    #[serde(default)]
+    severity: Vec<SeverityDocument>,
+    #[serde(default)]
+    versions: Vec<String>,
+    #[serde(default)]
+    ranges: Vec<AffectedRange>,
+}
+
+#[derive(Deserialize)]
+struct AffectedPackage {
+    ecosystem: Option<String>,
+    name: Option<String>,
+    purl: Option<String>,
+}
+
+impl AffectedPackage {
+    fn selector(&self) -> Option<PackageUrl<'static>> {
+        let reported = if let Some(value) = self.purl.as_deref() {
+            if !is_visible_ascii(value, 1..=MAX_PURL_BYTES) {
+                return None;
+            }
+            let selector = value.parse::<PackageUrl>().ok()?;
+            if selector.version().is_some()
+                || !selector.qualifiers().is_empty()
+                || selector.subpath().is_some()
+            {
+                return None;
+            }
+            Some(selector)
+        } else {
+            None
+        };
+        let ecosystem = self.ecosystem.as_deref()?;
+        let (kind, separator) = match ecosystem {
+            "crates.io" => ("cargo", None),
+            "Go" => ("golang", Some('/')),
+            "Maven" => ("maven", Some(':')),
+            "npm" => ("npm", Some('/')),
+            "NuGet" => ("nuget", None),
+            "Packagist" => ("composer", Some('/')),
+            "PyPI" => ("pypi", None),
+            "RubyGems" => ("gem", None),
+            _ => return reported.filter(|selector| !supported_osv_identity(selector)),
+        };
+        let named = if let Some(name) = self.name.as_deref() {
+            if !is_visible_ascii(name, 1..=MAX_PURL_BYTES) {
+                return None;
+            }
+            let (namespace, name) =
+                match separator.and_then(|separator| name.rsplit_once(separator)) {
+                    Some((namespace, name)) => (Some(namespace), name),
+                    None => (None, name),
+                };
+            let mut selector = PackageUrl::new(kind, name.to_owned()).ok()?;
+            if let Some(namespace) = namespace {
+                selector.with_namespace(namespace.to_owned()).ok()?;
+            }
+            Some(selector)
+        } else {
+            None
+        };
+        let selector = if let Some(selector) = reported {
+            if named.as_ref().is_some_and(|named| {
+                named.ty() != selector.ty()
+                    || !crate::inventory::matches_registry_name(
+                        &selector,
+                        &crate::inventory::qualified_name(named),
+                    )
+            }) {
+                return None;
+            }
+            selector
+        } else {
+            named?
+        };
+        (selector.ty() == kind && supported_osv_identity(&selector)).then_some(selector)
+    }
 }
 
 #[derive(Serialize)]
@@ -89,17 +174,47 @@ struct AdvisoryReference {
 
 pub struct Osv;
 
+pub(crate) fn package_selector_key(purl: &PackageUrl<'_>) -> String {
+    let mut base = purl.clone();
+    base.without_version();
+    crate::inventory::canonical_registry_purl(base).to_string()
+}
+
+pub(crate) fn saved_published_fix<'a>(
+    advisory: &'a serde_json::Value,
+    purl: &PackageUrl<'_>,
+) -> Option<&'a str> {
+    let fixes = &advisory["published_fixes"];
+    let fixed = fixes[package_selector_key(purl)].as_str().or_else(|| {
+        let mut recorded_key = purl.clone();
+        fixes[recorded_key.without_version().to_string()].as_str()
+    })?;
+    let installed = purl.version()?;
+    if installed == fixed
+        || PackageVersion::parse(purl.ty(), installed)
+            .zip(PackageVersion::parse(purl.ty(), fixed))
+            .is_some_and(|(installed, fixed)| installed >= fixed)
+    {
+        return None;
+    }
+    Some(fixed)
+}
+
 pub(crate) fn supports_package(purl: &PackageUrl<'_>, encoded_len: usize) -> bool {
     encoded_len <= MAX_PURL_BYTES
         && purl.version().is_some_and(|version| !version.is_empty())
         && purl.qualifiers().is_empty()
         && purl.subpath().is_none()
-        && match purl.ty() {
-            "npm" => true,
-            "composer" | "golang" | "maven" => purl.namespace().is_some(),
-            "cargo" | "gem" | "nuget" | "pypi" => purl.namespace().is_none(),
-            _ => false,
-        }
+        && supported_osv_identity(purl)
+}
+
+fn supported_osv_identity(purl: &PackageUrl<'_>) -> bool {
+    match purl.ty() {
+        "npm" => true,
+        "composer" | "golang" | "maven" => purl.namespace().is_some(),
+        "cargo" | "gem" | "nuget" | "pypi" => purl.namespace().is_none(),
+        _ => false,
+    }
 }
 
 impl AdvisoryProvider for Osv {
@@ -227,9 +342,9 @@ async fn fetch_advisory(client: &reqwest::Client, id: &str) -> Result<Advisory> 
 }
 
 fn enriched_advisory(id: &str, body: &[u8]) -> Result<Advisory> {
-    let mut advisory = parse_advisory(id, body)
+    let (mut advisory, affected) = parse_advisory(id, body)
         .with_context(|| format!("OSV advisory {id} metadata is invalid"))?;
-    if let Ok(evidence) = fix_evidence(&advisory, body) {
+    if let Ok(evidence) = fix_evidence(&advisory, affected) {
         advisory.published_fixes = evidence
             .fixed
             .iter()
@@ -289,6 +404,7 @@ impl PackageVersion {
 #[derive(Default)]
 struct AffectedVersions {
     intervals: Vec<(Option<PackageVersion>, PackageVersion)>,
+    incomplete: bool,
 }
 
 impl AffectedVersions {
@@ -307,44 +423,43 @@ struct AffectedRange {
 }
 
 impl AffectedRange {
-    fn interval(&self, package_type: &str) -> Option<(Option<PackageVersion>, PackageVersion)> {
-        let [start, end] = self.events.as_slice() else {
-            return None;
-        };
-        if !matches!(
-            (package_type, self.kind.as_str()),
-            ("cargo" | "npm" | "golang", "SEMVER") | ("pypi", "ECOSYSTEM")
-        ) || start.len() != 1
-            || end.len() != 1
+    fn fixed_pairs(&self) -> Option<Vec<(&str, &str)>> {
+        if !matches!(self.kind.as_str(), "SEMVER" | "ECOSYSTEM")
+            || self.events.is_empty()
+            || !self.events.len().is_multiple_of(2)
         {
             return None;
         }
-        let start = start.get("introduced")?;
-        let start = match start.as_str() {
-            "0" => None,
-            version => Some(PackageVersion::parse(package_type, version)?),
-        };
-        let end = PackageVersion::parse(package_type, end.get("fixed")?)?;
-        start
-            .as_ref()
-            .is_none_or(|v| v < &end)
-            .then_some((start, end))
+        self.events
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[start_event, end_event]| {
+                let start = start_event.get("introduced")?;
+                let end = end_event.get("fixed")?;
+                (start_event.len() == 1
+                    && end_event.len() == 1
+                    && is_visible_ascii(start, 1..=MAX_PURL_BYTES)
+                    && is_visible_ascii(end, 1..=MAX_PURL_BYTES)
+                    && start != end
+                    && end != "0")
+                    .then_some((start.as_str(), end.as_str()))
+            })
+            .collect()
     }
 }
 
 pub struct FixedAdvisory {
     pub modified: String,
     pub aliases: Vec<String>,
-    affected_versions: BTreeMap<String, Option<AffectedVersions>>,
+    affected_versions: BTreeMap<String, AffectedVersions>,
     listed: BTreeMap<String, BTreeSet<PackageVersion>>,
     pub fixed: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl FixedAdvisory {
     pub(crate) fn confirms_fix(&self, purl: &PackageUrl<'_>, deployed: &str) -> bool {
-        let mut base = purl.clone();
-        base.without_version();
-        let key = base.to_string();
+        let key = package_selector_key(purl);
         let listed = self.listed.get(&key);
         if listed.is_some_and(|versions| {
             versions.contains(&PackageVersion::identity(purl.ty(), deployed))
@@ -355,8 +470,8 @@ impl FixedAdvisory {
             .fixed
             .get(&key)
             .is_some_and(|published| published.contains(deployed));
-        let Some(Some(evidence)) = self.affected_versions.get(&key) else {
-            return exact;
+        let Some(evidence) = self.affected_versions.get(&key) else {
+            return false;
         };
         let Some(deployed) = PackageVersion::parse(purl.ty(), deployed) else {
             return exact;
@@ -365,12 +480,15 @@ impl FixedAdvisory {
             return false;
         }
         exact
-            || (purl
-                .version()
-                .and_then(|v| PackageVersion::parse(purl.ty(), v))
-                .is_some_and(|v| {
-                    evidence.includes(&v) || listed.is_some_and(|versions| versions.contains(&v))
-                })
+            || (!evidence.incomplete
+                && !evidence.intervals.is_empty()
+                && purl
+                    .version()
+                    .and_then(|v| PackageVersion::parse(purl.ty(), v))
+                    .is_some_and(|v| {
+                        evidence.includes(&v)
+                            || listed.is_some_and(|versions| versions.contains(&v))
+                    })
                 && evidence
                     .intervals
                     .iter()
@@ -385,105 +503,71 @@ pub async fn fixed_advisory(id: &str) -> Result<FixedAdvisory> {
 }
 
 pub(crate) fn parse_fixed_advisory(id: &str, raw: &[u8]) -> Result<FixedAdvisory> {
-    fix_evidence(&parse_advisory(id, raw)?, raw)
+    let (metadata, affected) = parse_advisory(id, raw)?;
+    fix_evidence(&metadata, affected)
 }
 
-fn fix_evidence(metadata: &Advisory, raw: &[u8]) -> Result<FixedAdvisory> {
-    #[derive(Deserialize)]
-    struct Document {
-        #[serde(default)]
-        affected: Vec<Affected>,
-    }
-    #[derive(Deserialize)]
-    struct Affected {
-        package: Option<Package>,
-        #[serde(default)]
-        versions: Vec<String>,
-        #[serde(default)]
-        ranges: Vec<AffectedRange>,
-    }
-    #[derive(Deserialize)]
-    struct Package {
-        ecosystem: Option<String>,
-        purl: Option<String>,
-    }
+fn fix_evidence(metadata: &Advisory, affected: Vec<Affected>) -> Result<FixedAdvisory> {
     ensure!(
         metadata.withdrawn.is_none(),
         "withdrawn advisories cannot verify remediation"
     );
-    let document: Document = serde_json::from_slice(raw).context("invalid OSV affected data")?;
     let mut fixed = BTreeMap::<_, BTreeSet<_>>::new();
-    let mut affected_versions = BTreeMap::<String, Option<AffectedVersions>>::new();
+    let mut affected_versions = BTreeMap::<String, AffectedVersions>::new();
     let mut listed = BTreeMap::<String, BTreeSet<PackageVersion>>::new();
     let mut unidentified_package = false;
     let mut incomplete_fix_ranges = BTreeSet::new();
-    for affected in document.affected {
-        let ecosystem = affected
-            .package
-            .as_ref()
-            .and_then(|p| p.ecosystem.as_deref());
+    for affected in affected {
         let Some(base) = affected
             .package
             .as_ref()
-            .and_then(|package| package.purl.as_ref())
-            .filter(|purl| is_visible_ascii(purl, 1..=MAX_PURL_BYTES))
-            .and_then(|purl| purl.parse::<PackageUrl>().ok())
-            .filter(|base| {
-                base.version().is_none() && base.qualifiers().is_empty() && base.subpath().is_none()
-            })
+            .and_then(AffectedPackage::selector)
         else {
             unidentified_package = true;
             continue;
         };
-        let versions = listed.entry(base.to_string()).or_default();
-        let mut comparable = true;
+        let key = package_selector_key(&base);
+        let versions = listed.entry(key.clone()).or_default();
+        let evidence = affected_versions.entry(key.clone()).or_default();
+        evidence.incomplete |= affected.ranges.is_empty();
         for version in &affected.versions {
             let identity = PackageVersion::identity(base.ty(), version);
-            comparable &= !matches!(identity, PackageVersion::Literal(_));
+            evidence.incomplete |= matches!(identity, PackageVersion::Literal(_));
             versions.insert(identity);
         }
-        let evidence = affected_versions
-            .entry(base.to_string())
-            .or_insert_with(|| Some(AffectedVersions::default()));
-        if let Some(known) = evidence {
-            if matches!(
-                (base.ty(), ecosystem),
-                ("cargo", Some("crates.io"))
-                    | ("npm", Some("npm"))
-                    | ("pypi", Some("PyPI"))
-                    | ("golang", Some("Go"))
-            ) && !affected.ranges.is_empty()
-                && let Some(intervals) = affected
-                    .ranges
-                    .iter()
-                    .map(|range| range.interval(base.ty()))
-                    .collect::<Option<Vec<_>>>()
-                && comparable
-            {
-                known.intervals.extend(intervals);
-            } else {
-                *evidence = None;
-            }
-        }
-        let versions = fixed.entry(base.to_string()).or_default();
+        let versions = fixed.entry(key.clone()).or_default();
         for range in affected.ranges {
-            if !matches!(range.kind.as_str(), "SEMVER" | "ECOSYSTEM") {
+            let Some(pairs) = range.fixed_pairs() else {
+                evidence.incomplete = true;
+                incomplete_fix_ranges.insert(key.clone());
                 continue;
-            }
-            if !range
-                .events
-                .last()
-                .is_some_and(|event| event.len() == 1 && event.contains_key("fixed"))
-            {
-                incomplete_fix_ranges.insert(base.to_string());
-            }
-            for event in range.events {
-                if event.len() == 1
-                    && let Some(version) = event.get("fixed")
-                    && is_visible_ascii(version, 1..=MAX_PURL_BYTES)
-                {
-                    versions.insert(version.clone());
+            };
+            evidence.incomplete |= !matches!(
+                (base.ty(), range.kind.as_str()),
+                ("cargo" | "npm" | "golang", "SEMVER") | ("pypi", "ECOSYSTEM")
+            );
+            for (start, end) in pairs {
+                if matches!(base.ty(), "cargo" | "npm" | "golang" | "pypi") {
+                    let interval = (|| {
+                        let start = if start == "0" {
+                            None
+                        } else {
+                            Some(PackageVersion::parse(base.ty(), start)?)
+                        };
+                        let end = PackageVersion::parse(base.ty(), end)?;
+                        start
+                            .as_ref()
+                            .is_none_or(|lower| lower < &end)
+                            .then_some((start, end))
+                    })();
+                    let Some(interval) = interval else {
+                        evidence.incomplete = true;
+                        incomplete_fix_ranges.insert(key.clone());
+                        continue;
+                    };
+                    evidence.intervals.push(interval);
                 }
+                versions.insert(end.to_owned());
             }
         }
     }
@@ -502,7 +586,7 @@ fn fix_evidence(metadata: &Advisory, raw: &[u8]) -> Result<FixedAdvisory> {
     })
 }
 
-fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<Advisory> {
+fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<(Advisory, Vec<Affected>)> {
     let document: AdvisoryDocument = serde_json::from_slice(body)
         .map_err(|_| anyhow::anyhow!("OSV returned malformed advisory data"))?;
     ensure!(
@@ -511,6 +595,7 @@ fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<Advisory> {
     );
     ensure!(
         valid_timestamp(&document.modified)
+            && document.published.as_deref().is_none_or(valid_timestamp)
             && document.withdrawn.as_deref().is_none_or(valid_timestamp),
         "OSV returned an invalid advisory timestamp"
     );
@@ -518,36 +603,57 @@ fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<Advisory> {
         document.aliases.len() <= 128 && document.aliases.iter().all(|id| valid_advisory_id(id)),
         "OSV returned invalid advisory aliases"
     );
+    let mut aliases = document.aliases;
+    aliases.retain(|alias| alias != requested_id);
+    aliases.sort_unstable();
+    aliases.dedup();
+    let severity = parse_severity(&document.severity)?;
+    let mut package_severity = BTreeMap::<_, Vec<_>>::new();
+    for affected in &document.affected {
+        if !affected.severity.is_empty()
+            && let Some(package) = affected
+                .package
+                .as_ref()
+                .and_then(AffectedPackage::selector)
+        {
+            package_severity
+                .entry(package_selector_key(&package))
+                .or_default()
+                .extend(parse_severity(&affected.severity)?);
+        }
+    }
+    Ok((
+        Advisory {
+            id: document.id,
+            aliases,
+            modified: document.modified,
+            published: document.published,
+            withdrawn: document.withdrawn,
+            severity,
+            package_severity,
+            published_fixes: BTreeMap::new(),
+        },
+        document.affected,
+    ))
+}
+
+fn parse_severity(severity: &[SeverityDocument]) -> Result<Vec<AdvisorySeverity>> {
     ensure!(
-        document.severity.len() <= 16
-            && document
-                .severity
+        severity.len() <= 16
+            && severity
                 .iter()
                 .all(|entry| is_visible_ascii(&entry.kind, 1..=32)
                     && is_visible_ascii(&entry.vector, 1..=512)),
         "OSV returned invalid advisory severity data"
     );
-    let mut aliases = document.aliases;
-    aliases.retain(|alias| alias != requested_id);
-    aliases.sort_unstable();
-    aliases.dedup();
-    let severity = document
-        .severity
-        .into_iter()
+    Ok(severity
+        .iter()
         .map(|entry| AdvisorySeverity {
             score: cvss_score(&entry.kind, &entry.vector),
-            kind: entry.kind,
-            vector: entry.vector,
+            kind: entry.kind.clone(),
+            vector: entry.vector.clone(),
         })
-        .collect();
-    Ok(Advisory {
-        id: document.id,
-        aliases,
-        modified: document.modified,
-        withdrawn: document.withdrawn,
-        severity,
-        published_fixes: BTreeMap::new(),
-    })
+        .collect())
 }
 
 fn cvss_score(kind: &str, vector: &str) -> Option<f64> {
@@ -722,6 +828,86 @@ mod tests {
     }
 
     #[test]
+    fn verifies_release_fixes_without_losing_conflicting_ranges_or_package_scope() -> Result<()> {
+        use serde_json::json;
+        let affected = "pkg:npm/fixture@1.0.0".parse()?;
+        let mut document = json!({
+            "id":"TEST-1", "modified":"2026-12-08T00:00:00Z", "affected":[
+                {"package":{"ecosystem":"npm","name":"fixture"},"ranges":[{
+                    "type":"SEMVER", "events":[{"introduced":"0"},{"fixed":"1.1.0"}]
+                },{
+                    "type":"SEMVER", "events":[{"introduced":"1.0.5"},{"fixed":"2.0.0"}]
+                }]},
+                {"package":{"ecosystem":"npm","name":"fixture"},"versions":["0.9.0"]}
+            ]
+        });
+        let verify = |document: &serde_json::Value| {
+            parse_fixed_advisory("TEST-1", &serde_json::to_vec(document)?)
+        };
+        let advisory = verify(&document)?;
+        assert!(!advisory.confirms_fix(&affected, "1.1.0"));
+        assert!(advisory.confirms_fix(&affected, "2.0.0"));
+        assert!(!advisory.confirms_fix(&affected, "2.1.0"));
+
+        document["affected"][0]["ranges"] = json!([{
+            "type":"SEMVER", "events":[{"introduced":"0"},{"fixed":"1.1.0"},
+                {"introduced":"1.2.0"},{"fixed":"2.0.0"}]
+        }]);
+        let advisory = verify(&document)?;
+        assert!(advisory.confirms_fix(&affected, "1.1.0"));
+        assert!(!advisory.confirms_fix(&affected, "1.2.0"));
+        assert!(advisory.confirms_fix(&affected, "2.0.0"));
+
+        document["affected"][0]["ranges"][0]["events"] = json!([{"fixed":"1.1.0"}]);
+        assert!(!verify(&document)?.confirms_fix(&affected, "1.1.0"));
+        document["affected"][0]["ranges"][0]["events"] =
+            json!([{"introduced":"0"},{"fixed":"1.1.0"}]);
+        document["affected"][0]["package"]["purl"] = json!("pkg:npm/other");
+        assert!(!verify(&document)?.confirms_fix(&affected, "1.1.0"));
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_package_specific_severity_separate() -> Result<()> {
+        let record = serde_json::json!({
+            "id":"TEST-2", "modified":"2026-12-08T00:00:00Z", "affected":[
+                {"package":{"ecosystem":"npm","name":"@fixture/one"},"severity":[
+                    {"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"}]},
+                {"package":{"ecosystem":"npm","name":"two"},"severity":[
+                    {"type":"FUTURE","score":"unrecognized"}]}
+            ]
+        });
+        let advisory = enriched_advisory("TEST-2", &serde_json::to_vec(&record)?)?;
+        assert!(advisory.severity.is_empty());
+        let first = "pkg:npm/%40fixture/one@1.0.0".parse()?;
+        assert_eq!(
+            advisory.package_severity[&package_selector_key(&first)][0].score,
+            Some(6.1)
+        );
+        assert_eq!(advisory.package_severity["pkg:npm/two"][0].score, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_osv_fix_cannot_offer_a_downgrade_or_the_installed_version() -> Result<()> {
+        let advisory = serde_json::json!({"published_fixes": {
+            "pkg:npm/sample": "1.0.1",
+            "pkg:golang/example.org/sample": "v1.0.1",
+            "pkg:pypi/sample": "1.0.1.post1",
+        }});
+        for (purl, expected) in [
+            ("pkg:npm/sample@1.0.0", Some("1.0.1")),
+            ("pkg:npm/sample@1.0.1+metadata", None),
+            ("pkg:npm/sample@2.0.0", None),
+            ("pkg:golang/example.org/sample@1.0.1", None),
+            ("pkg:pypi/sample@1.0.1.post2", None),
+        ] {
+            assert_eq!(saved_published_fix(&advisory, &purl.parse()?), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn verifies_go_semver_boundary_and_requires_an_affected_deployment() -> Result<()> {
         let id = "GHSA-qppj-fm5r-hxr3";
         let advisory = parse_fixed_advisory(
@@ -730,6 +916,9 @@ mod tests {
                 "id":id, "modified":"2026-09-10T03:50:04.757558216Z", "affected":[{
                     "package":{"ecosystem":"Go","purl":"pkg:golang/golang.org/x/net"},
                     "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"0.17.0"}]}]
+                }, {
+                    "package":{"ecosystem":"SwiftURL","purl":"pkg:swift/example.org/a/fixture"},
+                    "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.0"}]}]
                 }]
             }))?,
         )?;
@@ -873,7 +1062,7 @@ mod tests {
     fn rejects_mismatched_identity_and_unsafe_aliases() -> Result<()> {
         let valid = br#"{"id":"TEST-1","modified":"2026-07-01T00:00:00Z"}"#;
         assert!(parse_advisory("TEST-2", valid).is_err());
-        assert!(parse_advisory("TEST-1", valid)?.aliases.is_empty());
+        assert!(parse_advisory("TEST-1", valid)?.0.aliases.is_empty());
         assert!(!valid_advisory_id(".."));
         let invalid_aliases =
             br#"{"id":"TEST-1","modified":"2026-07-01T00:00:00Z","aliases":["a/b"]}"#;

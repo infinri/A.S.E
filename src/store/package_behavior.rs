@@ -10,7 +10,9 @@ use sqlx::QueryBuilder;
 
 use crate::{
     Config,
-    inventory::{qualified_name, usable_purl},
+    inventory::{
+        Applicability, DependencyScope, classify_dependency_use, qualified_name, usable_purl,
+    },
     store::advisory::AdvisoryStore,
 };
 
@@ -130,13 +132,34 @@ struct Event {
     expires_at: Option<i64>,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize)]
 struct Selection {
     target_id: i64,
     owner: Option<String>,
     snapshot_id: i64,
     observation_id: i64,
     context: String,
+    dependency_scope: DependencyScope,
+    applicability: Applicability,
+}
+
+impl Selection {
+    fn eligible_deployment(&self) -> bool {
+        eligible_deployment(&self.context, self.dependency_scope, self.applicability)
+    }
+}
+
+fn eligible_deployment(
+    context: &str,
+    scope: DependencyScope,
+    applicability: Applicability,
+) -> bool {
+    context == "deployed"
+        && applicability != Applicability::InactiveTestData
+        && !matches!(
+            scope,
+            DependencyScope::DevelopmentOnly | DependencyScope::Excluded
+        )
 }
 
 fn registry_key<'a>(purl: &'a packageurl::PackageUrl<'_>) -> (&'a str, String, &'a str) {
@@ -146,6 +169,10 @@ fn registry_key<'a>(purl: &'a packageurl::PackageUrl<'_>) -> (&'a str, String, &
         crate::inventory::registry_name(purl.ty(), &name).into_owned(),
         purl.version().unwrap_or_default(),
     )
+}
+
+fn release_digest(key: &(&str, String, &str)) -> Result<[u8; 32]> {
+    Ok(Sha256::digest(serde_json::to_vec(key)?).into())
 }
 
 fn exact_release(purl: &str) -> Result<packageurl::PackageUrl<'static>> {
@@ -179,7 +206,7 @@ pub async fn import(
     );
     let purl = package.to_string();
     let release = registry_key(&package);
-    let release_key = crate::input::sha256_hex(serde_json::to_vec(&release)?);
+    let release_key = hex::encode(release_digest(&release)?);
     let hash_input = serde_json::to_vec(&(provider.name(), release, &evidence["report_sha256"]))?;
     let key = crate::input::sha256_hex(hash_input);
     let recorded_at = crate::runtime::unix_seconds()?;
@@ -288,18 +315,25 @@ struct Exposure {
     selected_inventories: u64,
     matched: u64,
     deployed: u64,
+    eligible_deployed: u64,
     targets: Vec<Selection>,
     next: Option<i64>,
 }
 
 type DigestPair = ([u8; 32], [u8; 32]);
 
-// Only cache immutable membership, never ownership, deployment, decisions or routes.
+#[derive(Clone, Copy)]
+struct DependencyUse {
+    scope: DependencyScope,
+    applicability: Applicability,
+}
+
+// Only cache immutable membership and dependency scope for each inventory digest.
 #[derive(Default)]
-pub(crate) struct MatchCache(Mutex<HashMap<DigestPair, bool>>);
+pub(crate) struct MatchCache(Mutex<HashMap<DigestPair, Option<DependencyUse>>>);
 
 impl MatchCache {
-    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<DigestPair, bool>> {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<DigestPair, Option<DependencyUse>>> {
         // Independent immutable entries remain valid if another request panicked.
         self.0
             .lock()
@@ -308,7 +342,7 @@ impl MatchCache {
 
     // Pin a bounded set of positive and negative answers for this statement.
     // Concurrent eviction cannot invalidate rows whose raw bytes we omit.
-    fn known(&self, release: [u8; 32]) -> HashMap<[u8; 32], bool> {
+    fn known(&self, release: [u8; 32]) -> HashMap<[u8; 32], Option<DependencyUse>> {
         self.entries()
             .iter()
             .filter_map(|(&(package, digest), &found)| {
@@ -318,16 +352,54 @@ impl MatchCache {
             .collect()
     }
 
-    fn contains(&self, id: DigestPair, key: &(&str, String, &str), raw: &[u8]) -> Result<bool> {
+    fn scope(
+        &self,
+        id: DigestPair,
+        key: &(&str, String, &str),
+        raw: &[u8],
+    ) -> Result<Option<DependencyUse>> {
         if let Some(found) = self.entries().get(&id).copied() {
             return Ok(found);
         }
         let inventory = crate::parse_inventory(raw)?;
-        let found = inventory
+        let matches = inventory
             .components_including_subject()
-            .filter_map(|component| component.purl.as_deref())
-            .filter_map(|purl| exact_release(purl).ok())
-            .any(|package| registry_key(&package) == *key);
+            .filter_map(|component| {
+                let package = exact_release(component.purl.as_deref()?).ok()?;
+                (registry_key(&package) == *key).then_some(component)
+            })
+            .collect::<Vec<_>>();
+        let found = (!matches.is_empty()).then(|| {
+            let scope = DependencyScope::aggregate(
+                matches.iter().map(|component| component.dependency_scope()),
+            );
+            let mut locations = Vec::new();
+            for component in &matches {
+                let start = locations.len();
+                locations.extend(component.dependency_locations());
+                if locations.len() == start {
+                    locations.push("");
+                }
+            }
+            let mut applicability = classify_dependency_use("deployed", scope, &locations, false);
+            if matches!(
+                applicability,
+                Applicability::InactiveTestData | Applicability::Unknown
+            ) && let Some(graph) = crate::graph::dependency_report(&inventory)
+                && matches.iter().any(|component| {
+                    component
+                        .purl
+                        .as_deref()
+                        .is_some_and(|purl| graph.dependency_path(purl).is_some())
+                })
+            {
+                applicability = classify_dependency_use("deployed", scope, &locations, true);
+            }
+            DependencyUse {
+                scope,
+                applicability,
+            }
+        });
         let mut cache = self.entries();
         if cache.len() >= 8192 {
             cache.clear();
@@ -345,13 +417,14 @@ async fn correlate(
 ) -> Result<Exposure> {
     let package = exact_release(purl)?;
     let key = registry_key(&package);
-    let release = Sha256::digest(purl.as_bytes()).into();
+    let release = release_digest(&key)?;
     let known = cache.known(release);
     const TARGET_PAGE_SIZE: usize = 50;
     let mut out = Exposure {
         selected_inventories: 0,
         matched: 0,
         deployed: 0,
+        eligible_deployed: 0,
         targets: Vec::new(),
         next: None,
     };
@@ -384,19 +457,35 @@ async fn correlate(
                 .push(" JOIN inventory_observations o ON o.id = h.observation_id AND o.snapshot_id = i.id ORDER BY t.id");
         let mut rows = query.build().fetch(&db.pool);
         while let Some(row) = rows.try_next().await? {
-            use sqlx::{FromRow, Row};
+            use sqlx::Row;
             // All importers persist SHA-256 alongside the immutable snapshot bytes.
             let digest: &[u8] = row.try_get("digest")?;
             let digest = digest.try_into().context("invalid inventory digest")?;
             let found = match known.get(&digest) {
                 Some(&found) => found,
-                None => cache.contains((release, digest), &key, row.try_get("raw")?)?,
+                None => cache.scope((release, digest), &key, row.try_get("raw")?)?,
             };
-            let selection = Selection::from_row(&row)?;
             out.selected_inventories += 1;
-            if found {
+            if let Some(usage) = found {
+                let context: String = row.try_get("context")?;
+                let selection = Selection {
+                    target_id: row.try_get("target_id")?,
+                    owner: row.try_get("owner")?,
+                    snapshot_id: row.try_get("snapshot_id")?,
+                    observation_id: row.try_get("observation_id")?,
+                    applicability: if context != "deployed"
+                        && usage.applicability == Applicability::Production
+                    {
+                        Applicability::Unknown
+                    } else {
+                        usage.applicability
+                    },
+                    context,
+                    dependency_scope: usage.scope,
+                };
                 out.matched += 1;
                 out.deployed += u64::from(selection.context == "deployed");
+                out.eligible_deployed += u64::from(selection.eligible_deployment());
                 if selection.target_id > after_target && out.targets.len() <= TARGET_PAGE_SIZE {
                     out.targets.push(selection);
                 }
@@ -421,7 +510,7 @@ struct Assessment {
 
 impl Assessment {
     fn destinations<'a>(&self, config: &'a Config, target: &Selection) -> Vec<&'a str> {
-        if self.exception.is_some() || self.priority != "P1" || target.context != "deployed" {
+        if self.exception.is_some() || self.priority != "P1" || !target.eligible_deployment() {
             return Vec::new();
         }
         target
@@ -523,7 +612,7 @@ async fn assess(
     let priority = match (
         review.as_ref().map(|event| event.action.as_str()),
         status,
-        exposure.deployed,
+        exposure.eligible_deployed,
     ) {
         (Some("dismiss"), _, _) => "dismissed",
         (Some("escalate"), _, 1..) => "P1",
@@ -607,6 +696,7 @@ pub async fn show(
             "selected_inventories":exposure.selected_inventories,
             "matched_targets":exposure.matched,
             "matched_deployed_targets":exposure.deployed,
+            "eligible_deployed_targets":exposure.eligible_deployed,
             "targets":exposure.targets, "next_after_target":exposure.next,
         },
         "policy":{

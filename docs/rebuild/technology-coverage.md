@@ -52,12 +52,45 @@ ecosystems. OSV and Grype coverage, even for the same package, remains
 provider-specific. A registered OCI source or polyglot repository can
 contain eligible and ineligible components together.
 
+Syft 1.57.2 omits Composer development packages and relationships,
+Pipenv development packages, and legacy npm shrinkwrap filenames.
+Its npm lock cataloger can link a parent to multiple installed versions
+and omit root development edges even with development discovery enabled.
+For trusted source and Git discovery, A.S.E. supplements the Syft
+inventory with the selected lockfiles. It records package scope and
+declared development edge references under each component's `lockfile`
+evidence. npm edges follow the installed paths in the lock, including
+separate copies of the same package version.
+
+Private npm roots identified by the project manifest and local workspace
+or file dependencies retain their versions and graph edges. Public
+registry advisory matching requires a registry identity, so discovery
+removes inferred package URLs and CPEs from these local entries. It also
+removes a Syft link entry when the lock resolves it to the retained local
+component. A dependency declared in both runtime and development groups
+keeps its runtime edge.
+
+Composer edges connect named locked packages through `require`.
+An adjacent `composer.json` supplies the root's production and development
+edges. Platform requirements and virtual-provider choices are outside
+this graph. Pipenv lockfiles record groups of exact versions and lack
+per-package graph edges. VCS and other unpinned entries do not supply
+versioned identities. npm links outside the lock and relationships
+without a resolvable installed path remain unresolved. Imported SBOMs
+and OCI inventories use the source evidence supplied to Syft or A.S.E.
+Advisory eligibility describes the selectors in the stored inventory.
+For SPDX imports, a component's scope is reported only when all of its
+incoming dependency edges establish the same scope. An unscoped use in a
+second package leaves the component's scope unknown.
+
 ```sh
 cargo test --locked --bin ase live_osv_distinguishes_affected_and_fixed_versions -- --ignored
 cargo test --locked --bin ase inventory::tests
 cargo test --locked --test cli reports_missing_coverage_and_requires_explicit_network_consent
 python3 qualification/technology_coverage.py target/debug/ase \
   --syft "$ASE_TEST_SYFT_EXE" --syft-sha256 "$ASE_TEST_SYFT_SHA256" --query-public-osv
+python3 qualification/lockfile_discovery.py target/debug/ase \
+  --syft "$ASE_TEST_SYFT_EXE" --syft-sha256 "$ASE_TEST_SYFT_SHA256"
 ```
 
 Omit `--query-public-osv` to replay the passive mixed-repository and
@@ -80,6 +113,10 @@ their common inventory and the scan-bound OSV alias evaluation. The
 offline regression stores those reports and invokes the ordinary
 `correlate` CLI. It requires exactly one correlation covering both OSV
 finding indexes and the direct Grype match, and no unmatched findings.
+The comparison groups exact package versions using direct Grype application
+matches and unambiguous OSV aliases tied to the matched revision. It retains the
+original finding indexes and reports differences in published fixed versions
+or withdrawal status when both sources supply comparable evidence.
 The OSV pin covers these responses and revisions. It supplies no offline
 catalog for unrelated packages. [Captured reports](../../tests/fixtures/regex-provider-snapshot.json).
 

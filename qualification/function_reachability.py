@@ -165,11 +165,24 @@ def exercise(binary, application, library, raw, analysis_file, expected, profile
 
 def qualify_api(binary, config, root, target, other, purl, proof, advisory):
     operator, project = secrets.token_hex(32), secrets.token_hex(32)
+    browser = os.environ.get("ASE_FUNCTION_BROWSER") == "1"
     grants = root / "accounts.json"
     grants.write_text(json.dumps([{"name": "fixture-reviewer", "token_env": "ASE_FUNCTION_FIXTURE_REVIEWER",
                                    "targets": [target]}]))
     env = {**os.environ, "ASE_API_TOKEN": operator, "ASE_PROJECT_ACCOUNTS": str(grants),
            "ASE_FUNCTION_FIXTURE_REVIEWER": project}
+    for name in ("ASE_BROWSER_AUTH_DB", "ASE_BROWSER_ORIGIN", "ASE_TRUSTED_LOCAL"):
+        env.pop(name, None)
+    if browser:
+        env["ASE_BROWSER_AUTH_DB"] = str(root / "browser-auth.db")
+        username, password = "fixture-project", secrets.token_urlsafe(32)
+        auth = [binary, "--config", config, "auth"]
+        subprocess.run([*auth, "init", "--username", "fixture-operator"],
+                       input=secrets.token_urlsafe(32) + "\n", env=env, cwd=root,
+                       text=True, check=True, capture_output=True, timeout=45)
+        subprocess.run([*auth, "user-add", "--username", username, "--role", "project-auditor", "--target", str(target)],
+                       input=password + "\n", env=env, cwd=root, text=True,
+                       check=True, capture_output=True, timeout=45)
     with subprocess.Popen([binary, "--config", config, "serve", "--port", "0"], cwd=root, env=env,
                           stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True) as server:
         try:
@@ -182,10 +195,11 @@ def qualify_api(binary, config, root, target, other, purl, proof, advisory):
             for credential in (operator, project):
                 status, body = request(url, credential, path)
                 assert status == 200 and json.loads(body)["report"] == proof, status
-            if os.environ.get("ASE_FUNCTION_BROWSER") == "1":
+            if browser:
                 subprocess.run(["node", Path(__file__).with_name("runtime_dashboard.cjs"), url, str(target),
                                 advisory, purl, proof["function_reachability"]["status"]], check=True, timeout=45,
-                               env={**env, "ASE_FUNCTION_FIXTURE_TOKEN": project})
+                               env={**env, "ASE_FUNCTION_FIXTURE_TOKEN": project,
+                                    "ASE_FIXTURE_USERNAME": username, "ASE_FIXTURE_PASSWORD": password})
             assert request(url, project, other_path)[0] == 403
             status, body = request(url, operator, other_path)
             assert status == 200 and json.loads(body)["function_reachability"]["status"] == "unknown"

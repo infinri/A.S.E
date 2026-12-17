@@ -69,37 +69,109 @@ scan again. Investigate recurring mismatches before relying on the result.
 
 ## Use the dashboard and API
 
-Start `ase serve` with the same database profile as the worker. Open the
-printed loopback address or follow a Slack evidence link. The dashboard and
-its `/view-api/` read endpoints open without credentials and show saved
-data from that instance. Project links select a target. Evidence links
-select a target and evaluation and can select a match, package group, or
-critical-only result set.
+Set `ASE_BROWSER_AUTH_DB` to the absolute path of a new SQLite file in a
+private, local service directory. This file stores dashboard accounts and
+sessions independently of the configured monitoring database. Give the
+service identity access and protect the file and backups. Use a different
+authentication database for each monitoring instance or organization
+because project grants contain instance-local target IDs.
 
-Keep the default loopback listener for a local install. For a shared
-dashboard, route the address through a private network, VPN, or firewall
-allowlist. Anyone who can reach the address can read that instance's
-findings. Publishing it on the internet makes those findings publicly
-readable. Scope each audience to a separate instance and database where
-needed. When forwarding through a reverse proxy, use the backend's loopback
-host and port as the upstream Host.
+```sh
+export ASE_BROWSER_AUTH_DB="/absolute/private/path/browser-auth.db"
+ase auth init --username admin --email admin@example.com
+ase serve
+```
 
-Machine clients and operator changes use the authenticated `/api/` routes
-or the CLI. Supply `ASE_API_TOKEN` for operator bearer requests when needed.
-`openssl rand -hex 32` generates a suitable token. Docker Compose can load it
-from `ASE_TOKEN_FILE`. A dashboard-only deployment can start without either
-credential. The dashboard has no settings or mutation forms.
+The initialization command uses a hidden terminal prompt. It creates the
+first account once. Open the address printed by `ase serve`, then sign in
+with the username or email and password. **Remember me on this device**
+keeps the revocable session across browser restarts for up to 30 days.
+Regular sign-in uses a browser-session cookie with a 12-hour server limit.
+**Account security**
+changes the password and revokes existing sessions. **Sign out** revokes
+the current session.
+
+Use `ase auth user-add --username reviewer --role auditor` for instance-wide
+read access. Use `ase auth user-add --username project-reviewer --role project-auditor --target 1`
+for selected projects. Repeat `--target` for additional grants.
+`ase auth reset-password --username admin` resets a password through the
+local service account and revokes its sessions. Each command accepts one
+password from a noninteractive stdin pipe when provisioned by a secret
+manager. Keep it out of arguments, terminal history, and environment files.
+
+On the sign-in screen, **Forgot your password?** sends a reset link when
+the account has an administrator-provisioned email address and the
+dashboard service has an [SMTP destination](notifications.md#email-over-a-verified-smtp-relay)
+and its credential environment variables. Verify each account's email
+address before provisioning it with `ase auth init --email` or
+`ase auth user-add --email`. Recovery uses the destination's relay and
+sender settings and delivers only to the registered address. If the profile
+has multiple email destinations, set `ASE_RECOVERY_SMTP_DESTINATION` to
+the destination name on the dashboard service. Restart the service after
+changing its recovery relay configuration. Hosted links use the configured
+`ASE_BROWSER_ORIGIN`. Direct local links open on the host running A.S.E.
+
+Without SMTP or access to the registered mailbox, an administrator can
+verify the account owner's identity and run `ase auth recovery-code --username USERNAME`
+on the service host with the instance's `ASE_BROWSER_AUTH_DB` selected.
+Share the code privately. The user enters it in **Forgot your password?**.
+Links and codes expire after 15 minutes and work once. The email flow sends
+one link per account while a code or link is valid. A new CLI code replaces
+any existing link or code. Resetting the password ends the account's
+existing dashboard sessions.
+
+For a direct single-user installation, set `ASE_TRUSTED_LOCAL=1` for the
+server and local shell. `ase auth local --port 8787` issues a one-use link
+for the local browser that expires after two minutes. The local process
+requires access to the private auth database to issue the link. Trusted
+local startup rejects configured gateways, hosted origins, and multi-user
+grants. Keep the mode off whenever a reverse proxy fronts the dashboard.
+For hosted passwords, use a TLS-terminating proxy, set
+`ASE_BROWSER_ORIGIN` to the exact public HTTPS origin, and have the proxy
+preserve the browser's Origin and route only to the loopback backend.
+An organization can also use the [existing OIDC gateway](oidc-gateway.md).
+
+API clients still use the `Authorization: Bearer` header. Provision
+`ASE_API_TOKEN` for an external operator client, or use the existing
+auditor and scoped project grants. **Configuration → API tokens** issues
+and revokes read-only tokens for selected projects. Displayed tokens are
+for external API clients, MCP integrations, and automation.
+
+**Overview** links portfolio totals to the corresponding filters under
+**Monitoring**. Use Projects for source, inventory and schedule controls,
+and Vulnerabilities for provider matches and occurrence evidence.
+Severity totals count each project, advisory and exact versioned package
+once within each period, using the highest recorded severity in that
+period. A finding can appear in both Current and Historical. Saved Grype
+match records retain individual provider rows and their evidence links.
+Verified remediation totals count unreopened verification records.
+
+Confirmed deployment exposure requires a current tracked occurrence on
+inventory explicitly marked as deployed. Development-only and excluded
+matches have their own labels. A newer scan awaiting evaluation leaves an
+observed finding open on the same selection, with its earlier assessment
+identified in the detail view. Production context and runtime reachability
+require separate evidence. The console indicates when its bounded portfolio
+read cannot cover all saved records.
+
+Under **System**, Configuration shows effective settings and worker
+permissions. Integrations supports repository enrollment and named Slack
+destinations. Notifications holds owner routing and saved delivery state.
+System Health presents the same operational checks as `ase doctor`.
 
 | Endpoint | Operation |
 | --- | --- |
 | GET /api/health | Read the same operational checks as the CLI |
+| GET /api/portfolio/overview | Read a bounded, session-scoped portfolio summary |
+| GET /api/portfolio/{section} | Read a searchable, filtered monitoring list. Sections are projects, technologies, vulnerabilities, evidence, remediation and activity. |
+| GET /api/system-integrations | Read the redacted integration and effective settings summary for an instance-wide session |
 | GET /api/targets | List registered targets |
 | POST /api/targets | Register a source with optional name, owner and declared technology version |
 | POST /api/targets/{id}/owner | Assign the target to the owner named in `{"owner":"operations"}`. Future evaluations use that owner's routing. CLI equivalent is `ase assign-owner --target ID --owner operations`. |
 | POST /api/targets/{id}/schedule | Enable or replace the recurring schedule. Supply `every_seconds` and the chosen CLI schedule booleans using underscores. Worker permissions and current-observation upload consent still apply. |
 | GET /api/destinations | List configured notification destination names |
 | GET /api/profile | Read the active revision, named destinations, provider permissions and owner routes |
-| POST /api/profile | Update one owner route or worker provider permission using the current revision |
+| POST /api/profile | Update one owner route, worker provider permission or supported Slack destination using the current revision |
 | GET /api/targets/{id}/correlation | Compare current saved provider evidence and report gaps |
 | GET /api/targets/{id}/exceptions/{occurrence}?after=0 | Read one occurrence’s exception history |
 | POST /api/targets/{id}/exceptions/{occurrence} | Grant a time-limited notification exception with for_seconds, actor and reason |
@@ -108,16 +180,20 @@ credential. The dashboard has no settings or mutation forms.
 | GET /api/targets/{id}/inventory | Read the selected normalized inventory and provenance |
 | POST /api/targets/{id}/inventory | Import raw CycloneDX or SPDX JSON, up to 16 MiB, with unknown deployment context |
 | GET /api/targets/{id}/lifecycle?after=0 | Read current evaluation, risk evidence and up to 100 occurrences. Use next_after for the next page |
+| GET /api/targets/{id}/lifecycle?occurrence=ID&after=0 | Read an occurrence's recorded state transitions in evaluation order. Migrated states have `baseline: true`. Use next_after for the next page |
 | GET /api/targets/{id}/schedule | Read persisted schedule status |
 | GET /api/targets/{id}/remediations/{occurrence}?after=0 | Inspect resolution and reopening history |
 | POST /api/targets/{id}/schedule/pause | Pause the schedule and fence in-flight publication |
 | POST /api/evaluations/{id}/deliveries | Queue delivery to named, configured destinations with JSON `{"destinations":["security"]}` |
 | GET /api/evaluations/{id}/deliveries | Inspect persisted per-destination delivery outcomes |
 
-Importing selects the inventory for future assessments. Use the CLI or
-authenticated API to assert deployment context, bind local executables,
-change schedules and routes, or queue notifications. Optional identity
-gateways protect API access. [Organization deployment](organization-deployment.md) · [OIDC gateway](oidc-gateway.md)
+Importing selects the inventory for future assessments. Use the CLI to
+assert deployment context, bind local executables, configure credentials
+or run delivery workers. The dashboard supports owner assignment,
+recurring schedules, worker permissions, owner routing, inventory and
+findings pagination, remediation and exception history, and named
+notification queues.
+For organization boundaries and OIDC deployment instructions, see [organization deployment](organization-deployment.md) and [OIDC gateway](oidc-gateway.md).
 
 ## Reproduce the constrained SQLite deployment
 
@@ -308,13 +384,40 @@ Use the same account and registration name used during installation. Stop the da
 
 ### Manage provider permissions and notification routes
 
-Use the authenticated profile API or the `ase profile` commands to change
-provider permissions and notification routes. The worker permission applies to previously configured local
+Open **Configuration** for worker provider permission and **Notifications**
+for owner routing in the authenticated dashboard. The worker permission
+applies to previously configured local
 executables. Enabling it verifies their SHA-256 pins and the configured
 Grype cache. The worker rechecks pins before launching a provider.
 Run `ase provider install` and bind its verified output from the local CLI
-to change an executable. Configure credential references and approved
-destination hosts in the operator-owned profile.
+to change an executable. Use **Integrations** to enroll a GitHub, GitLab,
+Bitbucket or Azure DevOps repository, or to add a named Slack destination
+using an existing `ASE_SLACK_WEBHOOK_*` environment variable reference.
+Supply the webhook URL through the worker's secret manager or environment.
+Private repository tokens, allowed source scopes, worker lookup permissions,
+and other credential and destination settings remain in administrator-managed
+deployment configuration. Repository enrollment and Slack destination
+configuration take effect through future worker runs with their required
+permissions.
+
+To allow dashboard issuance of read-only project API credentials, add this
+setting to the writable deployment profile once.
+
+```toml
+[project_api]
+enabled = true
+```
+
+In **Configuration**, choose the projects and create a credential. Store the
+new token in a credential manager while the page displays it. The browser
+generates the token and submits only its SHA-256 digest through the audited
+profile editor. The API reads the active profile on authentication, so
+revocation applies to subsequent requests. Restrict the profile and its
+directory to the service accounts and administrators that need them. Use
+mode `0600` for a profile used by a single Linux or macOS service account,
+or restrict the file ACL on Windows. Preserve those permissions on backup
+copies. Instance credentials and externally provisioned project accounts
+continue to use the existing service configuration.
 
 ```sh
 ase --config monitor.toml profile show

@@ -18,6 +18,8 @@ pub struct OwnerRoute {
     pub p0: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub grype_summary: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub verified_remediation: Vec<String>,
 }
 
 impl OwnerRoute {
@@ -42,6 +44,7 @@ pub struct Config {
     pub notification_routes: NotificationRoutes,
     pub business_risk: Vec<crate::risk_policy::Activation>,
     pub remediation_sla: Option<RemediationSla>,
+    pub(crate) project_api: crate::project_access::ManagedAccounts,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +115,7 @@ impl Config {
                 anyhow::anyhow!("invalid configuration")
             }
         })?;
+        config.project_api.validate()?;
         if let Some(sla) = &config.remediation_sla {
             ensure!(
                 !sla.version.trim().is_empty()
@@ -177,7 +181,7 @@ impl Config {
             }
         }
         for destination in config.notifications.values() {
-            destination.dashboard_base()?;
+            destination.validate_dashboard_base()?;
         }
         for (owner, route) in &config.notification_routes {
             ensure!(
@@ -189,6 +193,7 @@ impl Config {
                 .iter()
                 .chain(&route.p1)
                 .chain(&route.grype_summary)
+                .chain(&route.verified_remediation)
                 .map(String::as_str)
                 .collect();
             ensure!(

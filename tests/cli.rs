@@ -654,6 +654,86 @@ fn imports_spdx_with_provenance_and_reexports_its_exact_bytes() {
 }
 
 #[test]
+#[ignore = "requires verified local Grype and a preseeded catalog"]
+fn grype_evaluates_affected_and_patched_spdx_subjects() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    let provider = std::env::var("ASE_TEST_GRYPE_EXE").unwrap();
+    let digest = std::env::var("ASE_TEST_GRYPE_SHA256").unwrap();
+    let cache = std::env::var("ASE_TEST_GRYPE_CACHE").unwrap();
+    let advisory = "GHSA-35jh-r3h4-6jhm";
+    json_output(run(dir, &["add", "fixture:spdx-grype"]));
+    for (version, affected) in [("4.17.20", true), ("4.17.21", false)] {
+        let bytes = serde_json::to_vec(&spdx_fixture("lodash", version)).unwrap();
+        fs::write(dir.join("fixture.spdx.json"), &bytes).unwrap();
+        let purl = format!("pkg:npm/lodash@{version}");
+        let snapshot = json_output(run(
+            dir,
+            &[
+                "import",
+                "fixture.spdx.json",
+                "--target",
+                "1",
+                "--context",
+                "declared",
+            ],
+        ));
+        let scan = json_output(run(
+            dir,
+            &[
+                "scan",
+                "--target",
+                "1",
+                "--provider",
+                "grype",
+                "--trusted-provider-data",
+                "--grype",
+                &provider,
+                "--grype-sha256",
+                &digest,
+                "--grype-db-cache",
+                &cache,
+            ],
+        ));
+        let report = &scan["report"];
+        assert_eq!(report["snapshot_id"], snapshot["id"]);
+        assert_eq!(report["inventory_provenance"]["context"], "declared");
+        assert_eq!(
+            report["provider_report"]["coverage"]["inventory_components"],
+            1
+        );
+        assert_eq!(
+            report["provider_report"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| {
+                    finding["vulnerability"]["id"] == advisory
+                        && finding["artifact"]["purl"] == purl
+                }),
+            affected
+        );
+        let evaluation = json_output(run(
+            dir,
+            &["evaluate", "--target", "1", "--provider", "grype"],
+        ));
+        assert!(evaluation["evaluation_id"].as_i64().unwrap() > 0);
+        let lifecycle = json_output(run(dir, &["lifecycle", "--target", "1"]));
+        assert_eq!(
+            lifecycle["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| { row["advisory_id"] == advisory && row["purl"] == purl }),
+            affected
+        );
+        let raw = run(dir, &["inventory", "--target", "1", "--raw"]);
+        assert!(raw.status.success());
+        assert_eq!(raw.stdout, bytes);
+    }
+}
+
+#[test]
 fn requires_advisory_consent_and_distinguishes_empty_lifecycle() {
     let temporary = tempdir().unwrap();
     let dir = temporary.path();
@@ -2071,7 +2151,7 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .append(true)
         .open(dir.join("profile.toml"))
         .unwrap();
-    writeln!(file, "\n# Keep the operator's note\n[notifications.release]\nprovider='webhook'\nendpoint_env='ASE_UNUSED_TEST_DESTINATION'\nallowed_host='example.org'").unwrap();
+    writeln!(file, "\n# Keep the operator's note\n[notifications.release]\nprovider='webhook'\nendpoint_env='ASE_UNUSED_TEST_DESTINATION'\nallowed_host='example.org'\n[project_api]\nenabled=true").unwrap();
     drop(file);
     let provider = dir.join("provider-fixture");
     fs::write(&provider, b"pinned test fixture").unwrap();
@@ -2134,10 +2214,12 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     let home = client.get(url).send().await.unwrap();
     assert_eq!(home.status(), 200);
     assert!(home.headers().contains_key("content-security-policy"));
-    let dashboard = home.text().await.unwrap();
-    assert!(dashboard.contains("Monitoring dashboard"));
-    assert!(!dashboard.contains("API token"));
-    assert!(!dashboard.contains("id=\"login\""));
+    assert!(
+        home.text()
+            .await
+            .unwrap()
+            .contains("A.S.E. Security Console")
+    );
     let risk = format!("{url}/api/risk/simulate");
     let risk_input =
         json!({"signals":{"kev":true},"context":{},"policy":{"version":"review-1","rules":[]}});
@@ -2426,6 +2508,103 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .unwrap();
     assert_eq!(registered["owner"], "platform");
     let registered_id = registered["id"].as_i64().unwrap();
+    let managed = format!("ase-project-{}", "e".repeat(64));
+    let digest = hex::encode(Sha256::digest(&managed));
+    let issue = |sha256: &str| {
+        json!({"revision":current["revision"],"change":{
+            "action":"create_project_credential","name":"project-review","sha256":sha256,
+            "targets":[registered_id]
+        }})
+    };
+    assert_eq!(
+        request(issue(&hex::encode(Sha256::digest(token))))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let credentials: Value = request(issue(&digest))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!credentials.to_string().contains(&digest));
+    for (endpoint, expected) in [
+        (format!("targets/{registered_id}/inventory"), 200),
+        (format!("targets/{target}/inventory"), 403),
+        ("access".into(), 403),
+    ] {
+        let response = client
+            .get(format!("{url}/api/{endpoint}"))
+            .bearer_auth(&managed)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let session = format!("{url}/api/session");
+        for (mode, expected) in [(0o666, 401), (0o600, 200)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                client
+                    .get(&session)
+                    .bearer_auth(&managed)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                expected
+            );
+        }
+    }
+    for endpoint in ["access", "system-integrations", "audit"] {
+        let body = client
+            .get(format!("{url}/api/{endpoint}"))
+            .bearer_auth(auditor)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!body.contains(&digest));
+        assert!(!body.contains(&managed));
+    }
+    assert_eq!(
+        request(json!({"revision":credentials["revision"],"change":{
+            "action":"revoke_project_credential","name":"project-review"
+        }}))
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{url}/api/session"))
+            .bearer_auth(&managed)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        project_get("session".into()).send().await.unwrap().status(),
+        200
+    );
     let restricted = client
         .get(format!("{registration}/{registered_id}/inventory"))
         .bearer_auth(project_token)
@@ -2592,18 +2771,18 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["database"]["migration_ledger"], "current");
-    let public_targets = format!("{url}/view-api/targets");
+    let view_targets = format!("{url}/view-api/targets");
     assert_eq!(
-        client.get(&public_targets).send().await.unwrap().status(),
-        200
+        client.get(&view_targets).send().await.unwrap().status(),
+        401
     );
     assert_eq!(
-        client.post(&public_targets).send().await.unwrap().status(),
+        client.post(&view_targets).send().await.unwrap().status(),
         405
     );
     assert_eq!(
         client
-            .get(&public_targets)
+            .get(&view_targets)
             .header("Host", "foreign.example")
             .send()
             .await
@@ -2622,8 +2801,19 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
             404
         );
     }
+    assert_eq!(
+        client
+            .get(&view_targets)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
     let view_inventory = client
         .get(format!("{url}/view-api/targets/{target}/inventory"))
+        .bearer_auth(project_token)
         .send()
         .await
         .unwrap()
@@ -2771,7 +2961,6 @@ async fn correlates_pinned_osv_and_grype_snapshots_offline() -> anyhow::Result<(
         .bind(serde_json::to_vec(&captured["evaluation"]["report"])?)
         .execute(&pool)
         .await?;
-    pool.close().await;
     let result = json_output(run(root, &["correlate", "--target", "1"]));
     assert_eq!(result["status"], "compared");
     assert_eq!(result["coverage"]["osv"]["report"]["package_queries"], 2);
@@ -2791,6 +2980,27 @@ async fn correlates_pinned_osv_and_grype_snapshots_offline() -> anyhow::Result<(
             "finding_indexes":{"grype":[0],"osv":[0,1]}
         }])
     );
+
+    let mut repeated = captured["grype"].clone();
+    let provider = &mut repeated["provider_report"];
+    provider["database"]["built"] = json!(chrono::Utc::now().to_rfc3339());
+    provider["coverage"]["provider_matches"] = json!(2);
+    let findings = provider["findings"].as_array_mut().unwrap();
+    let mut second = findings[0].clone();
+    findings[0]["artifact"]["locations"] = json!([{"path":"one/Cargo.lock"}]);
+    second["artifact"]["locations"] = json!([{"path":"two/Cargo.lock"}]);
+    findings.push(second);
+    sqlx::query("UPDATE provider_scans SET report=? WHERE provider='grype'")
+        .bind(serde_json::to_vec(&repeated)?)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    let evaluation = json_output(run(
+        root,
+        &["evaluate", "--target", "1", "--provider", "grype"],
+    ));
+    assert_eq!(evaluation["report"]["tracked_matches"], 1);
+    assert_eq!(evaluation["report"]["rollback_candidates"], 1);
     Ok(())
 }
 

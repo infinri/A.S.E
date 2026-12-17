@@ -15,7 +15,7 @@ A.S.E. records a function call for an exact deployed application, library releas
 | RubyGems | rack 2.2.8 / 2.2.8.1 | Rack::MediaType.type | MRI TracePoint for the installed gem verified against its archive |
 | Maven | jackson-databind 2.22.1 / 2.22.2 | See the signed attribution and exact JVM descriptors | [Signed Java qualification](go-reachability.md#independent-java-attribution) |
 
-Qualification covers the listed artifacts and analysis modes. Sampling can miss a call. Main-thread traces do not cover background work. Native symbol stripping and inlining can prevent resolution. Runtime evidence with an empty path stays unknown or unsupported. A function called on a patched release retains its function outcome and patched attribution. The affected-release policy excludes that receipt.
+Qualification covers the listed artifacts and analysis modes. Sampling can miss a call. Main-thread traces do not cover background work. Native symbol stripping and inlining can prevent resolution. Runtime evidence with an empty path stays unknown or unsupported. If an advisory provider reports an exact release as affected and the signed attribution identifies it as patched, the assessment preserves the receipt and reports an applicability conflict. The call on the patched release supplies no reachability promotion, and the provider finding remains available for review.
 
 ## Collect and verify
 

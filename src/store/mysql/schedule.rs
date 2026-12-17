@@ -111,6 +111,15 @@ impl MysqlInventory {
         now: i64,
         succeeded: bool,
     ) -> Result<bool> {
+        Self::finish_evaluation_using(&self.pool, lease, now, succeeded).await
+    }
+
+    pub(super) async fn finish_evaluation_using<'a>(
+        executor: impl sqlx::Executor<'a, Database = sqlx::MySql>,
+        lease: &EvaluationLease,
+        now: i64,
+        succeeded: bool,
+    ) -> Result<bool> {
         validate_timestamp(now)?;
         // InnoDB applies these assignments in order. Derive the backoff
         // from the old failure count before updating that count.
@@ -140,7 +149,7 @@ impl MysqlInventory {
         .bind(lease.expires_at)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(changed.rows_affected() == 1)
     }

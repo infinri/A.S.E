@@ -150,18 +150,18 @@ def capture(binary, output, baseline, dashboard, with_history=True):
                 assert "First comparable assessment for this project." in change
             assert "5 critical security advisories across 4 identified software packages." in blocks[4]["text"]["text"]
             assert blocks[5]["text"]["text"] == (
-                "*Recommended action*\nAsk your developer or technology provider to review critical findings and apply applicable updates."
+                "*Recommended action*\nConfirm whether the affected software is used in production and have your technology team review applicable updates."
             )
             links = {label: parse_qs(urlsplit(url).query)
                      for url, label in re.findall(r"<([^<>|]+)\|([^<>|]+)>", blocks[6]["text"]["text"])}
-            exact = {"target": ["1"], "evaluation": [str(evaluation)]}
+            exact = parse_qs(urlsplit(dashboard).query) | {"target": ["1"], "evaluation": [str(evaluation)]}
             assert links == {
-                "Review critical findings": exact | {"critical": ["1"]},
+                "Review critical findings": exact | {"critical": ["1"], "review": ["1"]},
                 "View technical report": exact,
             }
             fallback = payload["text"]
             assert all(label in fallback for label in links)
-            assert "Your live systems may be affected if" in fallback
+            assert "Production exposure requires deployment evidence." in fallback
             assert all(label not in json.dumps(payload) for label in ("Evaluation #", "Scan #"))
             for technical_detail in ("vendor/", "composer.lock", "CVE-", "Reported fix"):
                 assert technical_detail not in json.dumps(payload)

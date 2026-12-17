@@ -1,8 +1,15 @@
 # Set up Syft and Grype
 
 Syft discovers software in trusted local directories and OCI archives.
-Grype scans a stored CycloneDX inventory using a preseeded local advisory
-database. Configure each provider once and reuse the settings across targets.
+Grype scans a stored CycloneDX or SPDX 2.3 JSON inventory using a preseeded
+local advisory database. A.S.E. passes the original SBOM bytes to Grype.
+Verified distribution remediation still requires CycloneDX deployment evidence.
+Configure each provider once and reuse the settings across targets.
+
+On memory-constrained workers, setting `syft_memory_limit_mib = 512` under
+`[providers]` gives configured local Syft discovery a soft Go runtime memory
+target. Use a container or service cgroup for hard resource limits and
+qualify representative inputs. [Deployment benchmark](deployment-feasibility-2026-12.md#syft-memory-tuning)
 
 ## Install a pinned release
 

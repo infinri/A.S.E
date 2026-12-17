@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     grype, grype_remediation,
-    inventory::{comparison_version, parse_cyclonedx, registry_name},
+    inventory::{comparison_version, parse_inventory, registry_name},
     store::advisory::AdvisoryStore,
 };
 
@@ -36,23 +36,33 @@ pub async fn build(store: AdvisoryStore<'_>, target: i64, query: &Selection) -> 
         plan["reason"] = json!("catalog_date_unconfirmed");
         return Ok(plan);
     }
-    let inventory = parse_cyclonedx(&store.inventory_for_snapshot(scan.snapshot_id).await?)?;
-    if !inventory
-        .components
-        .iter()
-        .any(|c| c.purl.as_ref() == Some(&query.purl))
-    {
+    let inventory = parse_inventory(&store.inventory_for_snapshot(scan.snapshot_id).await?)?;
+    if !grype::inventory_packages(&inventory).any(|c| c.purl.as_ref() == Some(&query.purl)) {
         plan["reason"] = json!("package_not_in_snapshot");
         return Ok(plan);
     }
     if let Some(finding) = report.unique_finding(&query.advisory, &query.purl)
         && let Some((fixed, rule)) = renovate_rule(finding)
     {
+        let conflict = crate::correlation::remediation_conflict(
+            store,
+            target,
+            scan.id,
+            &query.purl,
+            &query.advisory,
+        )
+        .await?;
         let selected = store.latest_scan(target, Some(grype::NAME)).await?;
         ensure!(
             selected.is_some_and(|latest| latest.id == scan.id && latest.is_current()),
             "Grype evidence changed while preparing the plan; rerun remediation-plan"
         );
+        if let Some(conflict) = conflict {
+            plan["reason"] = json!("conflicting_provider_evidence");
+            plan["action"] = json!(crate::correlation::REVIEW_PROVIDER_CONFLICT);
+            plan["conflict"] = conflict;
+            return Ok(plan);
+        }
         plan["status"] = json!("candidate_for_review");
         plan["fixed_version"] = json!(fixed);
         plan["renovate_package_rule"] = rule;

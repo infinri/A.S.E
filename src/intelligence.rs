@@ -219,6 +219,7 @@ async fn fetch_epss(client: &Client, cves: &[&str]) -> (SourceStatus, BTreeMap<S
         ));
     }
     let limit = EPSS_BATCH_SIZE.to_string();
+    let mut validated_batches = 0;
     for batch in cves[..lookup_count].chunks(EPSS_BATCH_SIZE) {
         let query = batch.join(",");
         let request = client
@@ -227,13 +228,29 @@ async fn fetch_epss(client: &Client, cves: &[&str]) -> (SourceStatus, BTreeMap<S
         let reply: Result<EpssReply> = read_json(request, MAX_EPSS_BYTES).await;
         match reply.and_then(|reply| check_epss(reply, batch)) {
             Ok(batch_scores) => {
-                status.covered_cves += batch.len();
+                validated_batches += 1;
+                if batch_scores.len() < batch.len() {
+                    status.issues.push(format!(
+                        "FIRST EPSS did not publish scores for {} requested CVEs in a batch",
+                        batch.len() - batch_scores.len()
+                    ));
+                }
                 scores.extend(batch_scores);
             }
             Err(error) => status.issues.push(error.to_string()),
         }
     }
+    finish_epss(&mut status, validated_batches, &scores);
+    (status, scores)
+}
+
+fn finish_epss(
+    status: &mut SourceStatus,
+    validated_batches: usize,
+    scores: &BTreeMap<String, EpssScore>,
+) {
     status.checked_at_unix_seconds = unix_seconds();
+    status.covered_cves = scores.len();
     status.matched_cves = scores.len();
     status.published_dates = scores
         .values()
@@ -241,12 +258,13 @@ async fn fetch_epss(client: &Client, cves: &[&str]) -> (SourceStatus, BTreeMap<S
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    status.state = match status.covered_cves {
-        0 => SourceState::Unavailable,
-        covered if covered == status.requested_cves => SourceState::Available,
-        _ => SourceState::Partial,
+    status.state = if validated_batches == 0 {
+        SourceState::Unavailable
+    } else if status.covered_cves == status.requested_cves {
+        SourceState::Available
+    } else {
+        SourceState::Partial
     };
-    (status, scores)
 }
 
 fn check_epss(reply: EpssReply, requested: &[&str]) -> Result<BTreeMap<String, EpssScore>> {
@@ -453,6 +471,36 @@ mod tests {
         let mut paginated = epss_reply("0.25");
         paginated.total += 1;
         assert!(check_epss(paginated, &[KNOWN, ABSENT]).is_err());
+    }
+
+    #[test]
+    fn missing_epss_scores_remain_partial_and_missing_batches_remain_unavailable() -> Result<()> {
+        let scores = check_epss(epss_reply("0.25"), &[KNOWN, ABSENT])?;
+        let mut status = SourceStatus {
+            requested_cves: 2,
+            ..SourceStatus::default()
+        };
+        finish_epss(&mut status, 1, &scores);
+        assert_eq!(status.covered_cves, 1);
+        assert_eq!(status.state, SourceState::Partial);
+        let signals = merge_signals(
+            &[KNOWN, ABSENT],
+            Ok(check_kev(catalog(), KEV_URL)?),
+            Some(48),
+            status,
+            scores,
+        );
+        assert_eq!(signals.for_cve(KNOWN).epss, None);
+        assert_eq!(signals.for_cve(ABSENT).epss, Some(0.25));
+        let mut status = SourceStatus {
+            requested_cves: 2,
+            ..SourceStatus::default()
+        };
+        finish_epss(&mut status, 1, &BTreeMap::new());
+        assert_eq!(status.state, SourceState::Partial);
+        finish_epss(&mut status, 0, &BTreeMap::new());
+        assert_eq!(status.state, SourceState::Unavailable);
+        Ok(())
     }
 
     #[test]

@@ -151,7 +151,7 @@ fn source_client(source: &str) -> Result<Client> {
     if let Some(token) = std::env::var_os("ASE_SOURCE_BEARER_TOKEN") {
         ensure!(
             scope_matches(source),
-            "set ASE_SOURCE_SCOPE to the exact requested source before using its bearer token"
+            "include the exact requested source in ASE_SOURCE_SCOPE before using its bearer token"
         );
         let token = token.to_str().context("source token must be ASCII")?;
         ensure!(
@@ -175,7 +175,58 @@ fn source_client(source: &str) -> Result<Client> {
 }
 
 fn scope_matches(source: &str) -> bool {
-    std::env::var("ASE_SOURCE_SCOPE").is_ok_and(|s| s == source)
+    std::env::var("ASE_SOURCE_SCOPE").is_ok_and(|scope| source_in_scope(&scope, source))
+}
+
+fn source_in_scope(scope: &str, source: &str) -> bool {
+    if !scope.contains(',') || !scope.starts_with("github:") {
+        return scope == source;
+    }
+    let Some(requested) = source.strip_prefix("github:") else {
+        return false;
+    };
+    scope
+        .split(',')
+        .map(str::trim)
+        .try_fold(false, |matched, entry| {
+            let repository = entry.strip_prefix("github:").unwrap_or(entry);
+            let (owner, name) = repository.split_once('/')?;
+            (segment(owner) && segment(name)).then_some(matched || repository == requested)
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+#[test]
+fn github_scope_authorizes_only_listed_repositories() {
+    let scope = "github:example/one, example/two, github:example/three";
+    for source in [
+        "github:example/one",
+        "github:example/two",
+        "github:example/three",
+    ] {
+        assert!(source_in_scope(scope, source));
+    }
+    for source in [
+        "github:example",
+        "github:example/two-extra",
+        "git+https://github.com/example/two.git",
+    ] {
+        assert!(!source_in_scope(scope, source));
+    }
+    for invalid in [
+        "github:example/one,",
+        "github:example/one, example/*",
+        "github:example/one, gitlab:example/two",
+    ] {
+        assert!(!source_in_scope(invalid, "github:example/one"));
+    }
+    assert!(source_in_scope("github:example", "github:example"));
+    assert!(source_in_scope("github:example/one", "github:example/one"));
+    assert!(source_in_scope(
+        "container:registry.example/repo:tag",
+        "container:registry.example/repo:tag"
+    ));
 }
 
 pub(crate) fn is_remote_source(source: &str) -> bool {
@@ -248,7 +299,7 @@ pub(crate) async fn repository_inventory(
     )?;
     ensure!(
         scope_matches(&registered),
-        "set ASE_SOURCE_SCOPE to the exact repository before Git acquisition"
+        "include the exact repository in ASE_SOURCE_SCOPE before Git acquisition"
     );
     Ok((
         git::inventory(&client, &git_url, providers).await?,

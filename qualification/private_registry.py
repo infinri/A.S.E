@@ -31,7 +31,10 @@ def qualify(binary, root, config, syft=None):
     csr = root / "server.csr"
     server_key = root / "server.key"
     ext = root / "extensions.cnf"
-    ext.write_text("subjectAltName=IP:127.0.0.1,DNS:gitlab.com,DNS:api.github.com,DNS:api.bitbucket.org,DNS:dev.azure.com\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
+    storage_host = "dgpproduction.blob.core.windows.net"
+    ext.write_text("subjectAltName=IP:127.0.0.1,DNS:gitlab.com,DNS:api.github.com,"
+                   f"DNS:api.bitbucket.org,DNS:dev.azure.com,DNS:{storage_host}\n"
+                   "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
     def openssl(*args):
         subprocess.run(["openssl", *args], check=True, capture_output=True)
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key,
@@ -64,15 +67,45 @@ def qualify(binary, root, config, syft=None):
               f"{prefix}/tags/list?n=100&last=stable": encode({"name": "team/example", "tags": []})}
     token = secrets.token_urlsafe(32)
     requests = []
+    github = "/repos/team/example/dependency-graph/sbom"
+    poll = github + "/fetch-report/4bab1a7e-da63-4828-9488-44e0e01a7c1b"
+    download = "/fixture.spdx.json?sig=synthetic"
+    spdx = encode({"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
+                   "name": "fixture", "documentNamespace": "https://example.org/fixture",
+                   "creationInfo": {"created": "2026-01-01T00:00:00Z", "creators": ["Tool: fixture"]}})
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
+        def reply(self, status, body=b"", **headers):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            for header, value in headers.items():
+                self.send_header(header, value)
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
             requests.append(self.path)
+            if self.headers.get("Host") == storage_host and self.path == download:
+                if self.headers.get("Authorization") is not None:
+                    self.send_error(401)
+                else:
+                    self.reply(200, spdx)
+                return
             if self.headers.get("Authorization") != "Bearer " + token:
                 self.send_error(401)
+                return
+            if self.path in {github + "/generate-report", poll}:
+                if self.headers.get("X-GitHub-Api-Version") != "2026-03-10":
+                    self.send_error(400)
+                elif self.path.endswith("/generate-report"):
+                    self.reply(201, encode({"sbom_url": "https://api.github.com" + poll}))
+                elif requests.count(poll) == 1:
+                    self.reply(202, **{"Retry-After": "1"})
+                else:
+                    self.reply(302, Location=f"https://{storage_host}{download}")
                 return
             if self.path not in routes:
                 self.send_error(404)
@@ -83,10 +116,7 @@ def qualify(binary, root, config, syft=None):
                 self.send_header("Location", "/unexpected-redirect")
                 self.end_headers()
                 return
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.reply(200, body)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -197,7 +227,7 @@ def qualify(binary, root, config, syft=None):
             config = previous_config
         # A local CONNECT fixture terminates TLS for the documented cloud API names.
         # It never connects to an upstream service.
-        hosts = {"api.github.com", "gitlab.com", "api.bitbucket.org", "dev.azure.com"}
+        hosts = {"api.github.com", "gitlab.com", "api.bitbucket.org", "dev.azure.com", storage_host}
         class Proxy(StreamRequestHandler):
             def handle(self):
                 request = self.rfile.readline().decode().split()
@@ -211,10 +241,6 @@ def qualify(binary, root, config, syft=None):
 
         routes.update({
             "/orgs/team/repos?type=all&sort=full_name&per_page=100&page=1": encode([{"full_name": "team/example"}]),
-            "/repos/team/example/dependency-graph/sbom": encode({"sbom": {
-                "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
-                "name": "fixture", "documentNamespace": "https://example.org/fixture",
-                "creationInfo": {"created": "2026-01-01T00:00:00Z", "creators": ["Tool: fixture"]}}}),
             "/api/v4/projects/team%2Fexample/repository/files/sbom.json/raw?ref=HEAD": raw,
             "/2.0/repositories/team/example?fields=mainbranch.name": encode({"mainbranch": {"name": "main"}}),
             "/2.0/repositories/team/example/src/main/sbom.json": raw,
@@ -252,6 +278,8 @@ def qualify(binary, root, config, syft=None):
                 env["ASE_SOURCE_SCOPE"] = registered["source"]
                 snap = run("discover", "--target", str(registered["id"]), "--allow-source-lookup")
                 assert snap["provenance"]["origin"] == "import" and snap["provenance"]["context"] == "declared"
+            github_requests = [request for request in requests if request.startswith(github) or request == download]
+            assert github_requests == [github + "/generate-report", poll, poll, download], github_requests
             proxy.shutdown()
         server.shutdown()
     print("Verified scoped bearer transport, cursor, worker permissions, scheduled OCI acquisition, "

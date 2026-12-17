@@ -48,8 +48,10 @@ impl AdvisoryProvider for ScriptedMatcher {
                 id: finding.id.clone(),
                 aliases: vec!["GO-2025-1000".to_owned()],
                 modified: finding.modified.clone(),
+                published: None,
                 withdrawn: None,
                 severity: vec![],
+                package_severity: Default::default(),
                 published_fixes: Default::default(),
             })
             .collect())
@@ -57,6 +59,69 @@ impl AdvisoryProvider for ScriptedMatcher {
 }
 
 const INVENTORY: &[u8] = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[{"type":"library","name":"demo","version":"1.0.0","purl":"pkg:npm/demo@1.0.0"}]}"#;
+
+#[tokio::test]
+async fn grype_unavailability_does_not_block_the_osv_evaluation() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let backing = Store::open(&directory.path().join("audit.db")).await?;
+    let target = backing
+        .add_target("app", "test:unavailable-grype", None)
+        .await?
+        .id;
+    let store = AdvisoryStore::from(&backing);
+    store
+        .import_inventory(
+            target,
+            INVENTORY,
+            1,
+            InventoryOrigin::Import,
+            InventoryContext::Declared,
+        )
+        .await?;
+    let provider = ScriptedMatcher(Cell::new(1));
+    let matched = scan::match_osv(store, target, &provider, None).await?;
+    store
+        .set_schedule(
+            target,
+            300,
+            crate::runtime::unix_seconds()?,
+            None,
+            ScheduledActions {
+                evaluate_osv: true,
+                scan_grype: true,
+                refresh_inventory: false,
+            },
+        )
+        .await?;
+    let permissions = WorkerPermissions {
+        allow_advisory_lookup: true,
+        allow_provider_upload: false,
+        trusted_local_providers: true,
+        refresh_source: None,
+    };
+    let config = Config::parse(b"", std::path::Path::new("test.toml"))?;
+    let result = run_due(store, 1, &permissions, &provider, &config).await?;
+    let attempt = &result.attempts[0];
+    assert_eq!(attempt.status, "retry_scheduled");
+    assert!(
+        attempt
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Grype scan failed")
+    );
+    let evaluation = attempt.evaluation_id.expect("OSV evaluation must publish");
+    assert_eq!(
+        store
+            .evaluation_generation(matched.scan_id.unwrap())
+            .await?,
+        evaluation
+    );
+    assert!(attempt.grype_evaluation_id.is_none());
+    assert_eq!(provider.0.get(), 2, "OSV reuses the saved match");
+    Ok(())
+}
+
 #[test]
 fn repeated_syft_capture_only_ignores_document_serial_and_timestamp() -> Result<()> {
     let first: serde_json::Value = serde_json::from_slice(INVENTORY)?;
@@ -119,9 +184,25 @@ async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Re
         .publish_refresh(&lease, None, INVENTORY, 1, InventoryOrigin::Syft)
         .await?;
     let generation = store.selection_generation(target).await?.unwrap();
+    let report = serde_json::to_vec(&serde_json::json!({
+        "status": "provider_report",
+        "provider_report": {
+            "provider": "grype", "provider_version": "fixture",
+            "database": {"schema_version": "6", "built": "2026-01-01T00:00:00Z"},
+            "coverage": {"inventory_components": 1, "provider_matches": 1, "provider_ignored_matches": 0},
+            "findings": [{
+                "vulnerability": {"id": "CVE-2026-99999", "namespace": "fixture",
+                    "severity": "High", "fix": {"state": "unknown"}},
+                "artifact": {"name": "example", "version": "1.0.0", "type": "npm",
+                    "purl": "pkg:npm/example@1.0.0"},
+                "match_types": ["exact-direct-match"]
+            }]
+        }
+    }))?;
     let first = store
-        .publish_grype(&snapshot, None, b"{}", &lease, generation)
+        .publish_grype(&snapshot, None, &report, &lease, generation)
         .await?;
+    assert_eq!(store.current_grype_evaluation(first, generation).await?, 0);
     assert!(
         store
             .publish_grype(&snapshot, None, b"{}", &lease, generation)
@@ -199,6 +280,12 @@ async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Re
             .is_err()
     );
     assert_eq!(store.evaluation_generation(first).await?, 0);
+    assert!(
+        store
+            .current_grype_evaluation(first, generation)
+            .await
+            .is_err()
+    );
     evaluating.grype_selection_generation = current;
     let evaluation = store
         .record_evaluation(target, &scan, 0, b"{}", evidence(), Some(&evaluating))
@@ -207,6 +294,46 @@ async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Re
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0].destination, "security");
     assert_eq!(deliveries[0].urgent_priority, None);
+    let exact = store.grype_evidence(target, evaluation).await?.unwrap();
+    assert_eq!(exact.scan_id, first);
+    assert_eq!(exact.observation_id, snapshot.provenance.id);
+    assert!(exact.evaluated_at >= start);
+    assert!(
+        store
+            .grype_evidence(target + 1, evaluation)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .prior_osv_assessment(exact.observation_id, evaluation)
+            .await?
+            .is_none()
+    );
+    let current_generation = current.unwrap();
+    store.record_scan(&reselected, "OSV", b"{}").await?;
+    assert_eq!(
+        store
+            .current_grype_evaluation(first, current_generation)
+            .await?,
+        evaluation
+    );
+    let replacement = store
+        .publish_grype(&reselected, Some(first), b"{}", &lease, current_generation)
+        .await?;
+    assert!(
+        store
+            .current_grype_evaluation(first, current_generation)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .current_grype_evaluation(replacement, current_generation)
+            .await?,
+        0
+    );
+    assert_eq!(store.evaluation_generation(first).await?, evaluation);
     assert!(store.pause_evaluation_schedule(target).await?);
     assert!(
         store
@@ -216,7 +343,13 @@ async fn exercise_local_publication(store: AdvisoryStore<'_>, target: i64) -> Re
     );
     assert!(
         store
-            .publish_grype(&reselected, Some(first), b"{}", &lease, current.unwrap())
+            .publish_grype(
+                &reselected,
+                Some(replacement),
+                b"{}",
+                &lease,
+                current_generation
+            )
             .await
             .is_err()
     );
@@ -782,6 +915,20 @@ async fn exercise_rematch(store: AdvisoryStore<'_>, snapshot: Snapshot) -> Resul
     let first = first.attempts[0].scan_id.unwrap();
     let before = evaluation::lifecycle(store, target, 0, 10, true).await?;
     assert_eq!(before["occurrences"], serde_json::json!([]));
+    let completed = store.evaluation_schedule(target).await?.unwrap();
+    assert!(completed.lease_expires_at.is_none());
+    assert_eq!(completed.last_finished_at, completed.last_succeeded_at);
+    assert_eq!(
+        completed.next_due_at,
+        completed.last_succeeded_at.unwrap() + 300
+    );
+    assert!(
+        run_due(store, 1, &permissions(true), &provider, &config)
+            .await?
+            .attempts
+            .is_empty()
+    );
+    assert_eq!(provider.0.get(), 1);
 
     authorize().await?;
     let updated = run_due(store, 1, &permissions(true), &provider, &config).await?;

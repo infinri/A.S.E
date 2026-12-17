@@ -39,6 +39,8 @@ services:
         condition: service_completed_successfully
     network_mode: host
     restart: unless-stopped
+    environment:
+      ASE_BROWSER_AUTH_DB: /state/browser-auth.db
     secrets: [operator_token]
     entrypoint: ["/bin/sh", "-ec"]
     command:

@@ -75,6 +75,8 @@ pub struct EvaluationSchedule {
 pub struct EvaluationLease {
     #[sqlx(skip)]
     pub grype_selection_generation: Option<i64>,
+    #[sqlx(skip)]
+    pub(crate) finish_on_publish: bool,
     pub target_id: i64,
     pub generation: i64,
     pub expires_at: i64,
@@ -452,6 +454,15 @@ impl Store {
         now: i64,
         succeeded: bool,
     ) -> Result<bool> {
+        Self::finish_evaluation_using(&self.pool, lease, now, succeeded).await
+    }
+
+    pub(super) async fn finish_evaluation_using<'a>(
+        executor: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+        lease: &EvaluationLease,
+        now: i64,
+        succeeded: bool,
+    ) -> Result<bool> {
         validate_timestamp(now)?;
         // All expressions use the row before the update. On failure the
         // previous count is the exponent for the retry starting at 60s.
@@ -473,7 +484,7 @@ impl Store {
         .bind(lease.target_id)
         .bind(lease.generation)
         .bind(lease.expires_at)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(changed.rows_affected() == 1)
     }
@@ -500,6 +511,35 @@ impl super::advisory::AdvisoryStore<'_> {
     pub async fn selection_generation(self, target: i64) -> Result<Option<i64>> {
         with_store!(self, store, store.selection_generation(target).await)
     }
+
+    pub(crate) async fn current_grype_evaluation(self, scan: i64, generation: i64) -> Result<i64> {
+        macro_rules! lookup {
+            ($db:expr, $scan_bind:literal, $generation_bind:literal) => {
+                sqlx::query_scalar::<_, i64>(concat!(
+                    "SELECT (SELECT coalesce(max(id), 0) FROM advisory_evaluations WHERE scan_id = scan.id)
+                     FROM provider_scans AS scan
+                     JOIN inventory_heads AS head ON head.observation_id = scan.observation_id
+                     WHERE scan.id = ", $scan_bind, " AND head.selection_generation = ", $generation_bind,
+                    " AND scan.provider = 'grype' AND NOT EXISTS (
+                         SELECT 1 FROM provider_scans AS newer
+                         WHERE newer.observation_id = scan.observation_id
+                           AND newer.provider = scan.provider AND newer.id > scan.id
+                     )"
+                ))
+                .bind(scan)
+                .bind(generation)
+                .fetch_optional(&$db.pool)
+                .await?
+            };
+        }
+        match self {
+            Self::Sqlite(db) => lookup!(db, "?", "?"),
+            Self::Postgres(db) => lookup!(db, "$1", "$2"),
+            Self::Mysql(db) => lookup!(db, "?", "?"),
+        }
+        .context("inventory or Grype scan changed during catalog verification")
+    }
+
     pub async fn publish_refresh(
         self,
         lease: &EvaluationLease,

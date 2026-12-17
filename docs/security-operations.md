@@ -8,6 +8,11 @@ Keep ordinary discovery passive. Run function collectors only on trusted inputs 
 
 ## Who can access the data
 
+Dashboard users sign in with a password or the configured OIDC provider.
+Use a private authentication database per instance. Native operator,
+instance auditor, and project auditor accounts use the same scope checks
+as their API counterparts. See [dashboard account setup](rebuild/monitoring.md#use-the-dashboard-and-api).
+
 For read-only access to one standalone instance, set an independent random
 `ASE_AUDITOR_TOKEN` of 32 to 1024 visible ASCII characters before starting
 `ase serve`. The token allows authenticated GET and HEAD requests. Write

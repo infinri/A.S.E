@@ -1,9 +1,9 @@
 # Optional identity gateways for the A.S.E. API
 
-The dashboard and `/view-api/` are anonymous. The optional gateway is for
-authenticated `/api/` access. A private network or an allowlist limits who
-can reach the anonymous dashboard. A public frontend makes findings readable
-by anyone. Keep separate instances and databases for separate audiences.
+The dashboard login shell and static assets can be served before sign-in.
+Saved evidence requires authentication when a gateway or other credentials
+are configured. A credential-free loopback instance supports a read-only
+dashboard. Keep that mode behind a trusted local boundary.
 
 The optional oauth2-proxy integration delegates OIDC discovery, authorization-code login with S256 PKCE, ID-token signature and claim verification, and browser sessions to oauth2-proxy. A verified member of the configured identity-provider group reaches A.S.E. through a dedicated read-only credential. Use one A.S.E. instance and database per organization when isolation is required. Provider authentication logs identify the user. A.S.E. receives the shared gateway credential.
 
@@ -22,7 +22,7 @@ oauth2-proxy --config /etc/ase/oauth2-proxy-dashboard.cfg --alpha-config /etc/as
   --cookie-samesite=lax --cookie-expire=15m
 ```
 
-Install the [dashboard route configuration](../../integrations/oauth2-proxy-dashboard.cfg) if the same proxy serves the dashboard. It bypasses sign-in for GET and HEAD requests to the dashboard, its assets, and `/view-api/`. Protected `/api/` routes still require gateway identity or an ordinary bearer credential on a direct private connection.
+Install the [dashboard route configuration](../../integrations/oauth2-proxy-dashboard.cfg) if the same proxy serves the dashboard. It lets the browser load the login shell, static assets, and sign-in availability. API and evidence routes require a gateway session or the appropriate bearer credential on a direct private connection.
 
 Deploy an independent gateway hostname, IdP application, cookie secret and upstream credential for each organization or distinct access group. Only the TLS frontend should reach the gateway listener. Session lifetime bounds the delay before group membership is rechecked. Confirm the real tenant’s issuer, audience, group mapping, key rotation and sign-out during owner validation. [oauth2-proxy OIDC configuration](https://oauth2-proxy.github.io/oauth2-proxy/configuration/providers/openid_connect) · [header injection and alpha configuration](https://oauth2-proxy.github.io/oauth2-proxy/configuration/alpha-config/)
 
@@ -57,7 +57,7 @@ The fixture requires Python with PyJWT and cryptography, the A.S.E. binary and o
 ## Project-scoped customer API gateway
 
 Use this gateway to limit authenticated API calls to a configured set of
-target IDs. The anonymous dashboard has the read scope of its instance.
+target IDs. The signed-in dashboard uses the customer gateway's configured project scope.
 Use a separate instance and database for audiences that must have isolated
 findings.
 
@@ -119,10 +119,10 @@ legacy shared-auditor proxy is for standalone deployments. In customer mode
 authenticated API traffic uses the customer or operator gateway identity. Multiple
 organizations use independent proxy, IdP, credential and database boundaries.
 
-Set the Slack destination's `dashboard_base_url = "https://audit.example.com/"`
+Set the Slack destination's `dashboard_base_url = "https://audit.example.com/?sso=1"`
 to a dashboard address the intended Slack readers can reach. The Slack alert
 links to the critical findings and full technical report for the saved
-evaluation. Both views open anonymously.
+evaluation after sign-in. Existing links retain their evaluation, package-group, and finding selection.
 
 To qualify customer mode locally, capture the synthetic Slack payload using
 `qualification/slack_alert.py` on an isolated network where

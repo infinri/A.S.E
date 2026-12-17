@@ -9,7 +9,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::discovery::{isolated_command, run_bounded, stage_verified_provider};
-use crate::inventory::parse_cyclonedx;
+use crate::inventory::{Inventory, parse_inventory};
 
 pub const NAME: &str = "grype";
 
@@ -92,12 +92,12 @@ pub struct Vulnerability {
     pub id: String,
     pub namespace: String,
     pub severity: String,
+    pub fix: Fix,
     #[serde(default, alias = "dataSource", skip_serializing_if = "Option::is_none")]
     pub data_source: Option<String>,
-    pub fix: Fix,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Fix {
     pub state: String,
     pub versions: Option<Vec<String>>,
@@ -191,10 +191,21 @@ struct DatabaseStatus {
     valid: bool,
 }
 
-/// Scan an approved CycloneDX inventory against a trusted, preseeded Grype
+pub(crate) fn inventory_packages(
+    inventory: &Inventory,
+) -> impl Iterator<Item = &crate::inventory::Component> {
+    inventory.components.iter().chain(
+        inventory
+            .subject
+            .iter()
+            .filter(|_| inventory.format == "spdx"),
+    )
+}
+
+/// Scan an approved inventory against a trusted, preseeded Grype
 /// cache. This process uses the caller's OS permissions. Grype is configured
 /// for local operation and validates database integrity and freshness.
-pub async fn scan_cyclonedx(
+pub async fn scan_sbom(
     raw: Vec<u8>,
     provider: &Path,
     sha256: &str,
@@ -202,16 +213,20 @@ pub async fn scan_cyclonedx(
 ) -> Result<GrypeReport> {
     ensure!(
         raw.len() <= INPUT_LIMIT,
-        "CycloneDX input exceeds the Grype scan size limit"
+        "SBOM input exceeds the Grype scan size limit"
     );
     let provider = provider.to_path_buf();
     let sha256 = sha256.to_owned();
     let db_cache = db_cache.to_path_buf();
-    let (_temp, working, executable, inventory_components, cache) =
+    let (_temp, working, executable, inventory_components, cache, filename) =
         tokio::task::spawn_blocking(move || {
-            let inventory =
-                parse_cyclonedx(&raw).context("Grype requires a CycloneDX inventory")?;
-            let inventory_components = inventory.components.len();
+            let inventory = parse_inventory(&raw).context("Grype requires a supported SBOM")?;
+            let inventory_components = inventory_packages(&inventory).count();
+            let filename = if inventory.format == "spdx" {
+                "inventory.spdx.json"
+            } else {
+                "inventory.cdx.json"
+            };
             let cache = resolve_cache(&db_cache)?;
             let temp = tempfile::Builder::new()
                 .prefix("ase-grype-")
@@ -222,16 +237,22 @@ pub async fn scan_cyclonedx(
                 .canonicalize()
                 .context("resolving Grype working directory")?;
             let executable = stage_verified_provider(&provider, &sha256, &working, "grype")?;
-            fs::write(working.join("inventory.cdx.json"), raw)
-                .context("staging CycloneDX inventory")?;
+            fs::write(working.join(filename), raw).context("staging Grype inventory")?;
             fs::write(working.join("grype.yaml"), CONFIG).context("staging Grype configuration")?;
-            Ok::<_, anyhow::Error>((temp, working, executable, inventory_components, cache))
+            Ok::<_, anyhow::Error>((
+                temp,
+                working,
+                executable,
+                inventory_components,
+                cache,
+                filename,
+            ))
         })
         .await
         .context("preparing Grype scan")??;
 
     let mut source = OsString::from("sbom:");
-    source.push(working.join("inventory.cdx.json"));
+    source.push(working.join(filename));
     let mut command = isolated_command(&executable, &working);
     command
         .arg(source)
@@ -623,7 +644,7 @@ mod tests {
         let sha = std::env::var("ASE_TEST_GRYPE_SHA256")?;
         let cache = std::env::var("ASE_TEST_GRYPE_CACHE")?;
         let fixture = std::env::var("ASE_TEST_GRYPE_SBOM")?;
-        let report = scan_cyclonedx(
+        let report = scan_sbom(
             fs::read(fixture)?,
             Path::new(&executable),
             &sha,
@@ -642,7 +663,7 @@ mod tests {
                 && finding.vulnerability.namespace == "debian:distro:debian:12"
                 && finding.match_types.contains("exact-direct-match")
         }));
-        let clean = scan_cyclonedx(
+        let clean = scan_sbom(
             br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[]}"#
                 .to_vec(),
             Path::new(&executable),

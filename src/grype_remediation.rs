@@ -8,13 +8,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::grype::{self, Finding, GrypeReport};
-use crate::inventory::{Inventory, parse_cyclonedx};
+use crate::inventory::{Inventory, parse_cyclonedx, parse_inventory};
 use crate::providers::{is_cross_provider_id, is_cve};
 use crate::store::{
     StoredScan,
     advisory::AdvisoryStore,
     lifecycle::{EvaluationEvidence, OccurrenceUpdate, RoutingEvidence},
-    remediation::RemediationCandidate,
+    remediation::{RemediationCandidate, RemediationProof},
 };
 use crate::{config::NotificationRoutes, evaluation::EvaluationOutcome};
 
@@ -100,6 +100,13 @@ fn direct_match(finding: &Finding, (distro, release): (&str, &str)) -> Option<Pa
     .then_some(purl)
 }
 
+pub(crate) fn direct_dpkg_selector(
+    report: &GrypeReport,
+    finding: &Finding,
+) -> Option<PackageUrl<'static>> {
+    direct_match(finding, dpkg_release(report)?)
+}
+
 pub(crate) fn verified_fixed_version<'a>(
     report: &GrypeReport,
     finding: &'a Finding,
@@ -107,16 +114,11 @@ pub(crate) fn verified_fixed_version<'a>(
     if let Some((version, _)) = crate::remediation_plan::renovate_rule(finding) {
         return Some(version);
     }
-    direct_match(finding, dpkg_release(report)?)?;
+    direct_dpkg_selector(report, finding)?;
     let [fixed] = finding.vulnerability.fix.versions.as_deref()? else {
         return None;
     };
-    let installed = &finding.artifact.version;
-    (finding.vulnerability.fix.state == "fixed"
-        && valid_debian_version(installed)
-        && valid_debian_version(fixed)
-        && deb_version::compare_versions(installed, fixed).is_lt())
-    .then_some(fixed)
+    (finding.vulnerability.fix.state == "fixed" && confirms_fix(finding, fixed)).then_some(fixed)
 }
 
 pub(crate) fn direct_application_selector(
@@ -178,36 +180,30 @@ pub(crate) async fn evaluate_scan(
     let previous = store.evaluation_generation(scan.id).await?;
     let report = read_report(&scan.report)?;
     require_current_catalog(&report, SystemTime::now().into())?;
-    let inventory = parse_cyclonedx(&store.inventory_for_snapshot(scan.snapshot_id).await?)?;
+    let inventory = parse_inventory(&store.inventory_for_snapshot(scan.snapshot_id).await?)?;
     ensure!(
-        inventory.components.len() == report.coverage.inventory_components,
+        grype::inventory_packages(&inventory).count() == report.coverage.inventory_components,
         "the stored Grype report and inventory coverage disagree"
     );
-    let selectors: BTreeSet<_> = inventory
-        .components
-        .iter()
+    let selectors: BTreeSet<_> = grype::inventory_packages(&inventory)
         .filter_map(|component| component.purl.as_deref())
         .collect();
-    let rollbacks: Vec<_> = report
-        .findings
-        .iter()
-        .filter_map(|finding| {
-            let (_, canonical) = direct_application_selector(finding)?;
-            Some((
-                *selectors.get(canonical.as_str())?,
-                finding.vulnerability.id.as_str(),
-            ))
-        })
-        .collect();
+    let mut rollbacks = BTreeSet::new();
     let mut qualified = BTreeSet::new();
     let mut unmatched = 0;
     let release = dpkg_release(&report);
     for finding in &report.findings {
-        let purl = release
-            .and_then(|release| direct_match(finding, release))
-            .map(|purl| purl.to_string());
-        if let Some(purl) = purl.filter(|purl| selectors.contains(purl.as_str())) {
-            qualified.insert((purl, finding.vulnerability.id.as_str()));
+        let id = finding.vulnerability.id.as_str();
+        if let Some((_, canonical)) = direct_application_selector(finding)
+            && let Some(&purl) = selectors.get(canonical.as_str())
+        {
+            rollbacks.insert((purl, id));
+            qualified.insert((purl, id));
+            continue;
+        }
+        let purl = direct_dpkg_selector(&report, finding).map(|purl| purl.to_string());
+        if let Some(&purl) = purl.as_deref().and_then(|purl| selectors.get(purl)) {
+            qualified.insert((purl, id));
         } else {
             unmatched += 1;
         }
@@ -220,6 +216,7 @@ pub(crate) async fn evaluate_scan(
             withdrawn: false,
         })
         .collect();
+    let rollbacks: Vec<_> = rollbacks.into_iter().collect();
     let routing = scheduled
         .filter(|_| !report.findings.is_empty())
         .map(|(_, _, routes)| RoutingEvidence {
@@ -267,7 +264,7 @@ pub(crate) async fn verify(
     store: AdvisoryStore<'_>,
     candidate: &RemediationCandidate,
     fixed_scan: &StoredScan,
-    occurrence: i64,
+    routes: &NotificationRoutes,
 ) -> Result<Value> {
     let affected = read_report(
         candidate
@@ -276,7 +273,10 @@ pub(crate) async fn verify(
             .context("the original Grype match evidence is missing")?,
     )?;
     let fixed = read_report(&fixed_scan.report)?;
-    let inventory = parse_cyclonedx(&store.inventory_for_snapshot(fixed_scan.snapshot_id).await?)?;
+    let inventory = parse_cyclonedx(&store.inventory_for_snapshot(fixed_scan.snapshot_id).await?)
+        .context(
+        "verified Grype distribution remediation requires CycloneDX deployment evidence",
+    )?;
     let (key, fixed_purls) = prove(
         candidate,
         &affected,
@@ -288,14 +288,18 @@ pub(crate) async fn verify(
         .record_remediation(
             candidate,
             fixed_scan,
-            &key,
-            &fixed.database.built,
-            &serde_json::to_vec(&fixed_purls)?,
+            RemediationProof {
+                package_key: &key,
+                advisory_modified: &fixed.database.built,
+                fixed_purls: &serde_json::to_vec(&fixed_purls)?,
+                checked_grype: None,
+            },
+            routes,
         )
         .await?;
     Ok(json!({
         "id": id,
-        "occurrence_id": occurrence,
+        "occurrence_id": candidate.id,
         "fixed_scan_id": fixed_scan.id,
         "fixed_purls": fixed_purls,
         "database": fixed.database,
@@ -333,6 +337,13 @@ fn confirms_fix(finding: &Finding, deployed: &str) -> bool {
     let Some(versions) = finding.vulnerability.fix.versions.as_deref() else {
         return false;
     };
+    let affected = finding.artifact.version.as_str();
+    if !valid_debian_version(affected)
+        || !valid_debian_version(deployed)
+        || !deb_version::compare_versions(affected, deployed).is_lt()
+    {
+        return false;
+    }
     if versions.iter().any(|fixed| fixed == deployed) {
         return true;
     }
@@ -349,10 +360,7 @@ fn confirms_fix(finding: &Finding, deployed: &str) -> bool {
     if bound != fixed {
         return false;
     }
-    let affected = finding.artifact.version.as_str();
-    [affected, fixed, deployed]
-        .into_iter()
-        .all(valid_debian_version)
+    valid_debian_version(fixed)
         && deb_version::compare_versions(affected, fixed).is_lt()
         && deb_version::compare_versions(deployed, fixed).is_ge()
 }
@@ -639,6 +647,17 @@ mod tests {
             assert!(check(&affected, "1.2").is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn grype_proof_rejects_invalid_or_nonadvancing_exact_debian_fixes() {
+        let mut report = report(true);
+        let finding = &mut report.findings[0];
+        finding.vulnerability.fix.versions =
+            Some(vec!["unknown".into(), "1.0-0".into(), "1.1".into()]);
+        assert!(!confirms_fix(finding, "unknown"));
+        assert!(!confirms_fix(finding, "1.0-0"));
+        assert!(confirms_fix(finding, "1.1"));
     }
 
     #[test]

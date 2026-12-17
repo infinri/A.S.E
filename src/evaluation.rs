@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::NotificationRoutes;
 use crate::intelligence::{self, CveSignals, Intelligence};
+use crate::inventory::{Applicability, DependencyScope, classify_dependency_use, parse_inventory};
 use crate::priority::{self, Assessment, Signals};
 use crate::providers::{Advisory, AdvisoryProvider, Finding, is_cve, is_ghsa};
 use crate::store::advisory::AdvisoryStore;
@@ -36,6 +37,8 @@ struct ScanCoverage<'a> {
 
 #[derive(Deserialize)]
 struct PersistedMatches {
+    provider: Option<String>,
+    queried_packages: Option<usize>,
     findings: Vec<Finding>,
 }
 
@@ -49,6 +52,11 @@ struct RiskReport<'a> {
     observed_at_unix_seconds: u64,
     matched_packages_and_advisories: usize,
     distinct_package_display_ids: usize,
+    inventory_context: &'a str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    dependency_scopes: BTreeMap<&'a str, DependencyScope>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    dependency_applicability: BTreeMap<&'a str, Applicability>,
     match_coverage: ScanCoverage<'a>,
     sources: Intelligence,
     advisories: Vec<AssessedAdvisory<'a>>,
@@ -65,7 +73,24 @@ struct AssessedAdvisory<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     business_policy: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    package_assessments: BTreeMap<String, Assessment>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    deployment_assessments: BTreeMap<&'a str, Assessment>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     package_policies: BTreeMap<String, PackageAssessment>,
+}
+
+impl AssessedAdvisory<'_> {
+    fn package_assessment(&self, purl: &str) -> Option<&Assessment> {
+        self.deployment_assessments
+            .get(purl)
+            .or_else(|| {
+                let package = purl.parse::<packageurl::PackageUrl>().ok()?;
+                self.package_assessments
+                    .get(&crate::osv::package_selector_key(&package))
+            })
+            .or(self.assessment.as_ref())
+    }
 }
 
 #[derive(Serialize)]
@@ -108,6 +133,24 @@ pub(crate) async fn evaluate(
     let previous = store.evaluation_generation(scan.id).await?;
     let matches: PersistedScan =
         serde_json::from_slice(&scan.report).context("could not read matches from stored scan")?;
+    let expected_status = if matches.coverage.skipped.is_empty() {
+        "queried"
+    } else {
+        "partial"
+    };
+    ensure!(
+        matches.status == expected_status
+            && matches
+                .provider_report
+                .provider
+                .as_deref()
+                .is_none_or(|name| name == scan.provider)
+            && matches
+                .provider_report
+                .queried_packages
+                .is_none_or(|count| count == matches.coverage.package_queries),
+        "stored scan is incomplete or its provider coverage is inconsistent"
+    );
     let findings = &matches.provider_report.findings;
     if let Some(selectors) = &matches.queried_purls {
         ensure!(
@@ -122,22 +165,24 @@ pub(crate) async fn evaluate(
     let details = provider.enrich(findings).await?;
     let observed_at = UNIX_EPOCH.elapsed()?.as_secs();
     let observed_at_signed = i64::try_from(observed_at)?;
-    let by_id: BTreeMap<_, _> = details
-        .iter()
-        .map(|advisory| {
-            Ok((
-                advisory.id.as_str(),
-                withdrawn_at(advisory, observed_at_signed)?,
-            ))
-        })
-        .collect::<Result<_>>()?;
+    let mut by_id = BTreeMap::new();
+    for advisory in &details {
+        let state = withdrawn_at(advisory.withdrawn.as_deref(), observed_at_signed)?;
+        ensure!(
+            by_id.insert(advisory.id.as_str(), state).is_none(),
+            "advisory provider duplicated metadata for a stored match"
+        );
+    }
     let mut updates = Vec::with_capacity(findings.len());
     let mut matched_packages = BTreeMap::<&str, BTreeSet<&str>>::new();
     for matched in findings {
-        matched_packages
-            .entry(&matched.id)
-            .or_default()
-            .insert(&matched.purl);
+        ensure!(
+            matched_packages
+                .entry(&matched.id)
+                .or_default()
+                .insert(&matched.purl),
+            "stored scan contains duplicate matches for the same package and advisory"
+        );
         let withdrawn = by_id
             .get(matched.id.as_str())
             .context("advisory provider omitted metadata for a stored match")?;
@@ -147,7 +192,34 @@ pub(crate) async fn evaluate(
             withdrawn: *withdrawn,
         });
     }
+    ensure!(
+        by_id.len() == matched_packages.len(),
+        "advisory provider returned metadata unrelated to the stored matches"
+    );
 
+    let mut dependency_scopes = BTreeMap::new();
+    let mut dependency_applicability = BTreeMap::new();
+    if !findings.is_empty() {
+        let inventory = parse_inventory(&store.inventory_for_snapshot(scan.snapshot_id).await?)?;
+        let inventory_scopes = inventory.dependency_scopes();
+        let locations = inventory.dependency_locations();
+        let graph = crate::graph::dependency_report(&inventory);
+        for purl in matched_packages.values().flatten().copied() {
+            let scope = *dependency_scopes
+                .entry(purl)
+                .or_insert_with(|| inventory_scopes.get(purl).copied().unwrap_or_default());
+            dependency_applicability.entry(purl).or_insert_with(|| {
+                classify_dependency_use(
+                    &scan.provenance.context,
+                    scope,
+                    locations.get(purl).map(Vec::as_slice).unwrap_or_default(),
+                    graph
+                        .as_ref()
+                        .is_some_and(|graph| graph.dependency_path(purl).is_some()),
+                )
+            });
+        }
+    }
     let cves = details
         .iter()
         .filter(|advisory| !by_id[advisory.id.as_str()])
@@ -157,7 +229,20 @@ pub(crate) async fn evaluate(
     let sources = intelligence::fetch_signals(cves).await?;
     let mut advisories = details
         .iter()
-        .map(|advisory| assess(advisory, &sources, by_id[advisory.id.as_str()]))
+        .map(|advisory| {
+            let deployed_packages = matched_packages[advisory.id.as_str()]
+                .iter()
+                .copied()
+                .filter(|purl| {
+                    dependency_applicability.get(purl) == Some(&Applicability::Production)
+                });
+            assess(
+                advisory,
+                &sources,
+                by_id[advisory.id.as_str()],
+                deployed_packages,
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     apply_deployment_policies(
         store,
@@ -187,6 +272,9 @@ pub(crate) async fn evaluate(
         observed_at_unix_seconds: observed_at,
         matched_packages_and_advisories: findings.len(),
         distinct_package_display_ids,
+        inventory_context: &scan.provenance.context,
+        dependency_scopes,
+        dependency_applicability,
         match_coverage: ScanCoverage {
             status: &matches.status,
             package_queries: matches.coverage.package_queries,
@@ -202,11 +290,16 @@ pub(crate) async fn evaluate(
         for entry in &report.advisories {
             let id = entry.advisory.id.as_str();
             for purl in matched_packages.get(id).into_iter().flatten() {
+                if report.dependency_applicability.get(purl)
+                    == Some(&Applicability::InactiveTestData)
+                {
+                    continue;
+                }
                 let assessment = entry
                     .package_policies
                     .get(*purl)
                     .map(|policy| &policy.assessment)
-                    .or(entry.assessment.as_ref());
+                    .or_else(|| entry.package_assessment(purl));
                 if let Some(rank) = assessment.and_then(Assessment::urgent_rank) {
                     priorities.entry(id).or_default().insert(*purl, rank);
                 }
@@ -262,9 +355,9 @@ async fn apply_deployment_policies(
     // Retain parse failures as unapplied reviews, without failing unrelated advisories.
     let mut deployment_inventory = None;
     for entry in advisories {
-        let Some(assessment) = &mut entry.assessment else {
+        if entry.assessment.is_none() {
             continue;
-        };
+        }
         let mut reviews = BTreeMap::<Option<&str>, Vec<_>>::new();
         let Some(bindings) = policies.get(entry.advisory.id.as_str()) else {
             continue;
@@ -279,36 +372,62 @@ async fn apply_deployment_policies(
                 reviews.entry(purl).or_default().push(binding.review());
             }
         }
-        let exposure = if matched_packages.contains_key(entry.advisory.id.as_str())
+        let exposure = if let Some(packages) = matched_packages.get(entry.advisory.id.as_str())
             && reviews
                 .values_mut()
                 .flatten()
                 .any(|review| review.uses_portfolio())
         {
-            Some(crate::store::exposure::confirmed(store, &entry.advisory.id, target, scan).await)
+            Some(
+                crate::store::exposure::confirmed(
+                    store,
+                    &entry.advisory.id,
+                    target,
+                    scan,
+                    packages,
+                )
+                .await,
+            )
         } else {
             None
         };
         let duplicate = || serde_json::json!({"status":"unapplied","reason":"duplicate review for the same deployment scope"});
         if let Some(target_reviews) = reviews.remove(&None) {
             entry.business_policy = Some(match <[_; 1]>::try_from(target_reviews) {
-                Ok([review]) => review.apply(
-                    scan,
-                    observed_at_signed,
-                    entry.advisory,
-                    crate::risk_policy::DeploymentEvidence {
-                        inventory: None,
-                        portfolio: exposure.as_ref(),
-                        reachability: None,
-                    },
-                    assessment,
-                ),
+                Ok([review]) => {
+                    let decision = review.apply(
+                        scan,
+                        observed_at_signed,
+                        entry.advisory,
+                        crate::risk_policy::DeploymentEvidence {
+                            inventory: None,
+                            portfolio: exposure.as_ref(),
+                            reachability: None,
+                        },
+                        entry
+                            .assessment
+                            .as_mut()
+                            .context("missing advisory assessment")?,
+                    );
+                    for effective in entry
+                        .package_assessments
+                        .values_mut()
+                        .chain(entry.deployment_assessments.values_mut())
+                    {
+                        effective
+                            .apply_business_priority(decision["decision"]["priority"].as_str());
+                    }
+                    decision
+                }
                 _ => duplicate(),
             });
         }
         for (package, bindings) in reviews {
             let Some(purl) = package else { continue };
-            let mut effective = assessment.clone();
+            let mut effective = entry
+                .package_assessment(purl)
+                .context("missing advisory assessment")?
+                .clone();
             let policy = match <[_; 1]>::try_from(bindings) {
                 Ok([review]) => {
                     if deployment_inventory.is_none() {
@@ -403,8 +522,8 @@ pub(crate) async fn lifecycle(
     }))
 }
 
-fn withdrawn_at(advisory: &Advisory, unix_seconds: i64) -> Result<bool> {
-    let Some(value) = advisory.withdrawn.as_deref() else {
+pub(crate) fn withdrawn_at(withdrawal: Option<&str>, unix_seconds: i64) -> Result<bool> {
+    let Some(value) = withdrawal else {
         return Ok(false);
     };
     let timestamp = chrono::DateTime::parse_from_rfc3339(value)
@@ -416,6 +535,7 @@ fn assess<'a>(
     advisory: &'a Advisory,
     sources: &Intelligence,
     withdrawn: bool,
+    deployed_packages: impl IntoIterator<Item = &'a str>,
 ) -> Result<AssessedAdvisory<'a>> {
     let cves = identifiers(advisory, is_cve);
     let ghsas = identifiers(advisory, is_ghsa);
@@ -436,14 +556,13 @@ fn assess<'a>(
                     .chain(serial.bytes())
                     .all(|b| b.is_ascii_digit())
         });
-    let assessment = if withdrawn {
-        None
-    } else {
-        let known: Vec<_> = cves.iter().map(|cve| sources.for_cve(cve)).collect();
-        Some(priority::assess_advisory(
+    let mut package_assessments = BTreeMap::new();
+    let mut deployment_assessments = BTreeMap::new();
+    let known: Vec<_> = cves.iter().map(|cve| sources.for_cve(cve)).collect();
+    let assess_severity = |severity: &[crate::providers::AdvisorySeverity], installed| {
+        priority::assess_advisory(
             Signals {
-                cvss: advisory
-                    .severity
+                cvss: severity
                     .iter()
                     .filter_map(|entry| entry.score)
                     .max_by(f64::total_cmp),
@@ -454,11 +573,26 @@ fn assess<'a>(
                     .max_by(f64::total_cmp),
                 in_kev: aggregate_signal(&known, |signals| signals.in_kev),
                 ransomware: aggregate_signal(&known, |signals| signals.ransomware),
-                // The scan establishes a match against inventory coordinates.
-                installed: None,
+                installed,
             },
             malicious_report,
-        )?)
+        )
+    };
+    let assessment = if withdrawn {
+        None
+    } else {
+        for (package, severity) in &advisory.package_severity {
+            package_assessments.insert(package.clone(), assess_severity(severity, None)?);
+        }
+        for purl in deployed_packages {
+            let package = purl.parse::<packageurl::PackageUrl>()?;
+            let severity = advisory
+                .package_severity
+                .get(&crate::osv::package_selector_key(&package))
+                .unwrap_or(&advisory.severity);
+            deployment_assessments.insert(purl, assess_severity(severity, Some(true))?);
+        }
+        Some(assess_severity(&advisory.severity, None)?)
     };
     Ok(AssessedAdvisory {
         advisory,
@@ -467,6 +601,8 @@ fn assess<'a>(
         ghsas,
         assessment,
         business_policy: None,
+        package_assessments,
+        deployment_assessments,
         package_policies: BTreeMap::new(),
         package_intelligence: match (malicious_report, withdrawn) {
             (true, false) => "provider_reported_malicious",
@@ -507,17 +643,19 @@ mod tests {
             aliases: vec![],
             modified: "2026-12-01T00:00:00Z".into(),
             severity: vec![],
+            package_severity: Default::default(),
             published_fixes: Default::default(),
+            published: None,
             withdrawn: None,
         };
         let sources = Intelligence::default();
-        let result = assess(&advisory, &sources, false)?;
+        let result = assess(&advisory, &sources, false, [])?;
         assert_eq!(result.package_intelligence, "provider_reported_malicious");
         assert_eq!(result.assessment.unwrap().urgent_rank(), Some(1));
-        assert!(assess(&advisory, &sources, true)?.assessment.is_none());
+        assert!(assess(&advisory, &sources, true, [])?.assessment.is_none());
         advisory.id = "MAL-2026-test".into();
         assert_eq!(
-            assess(&advisory, &sources, false)?.package_intelligence,
+            assess(&advisory, &sources, false, [])?.package_intelligence,
             "unknown"
         );
         Ok(())
@@ -528,11 +666,13 @@ mod tests {
             id: "GHSA-35jh-r3h4-6jhm".into(),
             aliases: vec!["CVE-2021-23337".into(), "CVE-malformed".into()],
             modified: "2026-12-04T00:00:00Z".into(),
+            published: None,
             withdrawn: None,
             severity: Vec::new(),
+            package_severity: Default::default(),
             published_fixes: Default::default(),
         };
-        let view = assess(&advisory, &Intelligence::default(), false)?;
+        let view = assess(&advisory, &Intelligence::default(), false, [])?;
         assert_eq!(view.display_id, "CVE-2021-23337");
         assert_eq!(view.ghsas, ["GHSA-35jh-r3h4-6jhm"]);
         let result = serde_json::to_value(view)?;
@@ -540,9 +680,9 @@ mod tests {
 
         advisory.aliases.push("CVE-2026-10000".into());
         advisory.withdrawn = Some("2026-12-04T00:00:00Z".into());
-        assert!(!withdrawn_at(&advisory, 0)?);
-        assert!(withdrawn_at(&advisory, 2_000_000_000)?);
-        let view = assess(&advisory, &Intelligence::default(), true)?;
+        assert!(!withdrawn_at(advisory.withdrawn.as_deref(), 0)?);
+        assert!(withdrawn_at(advisory.withdrawn.as_deref(), 2_000_000_000)?);
+        let view = assess(&advisory, &Intelligence::default(), true, [])?;
         assert_eq!(view.display_id, advisory.id);
         assert!(view.assessment.is_none());
         Ok(())
@@ -571,5 +711,37 @@ mod tests {
             aggregate_signal(&[negative], |value| value.in_kev),
             Some(false)
         );
+    }
+
+    #[test]
+    fn evaluates_package_severity_without_spreading_it_to_other_packages() -> Result<()> {
+        let advisory = Advisory {
+            id: "TEST-1".into(),
+            aliases: vec![],
+            modified: "2026-12-01T00:00:00Z".into(),
+            published: None,
+            withdrawn: None,
+            severity: vec![],
+            package_severity: BTreeMap::from([(
+                "pkg:npm/example".into(),
+                vec![crate::providers::AdvisorySeverity {
+                    kind: "CVSS_V3".into(),
+                    vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H".into(),
+                    score: Some(9.8),
+                }],
+            )]),
+            published_fixes: Default::default(),
+        };
+        let report = serde_json::to_value(assess(&advisory, &Intelligence::default(), false, [])?)?;
+        assert_eq!(
+            report["package_assessments"]["pkg:npm/example"]["cvss"],
+            9.8
+        );
+        assert!(report["assessment"]["cvss"].is_null());
+        let withdrawn =
+            serde_json::to_value(assess(&advisory, &Intelligence::default(), true, [])?)?;
+        assert!(withdrawn.get("package_assessments").is_none());
+        assert!(withdrawn["assessment"].is_null());
+        Ok(())
     }
 }

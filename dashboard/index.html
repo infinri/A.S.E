@@ -1,19 +1,211 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>A.S.E. Operations</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
-<body><header>
-<div class="header-content">
-<img class="brand-mark" src="/infinri-mark.svg" width="52" height="52" alt="Infinri">
-<div class="brand-name"><strong>A.S.E.</strong><small class="brand-version">v2.0.0</small></div>
-<span class="brand-context">Operations</span>
-</div>
-</header><main>
-<h1>Monitoring dashboard</h1>
-<p role="status" id="status"></p>
-<section id="evaluationEvidence" aria-label="Saved evaluation" hidden></section>
-<section id="workspace" hidden>
-<nav aria-label="Dashboard"><button id="refresh">Refresh</button></nav>
-<h2>Monitoring targets</h2>
-<label>Target <select id="target"></select></label>
-<div id="detail"></div>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A.S.E. Security Console</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/system.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main id="authentication">
+  <div class="sign-in panel">
+    <div class="brand">
+      <img class="brand-mark" src="/infinri-mark.svg" width="46" height="46" alt="Infinri">
+      <div><strong>A.S.E.</strong><small>Security Console</small></div>
+    </div>
+    <h1 id="authHeading">Sign in to A.S.E.</h1>
+    <p id="authDescription"></p>
+    <form id="login" method="post" hidden>
+      <label>Username or email <input name="username" maxlength="254" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+      <div class="password-field">
+        <label for="signInPassword">Password</label>
+        <div class="password-input">
+          <input id="signInPassword" name="password" type="password" data-password maxlength="1024" required autocomplete="current-password">
+          <button class="password-toggle" type="button" data-show-passwords aria-label="Show password" aria-controls="signInPassword">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/>
+              <circle cx="12" cy="12" r="2.5"/>
+              <path class="password-visible-slash" d="m4 4 16 16"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <label><input name="remember_me" type="checkbox"> Remember me on this device</label>
+      <div class="sign-in-actions">
+        <button type="submit">Sign in</button>
+        <button id="forgotPassword" class="text-button" type="button">Forgot your password?</button>
+      </div>
+    </form>
+    <p id="localSignIn" hidden>Trusted local access is available with the sign-in link shown by A.S.E. on this machine.</p>
+    <a id="gatewaySignIn" class="control-link" href="/oauth2/sign_in" hidden>Sign in with your organization</a>
+    <button id="retryAuthentication" class="secondary" type="button" hidden>Retry</button>
+    <p role="status" class="status" id="status">Checking session…</p>
+  </div>
+</main>
+<div id="workspace" hidden>
+  <aside id="sidebar">
+    <div class="brand sidebar-brand">
+      <img class="brand-mark" src="/infinri-mark.svg" width="40" height="40" alt="Infinri">
+      <div><strong>A.S.E.</strong><small>Security Console</small></div>
+    </div>
+    <nav aria-label="Dashboard">
+      <a href="#overview" data-page="overview">Overview</a>
+      <p class="nav-group">Monitoring</p>
+      <a href="#projects" data-page="projects">Projects</a>
+      <a href="#technologies" data-page="technologies">Technologies</a>
+      <a href="#vulnerabilities" data-page="vulnerabilities">Vulnerabilities</a>
+      <a href="#evidence" data-page="evidence">Evidence</a>
+      <a href="#remediation" data-page="remediation">Remediation</a>
+      <a href="#activity" data-page="activity">Activity</a>
+      <p class="nav-group" id="systemNav">System</p>
+      <a href="#configuration" data-page="configuration">Configuration</a>
+      <a href="#integrations" data-page="integrations">Integrations</a>
+      <a href="#notifications" data-page="notifications">Notifications</a>
+      <a href="#health" data-page="health">System Health</a>
+    </nav>
+    <div class="sidebar-footer">
+      <span id="sessionRole"></span>
+      <button id="accountButton" class="secondary" type="button" hidden>Account security</button>
+      <button id="disconnect" class="secondary" type="button">Sign out</button>
+    </div>
+  </aside>
+  <main class="console" id="console">
+    <header class="console-bar">
+      <button id="toggleNavigation" class="secondary" type="button" aria-controls="sidebar" aria-expanded="false">Menu</button>
+      <p><span id="pageGroup"></span><span aria-hidden="true"> / </span><span id="breadcrumb"></span></p>
+      <button id="refresh" class="secondary" type="button">Refresh</button>
+    </header>
+    <div class="page-content">
+      <div class="page-heading"><h1 id="pageHeading" tabindex="-1"></h1><p id="pageDescription"></p></div>
+      <div id="workspaceStatus"></div>
+      <section id="overviewContent" hidden></section>
+      <div id="projectRegistration" hidden>
+        <details>
+          <summary>Register project</summary>
+          <form id="registerForm">
+            <label>Source or technology <input name="source" required aria-describedby="projectSourceHelp"></label>
+            <label>Display name <input name="name"></label>
+            <label>Owner <input name="owner"></label>
+            <label>Declared technology version <input name="version"></label>
+            <button>Register project</button>
+          </form>
+          <p class="muted" id="projectSourceHelp">Use a repository, a path available to the worker, a container, or a declared technology and version.</p>
+        </details>
+      </div>
+      <section id="portfolioContent" hidden><div id="portfolioFilters"></div><div id="portfolioData"></div><div id="resultDetail"></div></section>
+<section id="systemExtras">
+<div id="systemPage"></div>
+<section id="configurationExtras" hidden>
+<details id="profileControls" hidden><summary>Worker permissions</summary>
+<p id="providerStatus"></p>
+<form id="workerForm"><label><input type="checkbox" name="trusted"> Allow the worker to run configured, pinned local providers</label><button>Save provider permission</button></form>
+</details>
+<details><summary>Simulate business risk</summary>
+<form id="riskForm">
+<label>Priority signals (JSON)<textarea name="signals" required>{}</textarea></label>
+<label>Policy file <input type="file" name="policy" accept=".json,application/json" required></label>
+<label>Deployment context file <input type="file" name="context" accept=".json,application/json" required></label>
+<label>CISA CVE record (optional) <input type="file" name="ssvc_record" accept=".json,application/json"></label>
+<label>govulncheck stream (optional) <input type="file" name="govulncheck"></label>
+<button>Simulate priority</button></form><pre id="riskResult"></pre></details>
 </section>
-</main></body></html>
+<section id="notificationExtras" hidden>
+<details id="notificationRoutes" hidden><summary>Owner routing</summary>
+<form id="routeForm"><label>Owner <input name="owner" list="routeOwners" required></label><datalist id="routeOwners"></datalist>
+<label>Highest-priority alerts (P0) <select name="p0" multiple></select></label><label>Highest and high priority (P0 and P1) <select name="p1" multiple></select></label>
+<label>Grype scan summaries <select name="grype_summary" multiple></select></label>
+<label>Verified remediations <select name="verified_remediation" multiple></select></label>
+<button>Save route</button><button name="remove" type="button" class="secondary">Remove route</button></form>
+<p id="noRouteDestinations" hidden>Add a notification destination in <a href="#integrations">Integrations</a> to route alerts.</p>
+</details>
+<section class="panel"><h2>Evaluation deliveries</h2><label>Project <select id="deliveryTarget"></select></label><div id="deliveryPanel"></div></section>
+</section>
+<section id="health" hidden></section>
+</section>
+<details id="behaviorControls" hidden><summary>Package behavior reviews</summary>
+<form id="behaviorImport">
+<label>Provider <select name="provider"><option value="guarddog">GuardDog</option><option value="openssf">OpenSSF Package Analysis</option></select></label>
+<label>Exact package URL <input name="purl" maxlength="2048" required></label>
+<label>Provider JSON receipt <input type="file" name="receipt" accept=".json,application/json" required></label>
+<button>Import evidence</button>
+</form>
+<button id="behaviorLoad" type="button">Load saved evidence</button>
+<div id="behaviorList"></div><div id="behaviorDetail"></div>
+</details>
+<section id="projectDetail" hidden>
+<div class="detail-toolbar"><a class="back-link" href="#projects">All projects</a><label>Project <select id="target"></select></label></div>
+<details id="inventoryPolicyControls" hidden><summary>Inventory policy</summary>
+<form id="inventoryPolicyForm">
+<label>Policy file <input type="file" name="policy" accept=".json,application/json" required></label>
+<label>As of <input type="date" name="asOf" required></label>
+<label>Evaluate <select name="scope"><option value="combined">License and lifecycle</option><option value="license">License</option><option value="lifecycle">Lifecycle</option></select></label>
+<button>Evaluate inventory</button>
+</form><pre id="inventoryPolicyResult"></pre></details>
+<template id="targetControls"><section>
+<form class="assignment"><label>Target owner <input name="owner" required></label><button>Save owner</button></form>
+<details><summary>Configure recurring schedule</summary>
+<form class="schedule">
+<fieldset>
+<legend>Tasks</legend>
+<label><input type="checkbox" name="scan_grype"> Scan inventory with offline Grype</label>
+<label><input type="checkbox" name="refresh_inventory"> Refresh inventory from the registered source</label>
+<label><input type="checkbox" name="allow_source_lookup"> Allow recurring access to the remote source</label>
+<label><input type="checkbox" name="allow_advisory_lookup"> Check public advisories (OSV)</label>
+<label><input type="checkbox" name="rematch"> Allow OSV to receive and match this saved inventory on recurring checks</label>
+</fieldset>
+<label>Run every (seconds) <input type="number" name="every_seconds" min="300" max="604800" required></label>
+<button>Save and enable schedule</button>
+</form>
+<p class="muted">A worker must be running with permission for the selected tasks.</p>
+</details></section></template>
+<div id="detail"></div>
+<form id="importForm" hidden><label>Import a local CycloneDX or SPDX JSON file<input type="file" id="sbom" accept=".json,application/json" required></label><button>Import inventory</button></form>
+<p id="importNote" hidden>Import selects a new inventory with unknown deployment context for this target.</p></section>
+    </div>
+  </main>
+</div>
+<dialog id="accountSecurity" aria-labelledby="accountHeading">
+  <header class="section-heading">
+    <h2 id="accountHeading">Account security</h2>
+    <button id="closeAccount" class="secondary" type="button">Close</button>
+  </header>
+  <form id="changePassword" method="post">
+    <label>Current password <input id="currentPassword" name="current_password" type="password" data-password maxlength="1024" required autocomplete="current-password"></label>
+    <label>New password <input id="newPassword" name="new_password" type="password" data-password minlength="15" maxlength="1024" required autocomplete="new-password"></label>
+    <label>Confirm new password <input id="confirmPassword" name="confirmation" type="password" data-password minlength="15" maxlength="1024" required autocomplete="new-password"></label>
+    <label><input type="checkbox" data-show-passwords aria-controls="currentPassword newPassword confirmPassword"> Show passwords</label>
+    <button type="submit">Change password</button>
+  </form>
+  <p id="accountStatus" role="status" class="status"></p>
+</dialog>
+<dialog id="passwordRecovery" aria-labelledby="recoveryHeading">
+  <header class="section-heading">
+    <h2 id="recoveryHeading">Reset your password</h2>
+    <button id="closeRecovery" class="secondary" type="button">Close</button>
+  </header>
+  <form id="requestRecovery" method="post" hidden>
+    <p>Enter your username or email to request a reset link. The link works once and expires after 15 minutes.</p>
+    <label>Username or email <input name="login" maxlength="254" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+    <button type="submit">Send reset link</button>
+  </form>
+  <div id="recoveryCodeHelp">
+    <p>Ask your A.S.E. administrator for a recovery code. Each code works once and expires after 15 minutes.</p>
+    <details>
+      <summary>Manage this installation?</summary>
+      <p>Run <code>ase auth recovery-code --username YOUR_USERNAME</code> on the host with the dashboard authentication database selected.</p>
+    </details>
+  </div>
+  <form id="recoverPassword" method="post">
+    <label id="recoveryCodeField">Recovery code <input name="code" type="password" maxlength="64" required autocomplete="off" spellcheck="false"></label>
+    <label>New password <input id="recoveryPassword" name="new_password" type="password" data-password minlength="15" maxlength="1024" required autocomplete="new-password"></label>
+    <label>Confirm new password <input id="confirmRecoveryPassword" name="confirmation" type="password" data-password minlength="15" maxlength="1024" required autocomplete="new-password"></label>
+    <label><input type="checkbox" data-show-passwords aria-controls="recoveryPassword confirmRecoveryPassword"> Show passwords</label>
+    <button type="submit">Reset password</button>
+  </form>
+  <p id="recoveryStatus" role="status" class="status"></p>
+  <button id="switchRecovery" class="secondary" type="button" hidden>Use a recovery code</button>
+</dialog>
+</body>
+</html>

@@ -689,9 +689,10 @@ pub(crate) async fn for_policy<'a>(
                 match evidence["applicability"].as_str() {
                     Some("publisher_mapped_exact_artifact") => true,
                     Some("independently_attested_exact_artifact") => {
-                        evidence["independent_attribution"]["release_role"] == "affected"
-                            && evidence["independent_attribution"]["review_evidence_verified"]
-                                == true
+                        matches!(
+                            evidence["independent_attribution"]["release_role"].as_str(),
+                            Some("affected" | "patched")
+                        ) && evidence["independent_attribution"]["review_evidence_verified"] == true
                             && evidence["function_reachability"]["runtime_classpath"].is_object()
                     }
                     _ => false,
