@@ -33,31 +33,43 @@ def phase(rows, name):
         if end < count:
             duration = float(selected[end]["seconds"]) - float(starting["seconds"])
             one_second.append((int(selected[end]["cpu_us"]) - int(starting["cpu_us"])) / duration / 10000)
+    peak_sample = max(selected, key=lambda row: int(row["current"]))
+    memory = {key + "_mib": round(int(peak_sample[key]) / MIB, 1)
+              for key in ("current", "anon", "kernel", "file", "inactive_file")}
+    if "shmem" in peak_sample:
+        memory["shmem_mib"] = round(int(peak_sample["shmem"]) / MIB, 1)
+        memory["file_excluding_shmem_mib"] = round((int(peak_sample["file"]) - int(peak_sample["shmem"])) / MIB, 1)
     return {
         "average_vcpu_percent": round(total_cpu / total_seconds / 10000, 2) if total_seconds else None,
         "cpu_seconds_sampled": round(total_cpu / 1000000, 3),
         "peak_one_second_vcpu_percent": round(max(one_second), 1) if one_second else None,
         "median_cgroup_mib": round(median(int(row["current"]) for row in selected) / MIB, 1),
         "peak_cgroup_mib": round(max(int(row["current"]) for row in selected) / MIB, 1),
+        "at_sampled_cgroup_peak": memory,
         "median_anon_kernel_mib": round(median(int(row["anon"]) + int(row["kernel"]) for row in selected) / MIB, 1),
         "peak_anon_kernel_mib": round(max(int(row["anon"]) + int(row["kernel"]) for row in selected) / MIB, 1),
         "peak_excluding_inactive_file_mib": round(max(int(row["current"]) - int(row["inactive_file"])
                                                      for row in selected) / MIB, 1),
         "peak_ase_rss_mib": round(max(int(row["ase"]) for row in selected) / MIB, 1),
+        "peak_ase_anon_rss_mib": round(max(int(row["ase_anon"]) for row in selected) / MIB, 1)
+        if "ase_anon" in peak_sample else None,
         "peak_syft_rss_mib": round(max(int(row["syft"]) for row in selected) / MIB, 1),
         "peak_grype_rss_mib": round(max(int(row["grype"]) for row in selected) / MIB, 1),
         "peak_mariadb_rss_mib": round(max(int(row["mariadbd"]) for row in selected) / MIB, 1),
+        "peak_mysql_rss_mib": round(max(int(row.get("mysqld", 0)) for row in selected) / MIB, 1),
+        "peak_postgres_rss_mib": round(max(int(row.get("postgres", 0)) for row in selected) / MIB, 1),
         "peak_disk_mib": round(max(int(row.get("work_disk_bytes", 0)) for row in selected) / MIB, 1),
     }
 
 
 def latency(records, phase_name):
     records = [row for row in records if row["phase"] == phase_name]
-    values = sorted(row["ms"] for row in records)
+    values = sorted(row["ms"] for row in records if row["status"] == 200)
     return {
-        "requests": len(values),
-        "errors": sum(row["status"] != 200 for row in records),
-        "p95_ms": round(values[math.ceil(len(values) * 0.95) - 1], 1) if values else None,
+        "requests": len(records),
+        "errors": len(records) - len(values),
+        **{f"p{percent}_ms": round(values[math.ceil(len(values) * percent / 100) - 1], 2)
+           if values else None for percent in (50, 95, 99)},
         "max_ms": round(max(values), 1) if values else None,
     }
 
@@ -90,10 +102,16 @@ def summarize(trial):
                    if name == provider and label == "active"]
         for provider in ("syft", "grype")
     }
-    server_sizes = trial / "mariadb-sizes.txt"
-    if server_sizes.exists():
-        summary["mariadb"] = dict(zip(("scans", "evaluations", "estimated_table_bytes"),
-                                     map(int, server_sizes.read_text().split())))
+    for engine in ("mariadb", "mysql", "postgresql"):
+        server_sizes = trial / f"{engine}-sizes.txt"
+        if server_sizes.exists():
+            size = "database_bytes" if engine == "postgresql" else "estimated_table_bytes"
+            summary[engine] = dict(zip(("scans", "evaluations", size), map(int, server_sizes.read_text().split())))
+    browser = trial / "browser.json"
+    if browser.exists():
+        samples = read(browser)
+        summary["browser"] = {route: latency(samples, route)
+                              for route in ("initial_overview", "overview", "projects", "vulnerabilities")}
     return summary
 
 

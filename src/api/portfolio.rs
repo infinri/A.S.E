@@ -296,18 +296,71 @@ fn project_rows(projects: &[Project], now: i64, scoped: bool) -> Vec<Row> {
 struct Technology {
     name: String,
     kind: &'static str,
-    filter: &'static str,
     version: Option<String>,
     projects: BTreeSet<i64>,
+}
+
+struct Technologies {
+    identified: BTreeMap<(&'static str, String), Option<Technology>>,
+    limited: bool,
+}
+
+impl Technologies {
+    fn count(&self, category: &str) -> usize {
+        self.identified
+            .keys()
+            .filter(|(filter, _)| *filter == category)
+            .count()
+    }
+
+    fn into_dataset(self, projects: &[Project]) -> Dataset {
+        let rows = self
+            .identified
+            .into_iter()
+            .filter_map(|((filter, identity), technology)| {
+                let technology = technology?;
+                let target =
+                    (technology.projects.len() == 1).then(|| *technology.projects.first().unwrap());
+                Some(Row {
+                    id: format!("{filter}:{identity}"),
+                    title: technology.name,
+                    description: match technology.version {
+                        Some(ref version) => {
+                            format!("{version} · {} project(s)", technology.projects.len())
+                        }
+                        None => format!("{} project(s)", technology.projects.len()),
+                    },
+                    kind: technology.kind,
+                    status: if filter == "language" {
+                        "Inferred from package ecosystem"
+                    } else {
+                        "In inventory"
+                    },
+                    target_id: target,
+                    target_name: target
+                        .and_then(|id| projects.iter().find(|project| project.id == id))
+                        .map(|project| project_name(&project.name)),
+                    date: None,
+                    details: json!({"identity":identity, "version":technology.version,
+                    "projects":technology.projects, "category":filter}),
+                    filters: vec![filter],
+                })
+            })
+            .collect();
+        Dataset {
+            rows,
+            limited: self.limited,
+        }
+    }
 }
 
 async fn technologies(
     store: AdvisoryStore<'_>,
     ids: &[i64],
-    projects: &[Project],
-) -> anyhow::Result<Dataset> {
+    include_details: bool,
+) -> anyhow::Result<Technologies> {
     let mut budget = Budget::new();
-    let mut identified = BTreeMap::<(&'static str, String), Technology>::new();
+    let mut identified = BTreeMap::new();
     let mut row_limited = false;
     let mut decode_failed = false;
     store
@@ -338,17 +391,17 @@ async fn technologies(
                         row_limited = true;
                         return;
                     }
-                    identified
-                        .entry(key)
-                        .or_insert_with(|| Technology {
+                    let entry = identified.entry(key).or_insert_with(|| {
+                        include_details.then(|| Technology {
                             name: name.to_owned(),
                             kind,
-                            filter,
                             version: version.map(str::to_owned),
                             projects: BTreeSet::new(),
                         })
-                        .projects
-                        .insert(record.target);
+                    });
+                    if let Some(technology) = entry {
+                        technology.projects.insert(record.target);
+                    }
                 };
                 if let Some(language) = inferred_language {
                     add(
@@ -392,39 +445,8 @@ async fn technologies(
             !row_limited
         })
         .await?;
-    let rows = identified
-        .into_iter()
-        .map(|((filter, identity), technology)| {
-            let target =
-                (technology.projects.len() == 1).then(|| *technology.projects.first().unwrap());
-            Row {
-                id: format!("{filter}:{identity}"),
-                title: technology.name,
-                description: match technology.version {
-                    Some(ref version) => {
-                        format!("{version} · {} project(s)", technology.projects.len())
-                    }
-                    None => format!("{} project(s)", technology.projects.len()),
-                },
-                kind: technology.kind,
-                status: if filter == "language" {
-                    "Inferred from package ecosystem"
-                } else {
-                    "In inventory"
-                },
-                target_id: target,
-                target_name: target
-                    .and_then(|id| projects.iter().find(|project| project.id == id))
-                    .map(|project| project_name(&project.name)),
-                date: None,
-                details: json!({"identity":identity, "version":technology.version,
-                "projects":technology.projects, "category":technology.filter}),
-                filters: vec![filter],
-            }
-        })
-        .collect();
-    Ok(Dataset {
-        rows,
+    Ok(Technologies {
+        identified,
         limited: budget.limited || row_limited || decode_failed,
     })
 }
@@ -684,7 +706,7 @@ pub(super) async fn view(
     let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
     let scoped = scope.is_some();
     if view == View::Overview {
-        let technologies = technologies(store, &ids, &projects).await.map_err(stored)?;
+        let technologies = technologies(store, &ids, false).await.map_err(stored)?;
         let findings = findings::read(store, &ids, &projects, now)
             .await
             .map_err(stored)?;
@@ -713,10 +735,10 @@ pub(super) async fn view(
             "monitored_repositories": monitored_count("active-repositories"),
             "monitored_applications": monitored_count("active-applications"),
             "monitored_infrastructure": monitored_count("active-infrastructure"),
-            "languages": count(&technologies.rows, "language"),
-            "frameworks": count(&technologies.rows, "framework"),
-            "technologies": count(&technologies.rows, "technology"),
-            "packages": count(&technologies.rows, "package"),
+            "languages": technologies.count("language"),
+            "frameworks": technologies.count("framework"),
+            "technologies": technologies.count("technology"),
+            "packages": technologies.count("package"),
             "attention_projects": count(&project_rows, "attention"),
             "remediations": verified,
         });
@@ -735,7 +757,10 @@ pub(super) async fn view(
             rows: project_rows(&projects, now, scope.is_some()),
             limited: false,
         },
-        View::Technologies => technologies(store, &ids, &projects).await.map_err(stored)?,
+        View::Technologies => technologies(store, &ids, true)
+            .await
+            .map_err(stored)?
+            .into_dataset(&projects),
         View::Vulnerabilities => {
             let findings = findings::read(store, &ids, &projects, now)
                 .await
@@ -862,7 +887,15 @@ mod tests {
             ids.push(target);
         }
         let projects = store.portfolio_projects(Some(&ids)).await?;
-        let rows = technologies(store, &ids, &projects).await?.rows;
+        let aggregate = technologies(store, &ids, false).await?;
+        let dataset = technologies(store, &ids, true)
+            .await?
+            .into_dataset(&projects);
+        assert_eq!(aggregate.limited, dataset.limited);
+        let rows = dataset.rows;
+        for category in ["language", "framework", "technology", "package"] {
+            assert_eq!(aggregate.count(category), count(&rows, category));
+        }
         assert_eq!(count(&rows, "package"), 2);
         for (version, expected) in [("1.0.0", &ids[..]), ("2.0.0", &ids[..1])] {
             let id = format!("package:pkg:nuget/fixture.lib@{version}");

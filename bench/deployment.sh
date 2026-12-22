@@ -2,7 +2,7 @@
 # Run a disposable cgroup v2 trial. Never point a benchmark at production data.
 set -euo pipefail
 if [ "$#" -ne 4 ]; then
-    echo "Usage: $0 sqlite|mariadb|catalog PROJECTS OUTPUT CPU" >&2
+    echo "Usage: $0 sqlite|postgresql|mysql|mariadb|catalog PROJECTS OUTPUT CPU" >&2
     exit 2
 fi
 driver=$1
@@ -19,6 +19,9 @@ extra=()
 if [ -n "${ASE_BENCH_PROJECT:-}" ]; then
     mounts+=(-v "$(realpath "$ASE_BENCH_PROJECT"):/project:ro")
     extra+=(--project-root /project)
+    if [ -n "${ASE_BENCH_SOURCE_KIND:-}" ]; then
+        extra+=(--source-kind "$ASE_BENCH_SOURCE_KIND")
+    fi
 fi
 if [ -n "${ASE_BENCH_TMPFS:-}" ]; then
     isolated+=(--tmpfs "/tmp:mode=1777,exec,size=$ASE_BENCH_TMPFS")
@@ -28,6 +31,9 @@ if [ -n "${ASE_BENCH_SYFT_MEMORY_LIMIT_MIB:-}" ]; then
 fi
 if [ "${ASE_BENCH_UNCHANGED:-0}" = 1 ]; then
     extra+=(--unchanged)
+fi
+if [ "${ASE_BENCH_BROWSER:-0}" = 1 ]; then
+    extra+=(--browser)
 fi
 network=none
 if [ "$driver" = catalog ]; then
@@ -59,15 +65,31 @@ with open(sys.argv[1], "r+b", buffering=0) as file:
         vector = (ctypes.c_ubyte * page_count)()
         if ctypes.CDLL(None, use_errno=True).mincore(ctypes.c_void_p(address), ctypes.c_size_t(length), vector):
             raise OSError(ctypes.get_errno(), "mincore")
-        print(f"{sum(x & 1 for x in vector)} of {page_count} catalog pages resident")
+        resident = sum(x & 1 for x in vector)
+        print(f"{resident} of {page_count} catalog pages resident")
+        if resident:
+            raise SystemExit("catalog cache eviction failed; trial would not start cold")
 PY
     mounts+=(-v "$runtime:/runtime:ro" -v "$output/cache:/cache:ro")
 fi
-if [ "$driver" = mariadb ]; then
+if [[ "$driver" = mariadb || "$driver" = mysql || "$driver" = postgresql ]]; then
     ca=$(realpath "${ASE_BENCH_TLS:?set ASE_BENCH_TLS}")
-    mounts+=(-v "$ca:/tls:ro")
+    for name in ca.pem server.pem server.key; do
+        mounts+=(-v "$ca/$name:/tls/$name:ro")
+    done
 fi
-image=${ASE_BENCH_IMAGE:-ase-local:deployment-bench-mariadb}
+image=ase-local:deployment-bench-mariadb
+if [[ "$driver" = mysql || "$driver" = postgresql ]]; then
+    image=ase-local:deployment-bench-$driver
+fi
+if [[ "$driver" = sqlite && "${ASE_BENCH_BROWSER:-0}" = 1 ]]; then
+    image=ase-local:deployment-bench-browser
+fi
+if [ "$driver" = postgresql ]; then
+    printf 'root:x:0:0:root:/root:/bin/sh\nbench:x:%s:%s:bench:/work:/bin/sh\n' "$(id -u)" "$(id -g)" > "$output/passwd"
+    mounts+=(-v "$output/passwd:/etc/passwd:ro")
+fi
+image=${ASE_BENCH_IMAGE:-$image}
 docker run --rm "${limits[@]}" "${isolated[@]}" --network "$network" \
     "${mounts[@]}" --entrypoint /usr/bin/python3 "$image" /harness.py "$driver" \
     --projects "$projects" --idle-seconds "${ASE_BENCH_IDLE_SECONDS:-12}" \

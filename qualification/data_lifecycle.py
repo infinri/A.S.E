@@ -235,6 +235,9 @@ verified_remediation = ["fixture", "fixture"]
                 assert get(f"portfolio/vulnerabilities?target=1&filter={period}-{label}")["total"] == total
         assert counts["provider_matches"] == 18 and counts["packages"] == 6, counts
         packages = get("portfolio/technologies?target=1&filter=package")
+        assert counts["packages"] == packages["total"]
+        for key, category in (("languages", "language"), ("frameworks", "framework"), ("technologies", "technology")):
+            assert counts[key] == get(f"portfolio/technologies?target=1&filter={category}")["total"]
         assert {row["details"]["identity"] for row in packages["rows"]} == {row["purl"] for row in changed}
         assert get("portfolio/technologies?target=1&filter=package&q=pkg%3Anpm%2Flifecycle-fixture-1%402.0.0")["total"] == 1
         inventory = get("targets/1/inventory")

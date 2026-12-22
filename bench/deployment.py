@@ -6,6 +6,7 @@ import contextlib
 import csv
 import hashlib
 import http.client
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,8 @@ def counters(path):
 
 
 def disk_bytes(path):
+    if path.is_file():
+        return path.stat().st_size
     total = 0
     for entry in path.rglob("*"):
         try:
@@ -65,7 +68,8 @@ class Sampler:
             now = time.monotonic() - self.started
             memory = counters(CG / "memory.stat")
             cpu = counters(CG / "cpu.stat")
-            rss = dict.fromkeys(("ase", "syft", "grype", "mariadbd"), 0)
+            rss = dict.fromkeys(("ase", "syft", "grype", "mariadbd", "mysqld", "postgres"), 0)
+            ase_anon = 0
             for candidate in Path("/proc").iterdir():
                 if not candidate.name.isdecimal():
                     continue
@@ -73,12 +77,14 @@ class Sampler:
                     name = (candidate / "comm").read_text().strip()
                     if name not in rss:
                         continue
-                    status = (candidate / "status").read_text()
-                    value = next(int(line.split()[1]) * 1024 for line in status.splitlines()
-                                 if line.startswith("VmRSS:"))
-                except (OSError, StopIteration):
+                    status = dict(line.split(":\t", 1) for line in (candidate / "status").read_text().splitlines()
+                                  if line.startswith(("VmRSS:\t", "RssAnon:\t")))
+                    value = int(status["VmRSS"].split()[0]) * 1024
+                except (OSError, KeyError):
                     continue
                 rss[name] += value
+                if name == "ase":
+                    ase_anon += int(status.get("RssAnon", "0").split()[0]) * 1024
                 if name in ("syft", "grype"):
                     # PIDs within each short-lived container are unique over a trial.
                     row = self.processes.setdefault(candidate.name, [name, self.phase, now, now, 0])
@@ -88,7 +94,8 @@ class Sampler:
             self.rows.append({"seconds": now, "phase": self.phase,
                               "current": int((CG / "memory.current").read_text()),
                               "anon": memory["anon"], "kernel": memory["kernel"], "file": memory["file"],
-                              "inactive_file": memory["inactive_file"], "cpu_us": cpu["usage_usec"],
+                              "shmem": memory["shmem"], "inactive_file": memory["inactive_file"],
+                              "ase_anon": ase_anon, "cpu_us": cpu["usage_usec"],
                               "throttled_us": cpu["throttled_usec"], "rx_bytes": rx, "tx_bytes": tx,
                               "work_disk_bytes": disk_bytes(WORK) if self.track_disk else 0, **rss})
             self.done.wait(0.1)
@@ -148,39 +155,78 @@ def database(driver, env):
     if driver == "sqlite":
         yield '[database]\ndriver = "sqlite"\npath = "ase.db"\n'
         return
-    data = WORK / "mariadb"
+    if driver == "postgresql":
+        with postgres(env) as config:
+            yield config
+        return
+    data = WORK / driver
     socket = str(data / "bench.sock")
-    execute(["mariadb-install-db", "--no-defaults", f"--datadir={data}",
-             "--auth-root-authentication-method=normal", "--skip-test-db"])
-    command = ["mariadbd", "--no-defaults", f"--datadir={data}", f"--socket={socket}",
+    if driver == "mariadb":
+        execute(["mariadb-install-db", "--no-defaults", f"--datadir={data}",
+                 "--auth-root-authentication-method=normal", "--skip-test-db"])
+    else:
+        execute(["mysqld", "--no-defaults", "--initialize-insecure", f"--datadir={data}"])
+    daemon = "mariadbd" if driver == "mariadb" else "mysqld"
+    command = [daemon, "--no-defaults", f"--datadir={data}", f"--socket={socket}",
                f"--pid-file={data}/bench.pid", "--bind-address=127.0.0.1", "--ssl-ca=/tls/ca.pem",
                "--ssl-cert=/tls/server.pem", "--ssl-key=/tls/server.key",
                "--innodb-buffer-pool-size=128M"]
-    with server(command, env, "mariadb"):
-        client = ["mariadb", "--no-defaults", f"--socket={socket}", "--user=root", "--batch", "--skip-column-names"]
+    if driver == "mysql":
+        command.extend(["--mysqlx=OFF", "--skip-log-bin", "--secure-file-priv=NULL"])
+    with server(command, env, driver):
+        client = [driver, "--no-defaults", f"--socket={socket}", "--user=root", "--batch", "--skip-column-names"]
         for _ in range(100):
             if not subprocess.run([*client, "-e", "SELECT 1"], capture_output=True).returncode:
                 break
             time.sleep(0.1)
         else:
-            raise RuntimeError("MariaDB did not start")
+            raise RuntimeError(f"{driver} did not start")
         password = secrets.token_hex(24)
         execute(client, stdin="CREATE DATABASE ase;\n"
                 f"CREATE USER 'monitor'@'127.0.0.1' IDENTIFIED BY '{password}' REQUIRE SSL;\n"
                 "GRANT ALL PRIVILEGES ON ase.* TO 'monitor'@'127.0.0.1';\n")
         env["ASE_BENCH_DATABASE_URL"] = f"mysql://monitor:{password}@127.0.0.1:3306/ase"
-        yield ('[database]\ndriver = "mariadb"\n[database.mysql]\n'
+        yield (f'[database]\ndriver = "{driver}"\n[database.mysql]\n'
                'url_env = "ASE_BENCH_DATABASE_URL"\ntls_ca = "/tls/ca.pem"\n')
         sql = ("SELECT COUNT(*) FROM provider_scans; SELECT COUNT(*) FROM advisory_evaluations; "
                "SELECT SUM(DATA_LENGTH+INDEX_LENGTH) FROM information_schema.TABLES WHERE TABLE_SCHEMA='ase';")
-        (WORK / "mariadb-sizes.txt").write_text(execute(client, stdin="USE ase; " + sql))
+        (WORK / f"{driver}-sizes.txt").write_text(execute(client, stdin="USE ase; " + sql))
 
 
-def create_project(base, n):
+@contextlib.contextmanager
+def postgres(env):
+    bin_dir = Path(execute(["pg_config", "--bindir"]).strip())
+    data = WORK / "postgresql"
+    execute([bin_dir / "initdb", "-D", data, "-U", "bench", "--auth-local=peer",
+             "--auth-host=scram-sha-256", "--no-locale", "--encoding=UTF8"])
+    command = [bin_dir / "postgres", "-D", data, "-h", "127.0.0.1", "-k", data,
+               "-c", "ssl=on", "-c", "ssl_cert_file=/tls/server.pem",
+               "-c", "ssl_key_file=/tls/server.key", "-c", "shared_buffers=128MB"]
+    with server(command, env, "postgresql"):
+        client = [bin_dir / "psql", "-At", "-v", "ON_ERROR_STOP=1", "-h", data, "-U", "bench"]
+        for _ in range(100):
+            if not subprocess.run([*client, "-d", "postgres", "-c", "SELECT 1"], capture_output=True).returncode:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("PostgreSQL did not start")
+        password = secrets.token_hex(24)
+        execute([*client, "-d", "postgres"], stdin=f"CREATE ROLE monitor LOGIN PASSWORD '{password}';\n"
+                "CREATE DATABASE ase OWNER monitor;\n")
+        env["ASE_BENCH_DATABASE_URL"] = f"postgresql://monitor:{password}@127.0.0.1:5432/ase"
+        yield ('[database]\ndriver = "postgresql"\n[database.postgresql]\n'
+               'url_env = "ASE_BENCH_DATABASE_URL"\ntls_ca = "/tls/ca.pem"\n')
+        sql = ("SELECT COUNT(*) FROM provider_scans; SELECT COUNT(*) FROM advisory_evaluations; "
+               "SELECT pg_database_size(current_database());")
+        (WORK / "postgresql-sizes.txt").write_text(execute([*client, "-d", "ase"], stdin=sql))
+
+
+def create_project(base, n, package_count=None):
     project = base / f"application-{n:02}"
     project.mkdir(parents=True)
     name = project.name
-    package_count = [30, 80, 140, 380, 1000][(n - 1) % 5]
+    if package_count is None:
+        package_count = [30, 80, 140, 380, 1000][(n - 1) % 5]
     deps = dict(lodash="4.17.20", axios="1.6.0")
     deps.update({f"{name}-fixture-{i}": "1.0.0" for i in range(package_count - len(deps))})
     app = {"name": name, "version": "1.0.0", "dependencies": deps}
@@ -229,7 +275,48 @@ def fetch(path, token):
     return {"path": path, "status": status, "ms": (time.monotonic() - started) * 1000}
 
 
-def trial(driver, projects, sampler, idle_seconds, workers, project_root, unchanged):
+def browser_probe(token, stop):
+    from playwright.sync_api import sync_playwright
+
+    records = []
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(env=dict(os.environ, HOME=str(WORK)))
+        page = browser.new_page(extra_http_headers={"Authorization": f"Bearer {token}"})
+        base = f"http://127.0.0.1:{PORT}/"
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            with page.expect_response(lambda response: response.url.endswith("/api/portfolio/overview")) as loaded:
+                started = time.monotonic()
+                page.goto(base)
+            page.locator("#overviewContent [data-stat]").first.wait_for()
+            if not stop.is_set():
+                records.append({"phase": "initial_overview", "status": loaded.value.status,
+                                "ms": (time.monotonic() - started) * 1000})
+            while not stop.is_set():
+                for route, selector in (("projects", "#portfolioSearch"),
+                                        ("vulnerabilities", "#portfolioSearch"),
+                                        ("overview", "#overviewContent [data-stat]")):
+                    if stop.is_set():
+                        break
+                    started = time.monotonic()
+                    with page.expect_response(
+                            lambda response: response.url.partition("?")[0].endswith(f"/api/portfolio/{route}")) as loaded:
+                        page.locator(f'#sidebar a[data-page="{route}"]').click()
+                    page.locator(selector).first.wait_for()
+                    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                    if not stop.is_set():
+                        records.append({"phase": route, "status": loaded.value.status,
+                                        "ms": (time.monotonic() - started) * 1000})
+                stop.wait(0.3)
+        except Exception as error:
+            raise RuntimeError(f"Browser probe failed: {page.locator('#status').text_content()}; {errors}") from error
+        finally:
+            browser.close()
+    (WORK / "browser.json").write_text(json.dumps(records, indent=2))
+
+
+def trial(driver, projects, sampler, idle_seconds, workers, project_root, source_kind, unchanged, browser):
     env = dict(os.environ, HOME=str(WORK), ASE_API_TOKEN=secrets.token_urlsafe(32))
     phases = {}
     start = time.monotonic()
@@ -283,7 +370,8 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, unchan
             start = time.monotonic()
             for n in range(1, projects + 1):
                 project = project_root if project_root is not None else create_project(WORK / "fixtures", n)
-                execute([*command, "add", str(project), "--owner", "benchmark", "--monitor-local"], env=env)
+                source = ["--source-kind", source_kind] if source_kind is not None else []
+                execute([*command, "add", str(project), *source, "--owner", "benchmark", "--monitor-local"], env=env)
             phases["registration_seconds"] = time.monotonic() - start
 
             def scan(receipt_name):
@@ -309,7 +397,17 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, unchan
                     raise RuntimeError("benchmark assessed a project more than once")
                 return attempts
 
-            attempts = observe("active", lambda: scan("worker"))
+            if not browser:
+                attempts = observe("active", lambda: scan("worker"))
+            else:
+                stop_browser = threading.Event()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    browser_run = pool.submit(browser_probe, token, stop_browser)
+                    try:
+                        attempts = observe("active", lambda: scan("worker"))
+                    finally:
+                        stop_browser.set()
+                    browser_run.result()
             with server([*command, "start", "--poll-seconds", "60"], env, "recovery-worker"):
                 sampler.phase = "recovery"
                 time.sleep(idle_seconds)
@@ -345,9 +443,9 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, unchan
                 checks.append({"target": target, "evaluation": evaluation, "findings": sum(matches.values())})
                 connection.close()
             (WORK / "findings-checked.json").write_text(json.dumps(checks, indent=2))
-    if driver == "mariadb":
-        phases["mariadb_datadir_bytes"] = disk_bytes(WORK / "mariadb")
-    phases["fixture_bytes"] = disk_bytes(WORK / "fixtures")
+    if driver != "sqlite":
+        phases[f"{driver}_datadir_bytes"] = disk_bytes(WORK / driver)
+    phases["fixture_bytes"] = disk_bytes(project_root if project_root is not None else WORK / "fixtures")
     phases["ase_binary_bytes"] = Path(ASE).stat().st_size
     (WORK / "trial.json").write_text(json.dumps(phases, indent=2))
     print(json.dumps(phases))
@@ -383,21 +481,27 @@ def catalog(sampler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("sqlite", "mariadb", "catalog"))
+    parser.add_argument("mode", choices=("sqlite", "postgresql", "mysql", "mariadb", "catalog"))
     parser.add_argument("--projects", type=int, default=1)
     parser.add_argument("--idle-seconds", type=float, default=12)
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--project-root", type=Path, help="read-only input for a one-project trial")
+    parser.add_argument("--source-kind", choices=("directory", "oci-archive", "file"))
     parser.add_argument("--unchanged", action="store_true", help="also recheck unchanged inventories and catalog")
+    parser.add_argument("--browser", action="store_true", help="include Chromium and measure authenticated rendering")
     options = parser.parse_args()
     if options.project_root is not None and options.projects != 1:
         parser.error("--project-root requires --projects 1")
+    if options.source_kind is not None and options.project_root is None:
+        parser.error("--source-kind requires --project-root")
+    if options.browser and find_spec("playwright") is None:
+        parser.error("--browser requires the Playwright Python package and compatible Chromium")
     with Sampler(track_disk=options.mode == "catalog") as sampler:
         if options.mode == "catalog":
             catalog(sampler)
         else:
             trial(options.mode, options.projects, sampler, options.idle_seconds,
-                  options.workers, options.project_root, options.unchanged)
+                  options.workers, options.project_root, options.source_kind, options.unchanged, options.browser)
 
 
 if __name__ == "__main__":
