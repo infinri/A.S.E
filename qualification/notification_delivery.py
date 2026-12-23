@@ -22,8 +22,53 @@ from threading import Event, Thread
 import time
 
 
-def qualify(binary, root, outputs=None, interrupted_destination="webhook", metrics=None):
+def qualify_recovery(binary, root, profile, env, received, delivered):
+    recipient = "operator@example.test"
+    password = secrets.token_urlsafe(24)
+    env = env | {"ASE_BROWSER_AUTH_DB": str(root / "auth.db")}
+    command = [binary, "--config", profile]
+    subprocess.run(command + ["init"], cwd=root, env=env, stdout=subprocess.DEVNULL, check=True, timeout=15)
+    subprocess.run(command + ["auth", "init", "--username", "admin", "--email", recipient],
+                   cwd=root, env=env, stdout=subprocess.DEVNULL, input=password, text=True, check=True, timeout=15)
+    with subprocess.Popen(command + ["serve", "--port", "0"], cwd=root, env=env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as dashboard:
+        try:
+            assert select([dashboard.stderr], [], [], 10)[0], "dashboard startup timed out"
+            origin = dashboard.stderr.readline().decode().strip().removeprefix("A.S.E. dashboard listening at ")
+            assert re.fullmatch(r"http://127\.0\.0\.1:\d+", origin), origin
+            port = int(origin.rsplit(":", 1)[1])
+
+            def request(login):
+                connection = HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    connection.request("POST", "/api/auth/request-password-recovery", json.dumps({"login": login}),
+                                       {"Content-Type": "application/json", "Origin": origin})
+                    with connection.getresponse() as response:
+                        return response.status, response.read()
+                finally:
+                    connection.close()
+
+            assert request("admin") == (204, b"")
+            assert select([dashboard.stderr], [], [], 10)[0], "relay refusal was not reported"
+            assert b"could not deliver a password recovery email" in dashboard.stderr.readline()
+            assert not received
+            assert request("unknown-account") == (204, b"")
+            assert request(recipient) == (204, b"")
+            assert delivered.wait(10), "recovery retry did not reach the relay"
+            message, = received
+            assert message["To"] == recipient
+            assert re.search(re.escape(origin) + r"/#reset=[a-f0-9]{64}", message.get_payload(decode=True).decode())
+        finally:
+            dashboard.terminate()
+            dashboard.wait(timeout=5)
+    print("Password recovery accepted after a temporary SMTP refusal, with a neutral dashboard response.")
+
+
+def qualify(binary, root, outputs=None, interrupted_destination="webhook", metrics=None,
+            foreground_outage=False, recovery_only=False):
     hosts = {"slack": "hooks.slack.com", "teams": "teams.test", "webhook": "audit.test", "email": "smtp.test"}
+    if recovery_only:
+        hosts = {"email": hosts["email"]}
     assert all(socket.gethostbyname(host) == "127.0.0.1" for host in hosts.values())
     ca, ca_key, csr, cert, key = [root / name for name in ("ca.pem", "ca.key", "request", "cert.pem", "server.key")]
     def openssl(*args):
@@ -42,6 +87,7 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
     receive_times = defaultdict(list)
     timings = {}
     accepted, release = Event(), Event()
+    refused, recovery_delivered = Event(), Event()
     dashboard_address = ("127.0.0.1", 18788)
     dashboard_origin = "https://127.0.0.1"
 
@@ -87,8 +133,10 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                 release.wait(20)
                 self.close_connection = True
                 return
-            retry = destination == "webhook" and len(received[destination]) == 1
-            self.send_response(429 if retry else 200)
+            first = len(received[destination]) == 1
+            retry = destination == "webhook" and first
+            unavailable = destination == "outage" and first
+            self.send_response(429 if retry else 503 if unavailable else 200)
             self.send_header("Content-Length", "2")
             if retry:
                 self.send_header("Retry-After", "2")
@@ -107,15 +155,21 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                 elif verb == b"DATA":
                     self.wfile.write(b"354 Send message\r\n")
                     body = b"".join(iter(self.rfile.readline, b".\r\n"))
-                    received["email"].append(message_from_bytes(body))
-                    receive_times["email"].append(time.perf_counter())
-                    response = b"250 queued"
+                    if recovery_only and not refused.is_set():
+                        refused.set()
+                        response = b"451 temporary refusal"
+                    else:
+                        received["email"].append(message_from_bytes(body))
+                        receive_times["email"].append(time.perf_counter())
+                        response = b"250 queued"
                 elif verb == b"QUIT":
                     self.wfile.write(b"221 closing\r\n")
                     return
                 else:
                     response = b"250 OK"
                 self.wfile.write(response + b"\r\n")
+                if recovery_only and response == b"250 queued":
+                    recovery_delivered.set()
 
     env = dict(os.environ, SSL_CERT_FILE=str(ca), NO_PROXY="*", no_proxy="*", FIXTURE_USER="demo", FIXTURE_PASSWORD="demo")
     base = dashboard_origin + "/" if outputs else "http://127.0.0.1:18788/"
@@ -133,6 +187,16 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                 print(f'allowed_host="{host}"\nendpoint_env="{variable}"\ninclude_findings=true', file=file)
                 if name == "slack":
                     print(f'dashboard_base_url="{base}"', file=file)
+    if recovery_only:
+        with ThreadingTCPServer(("127.0.0.1", 465), Relay) as relay:
+            relay.socket = tls.wrap_socket(relay.socket, server_side=True)
+            Thread(target=relay.serve_forever, daemon=True).start()
+            try:
+                qualify_recovery(binary, root, profile, env, received["email"], recovery_delivered)
+            finally:
+                relay.shutdown()
+        return
+
     def run(*args, success=True):
         result = subprocess.run([binary, "--config", profile, *args], cwd=root, env=env, capture_output=True, timeout=45)
         assert (result.returncode == 0) == success, (args, result.stdout, result.stderr)
@@ -202,6 +266,7 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
         assert len(received["slack"]) == len(received["teams"]) == len(received["email"]) == 1
         assert len(received["webhook"]) == 2 and received["webhook"][0] == received["webhook"][1]
         assert received["webhook"][0][0] and received["webhook"][0][1]["evaluation_id"] == int(evaluation)
+        timings["rate_limit_retry"]["retry_seconds"] = receive_times["webhook"][1] - receive_times["webhook"][0]
         assert "Security assessment available for review" in received["slack"][0][1]["text"]
         assert "3 security advisories newly detected for this project" in received["slack"][0][1]["text"]
         assert "1 previously detected advisory now meets the notification criteria" in received["slack"][0][1]["text"]
@@ -304,6 +369,33 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
         assert "pkg:npm/fixture@2.0.0" in received["teams"][-1][1]["attachments"][0]["content"]["body"][0]["text"]
         assert "verified remediation" in received["email"][-1]["Subject"]
         assert received["email"][-1]["Message-ID"] != received["email"][0]["Message-ID"]
+        if foreground_outage:
+            outage = str(run("evaluate", "--target", "1", "--allow-advisory-lookup")["evaluation_id"])
+            run("notify", "enqueue", "--evaluation", outage, "--destination", "webhook")
+            worker_env = env | {"FIXTURE_WEBHOOK": "https://audit.test/outage"}
+            with subprocess.Popen(
+                    [binary, "--config", profile, "start", "--poll-seconds", "5", "--deliver-to", "webhook"],
+                    cwd=root, env=worker_env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as worker:
+                try:
+                    deadline = time.monotonic() + 50
+                    saw_retry = False
+                    while time.monotonic() < deadline:
+                        row, = run("notify", "status", "--evaluation", outage)
+                        saw_retry |= row["state"] == "retry_wait" and row["attempts"] == 1
+                        if row["state"] == "delivered":
+                            break
+                        assert worker.poll() is None
+                        time.sleep(0.2)
+                    assert saw_retry and row["state"] == "delivered" and row["attempts"] == 2, row
+                    assert len(received["outage"]) == 2 and received["outage"][0] == received["outage"][1]
+                    timings["foreground_outage"] = {
+                        "retry_seconds": receive_times["outage"][1] - receive_times["outage"][0],
+                        "receiver_posts": len(received["outage"]),
+                        "delivered_outbox_rows": 1,
+                    }
+                finally:
+                    worker.terminate()
+                    worker.wait(timeout=5)
         # Kill a separate sender after the receiver records the request and before it replies.
         second = str(run("evaluate", "--target", "1", "--allow-advisory-lookup")["evaluation_id"])
         run("notify", "enqueue", "--evaluation", second, "--destination", interrupted_destination)
@@ -328,6 +420,12 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
         assert row["state"] == "delivered" and row["attempts"] == 2
         assert len(received["interrupted"]) == 2 and received["interrupted"][0] == received["interrupted"][1]
         assert received["interrupted"][0][0]
+        timings["interrupted_delivery"] = {
+            "destination": interrupted_destination,
+            "receiver_posts": len(received["interrupted"]),
+            "delivered_outbox_rows": 1,
+            "retry_seconds": receive_times["interrupted"][1] - receive_times["interrupted"][0],
+        }
         web.shutdown()
         relay.shutdown()
     if metrics:
@@ -342,7 +440,9 @@ if __name__ == "__main__":
     parser.add_argument("outputs", nargs="?", type=Path)
     parser.add_argument("--interrupt", choices=("webhook", "slack"), default="webhook")
     parser.add_argument("--metrics", type=Path)
+    parser.add_argument("--foreground-outage", action="store_true")
+    parser.add_argument("--recovery-only", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
         qualify(args.binary.resolve(), Path(directory), args.outputs.resolve() if args.outputs else None,
-                args.interrupt, args.metrics)
+                args.interrupt, args.metrics, args.foreground_outage, args.recovery_only)

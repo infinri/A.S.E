@@ -39,6 +39,12 @@ pub(crate) struct EmailRelay {
     from: Mailbox,
 }
 
+enum Submission {
+    Accepted,
+    Rejected { permanent: bool },
+    Unconfirmed,
+}
+
 impl EmailDestination {
     pub(super) fn prepare(&self) -> Result<PreparedEmail> {
         Ok(PreparedEmail {
@@ -139,7 +145,7 @@ impl PreparedEmail {
 }
 
 impl EmailRelay {
-    pub(crate) async fn send_password_reset(&self, recipient: &str, link: &str) -> Result<()> {
+    pub(crate) async fn send_password_reset(&self, recipient: &str, link: &str) -> Result<bool> {
         let address = recipient
             .parse::<lettre::Address>()
             .map_err(|_| anyhow!("invalid password recovery address"))?;
@@ -151,18 +157,30 @@ impl EmailRelay {
                 "Open the link below to reset your A.S.E. password. It expires in 15 minutes and can be used once.\n\n{link}\n\nIf you did not request a reset, you can ignore this email."
             ))
             .map_err(|_| anyhow!("could not construct password recovery email"))?;
-        ensure!(
-            matches!(self.send(message).await, DeliveryOutcome::Delivered),
-            "password recovery email was not accepted by the relay"
-        );
-        Ok(())
+        match self.submit(message).await {
+            Submission::Accepted => Ok(true),
+            Submission::Rejected { .. } => Ok(false),
+            Submission::Unconfirmed => {
+                anyhow::bail!("password recovery email acceptance could not be confirmed")
+            }
+        }
     }
 
     async fn send(&self, message: Message) -> DeliveryOutcome {
-        match tokio::time::timeout(SEND_TIMEOUT, self.mailer.send(message)).await {
-            Ok(Ok(_)) => DeliveryOutcome::Delivered,
-            Ok(Err(error)) if error.is_permanent() => DeliveryOutcome::PermanentFailure,
+        match self.submit(message).await {
+            Submission::Accepted => DeliveryOutcome::Delivered,
+            Submission::Rejected { permanent: true } => DeliveryOutcome::PermanentFailure,
             _ => DeliveryOutcome::Retry { retry_after: None },
+        }
+    }
+
+    async fn submit(&self, message: Message) -> Submission {
+        match tokio::time::timeout(SEND_TIMEOUT, self.mailer.send(message)).await {
+            Ok(Ok(_)) => Submission::Accepted,
+            Ok(Err(error)) if error.status().is_some() => Submission::Rejected {
+                permanent: error.is_permanent(),
+            },
+            _ => Submission::Unconfirmed,
         }
     }
 }

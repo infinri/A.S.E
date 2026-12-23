@@ -6,6 +6,13 @@ use super::advisory::AdvisoryStore;
 
 pub(crate) const TARGET_LIMIT: usize = 400;
 pub(crate) const RECORD_LIMIT: usize = 2_000;
+pub(crate) const RECENT_ACTIVITY_LIMIT: usize = 10;
+
+pub(crate) enum ObservationSelection {
+    Portfolio,
+    Exact(i64),
+    Recent,
+}
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Project {
@@ -207,10 +214,54 @@ impl AdvisoryStore<'_> {
         }))
     }
 
+    pub(crate) async fn portfolio_current_inventories(
+        self,
+        ids: &[i64],
+        known: &[(i64, [u8; 32])],
+        mut visit: impl FnMut(i64, Option<[u8; 32]>, Option<Vec<u8>>) -> bool,
+    ) -> Result<()> {
+        read!(self, db, {
+            let mut query = QueryBuilder::new("SELECT s.id,s.digest,");
+            if known.is_empty() {
+                query.push("s.raw");
+            } else {
+                query.push("CASE WHEN ");
+                let mut keys = query.separated(" OR ");
+                for (id, digest) in known {
+                    keys.push("(s.id = ")
+                        .push_bind_unseparated(*id)
+                        .push_unseparated(" AND s.digest = ")
+                        .push_bind_unseparated(digest.as_slice())
+                        .push_unseparated(")");
+                }
+                query.push(" THEN NULL ELSE s.raw END");
+            }
+            query.push(
+                " FROM inventory_heads h
+                  JOIN inventory_observations o ON o.id=h.observation_id
+                  JOIN inventory_snapshots s ON s.id=o.snapshot_id AND s.target_id=h.target_id
+                  WHERE 1=1",
+            );
+            restrict!(query, Some(ids), "s.target_id");
+            query
+                .push(" ORDER BY o.id DESC LIMIT ")
+                .push_bind((RECORD_LIMIT + 1) as i64);
+            let mut rows = query
+                .build_query_as::<(i64, Vec<u8>, Option<Vec<u8>>)>()
+                .fetch(&db.pool);
+            while let Some((id, digest, raw)) = rows.try_next().await? {
+                if !visit(id, digest.try_into().ok(), raw) {
+                    break;
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub(crate) async fn portfolio_observations(
         self,
         ids: &[i64],
-        lookup: Option<i64>,
+        selection: ObservationSelection,
         load_inventory: bool,
         mut visit: impl FnMut(Observation) -> bool,
     ) -> Result<()> {
@@ -233,10 +284,36 @@ impl AdvisoryStore<'_> {
                        JOIN inventory_snapshots s ON s.id=o.snapshot_id
                        LEFT JOIN inventory_heads h ON h.target_id=s.target_id WHERE 1=1",
                 );
-            if let Some(id) = lookup {
-                query.push(" AND o.id=").push_bind(id);
-            } else if load_inventory {
-                query.push(" AND h.observation_id=o.id");
+            match selection {
+                ObservationSelection::Exact(id) => {
+                    query.push(" AND o.id=").push_bind(id);
+                }
+                ObservationSelection::Portfolio if load_inventory => {
+                    query.push(" AND h.observation_id=o.id");
+                }
+                ObservationSelection::Portfolio => (),
+                ObservationSelection::Recent => {
+                    query.push(concat!(
+                        " AND o.id IN (SELECT id FROM (SELECT id FROM (SELECT o.id,",
+                        db_epoch!("o.first_recorded_at"),
+                        " AS date FROM inventory_observations o
+                          JOIN inventory_snapshots s ON s.id=o.snapshot_id WHERE 1=1"
+                    ));
+                    restrict!(query, Some(ids), "s.target_id");
+                    query
+                        .push(" ORDER BY o.id DESC LIMIT ")
+                        .push_bind(RECORD_LIMIT as i64)
+                        .push(") bounded ORDER BY date DESC, ")
+                        .push(match self {
+                            AdvisoryStore::Sqlite(_) | AdvisoryStore::Postgres(_) => {
+                                "CAST(id AS TEXT)"
+                            }
+                            AdvisoryStore::Mysql(_) => "CAST(id AS CHAR)",
+                        })
+                        .push(" LIMIT ")
+                        .push_bind(RECENT_ACTIVITY_LIMIT as i64)
+                        .push(") recent)");
+                }
             }
             restrict!(query, Some(ids), "s.target_id");
             query
@@ -316,7 +393,11 @@ impl AdvisoryStore<'_> {
         Ok(())
     }
 
-    pub(crate) async fn portfolio_occurrences(self, ids: &[i64]) -> Result<Vec<Occurrence>> {
+    pub(crate) async fn portfolio_occurrences(
+        self,
+        ids: &[i64],
+        limit: usize,
+    ) -> Result<Vec<Occurrence>> {
         Ok(read!(self, db, {
             let mut query = QueryBuilder::new(concat!(
                 "SELECT o.id,o.target_id AS target,",
@@ -356,7 +437,7 @@ impl AdvisoryStore<'_> {
             restrict!(query, Some(ids), "o.target_id");
             query
                 .push(" ORDER BY o.id DESC LIMIT ")
-                .push_bind((RECORD_LIMIT + 1) as i64);
+                .push_bind((limit + 1) as i64);
             query.build_query_as().fetch_all(&db.pool).await?
         }))
     }

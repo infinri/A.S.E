@@ -116,9 +116,10 @@ verify the account owner's identity and run `ase auth recovery-code --username U
 on the service host with the instance's `ASE_BROWSER_AUTH_DB` selected.
 Share the code privately. The user enters it in **Forgot your password?**.
 Links and codes expire after 15 minutes and work once. The email flow sends
-one link per account while a code or link is valid. A new CLI code replaces
-any existing link or code. Resetting the password ends the account's
-existing dashboard sessions.
+one link per account while a code or link is valid. If the SMTP relay
+explicitly rejects the message, another request can send a new link. A new
+CLI code replaces any existing link or code. Resetting the password ends
+the account's existing dashboard sessions.
 
 For a direct single-user installation, set `ASE_TRUSTED_LOCAL=1` for the
 server and local shell. `ase auth local --port 8787` issues a one-use link
@@ -162,11 +163,13 @@ System Health presents the same operational checks as `ase doctor`.
 | Endpoint | Operation |
 | --- | --- |
 | GET /api/health | Read the same operational checks as the CLI |
+| GET /api/health/operations | Read the database-backed monitoring and notification state for an instance-wide session. System Health uses the full check for local provider verification. |
 | GET /api/portfolio/overview | Read a bounded, session-scoped portfolio summary |
 | GET /api/portfolio/{section} | Read a searchable, filtered monitoring list. Sections are projects, technologies, vulnerabilities, evidence, remediation and activity. |
 | GET /api/system-integrations | Read the redacted integration and effective settings summary for an instance-wide session |
 | GET /api/targets | List registered targets |
 | POST /api/targets | Register a source with optional name, owner and declared technology version |
+| DELETE /api/targets/{id} | Permanently purge a project and its owned records. Requires operator write access and JSON such as `{"confirm":"42"}` for target 42. Success returns HTTP 204. Active leased work returns HTTP 409. |
 | POST /api/targets/{id}/owner | Assign the target to the owner named in `{"owner":"operations"}`. Future evaluations use that owner's routing. CLI equivalent is `ase assign-owner --target ID --owner operations`. |
 | POST /api/targets/{id}/schedule | Enable or replace the recurring schedule. Supply `every_seconds` and the chosen CLI schedule booleans using underscores. Worker permissions and current-observation upload consent still apply. |
 | GET /api/destinations | List configured notification destination names |
@@ -192,7 +195,7 @@ assert deployment context, bind local executables, configure credentials
 or run delivery workers. The dashboard supports owner assignment,
 recurring schedules, worker permissions, owner routing, inventory and
 findings pagination, remediation and exception history, and named
-notification queues.
+notification queues. Follow the [project purge procedure](../operator-manual.md#change-ownership-pause-or-purge-a-project) before permanently removing a project.
 For organization boundaries and OIDC deployment instructions, see [organization deployment](organization-deployment.md) and [OIDC gateway](oidc-gateway.md).
 
 ## Reproduce the constrained SQLite deployment

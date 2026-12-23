@@ -159,6 +159,13 @@
 <button>Save and enable schedule</button>
 </form>
 <p class="muted">A worker must be running with permission for the selected tasks.</p>
+</details>
+<details><summary>Permanently delete project</summary>
+<p>Stop workers and other writers before deleting this project. Its registration, schedule, and stored evidence will be removed. A minimal deletion record remains in the audit history.</p>
+<form class="purge">
+<label>Enter project ID <strong data-project-id></strong> to confirm <input name="confirm" inputmode="numeric" pattern="[0-9]+" required autocomplete="off"></label>
+<button>Permanently delete project</button>
+</form>
 </details></section></template>
 <div id="detail"></div>
 <form id="importForm" hidden><label>Import a local CycloneDX or SPDX JSON file<input type="file" id="sbom" accept=".json,application/json" required></label><button>Import inventory</button></form>

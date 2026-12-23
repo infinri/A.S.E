@@ -10,7 +10,7 @@ ase --config source.toml migrate-database --to-config destination.toml --verify-
 ase --config destination.toml doctor
 ```
 
-The command streams all 17 business tables in dependency order. It preserves record IDs, binary reports and inventories, selected observations and their provenance, advisory occurrences, exception and remediation history, API audit intents and outcomes, schedule leases, notification attempts, routing watermarks and idempotency keys. For each table it checks a deterministic SHA-256 digest and row count against the destination inside the write transaction. The command emits the verified per-table manifest after commit.
+The command streams all 20 business tables in dependency order. It preserves record IDs, binary reports and inventories, selected observations and their provenance, advisory occurrences, exception and remediation history, API audit intents and outcomes, purged project IDs, schedule leases, notification attempts, routing watermarks and idempotency keys. For each table it checks a deterministic SHA-256 digest and row count against the destination inside the write transaction. The command emits the verified per-table manifest after commit.
 
 Use the destination profile for the worker after cutover. Copy and validate operator configuration separately, including notification routes, credential references, provider pins, executables and caches. Leases retain their original expiration times. Before starting delivery, confirm the previous worker has stopped.
 
@@ -18,7 +18,7 @@ Use the destination profile for the worker after cutover. Copy and validate oper
 
 If the command loses its connection during commit, keep writers stopped and run the same command with `--verify-only`. A successful comparison confirms the complete transfer. A rolled-back destination can be reused by rerunning the original command. A destination with existing application records refuses another copy. Investigate mismatches against the source and the saved manifest before selecting a fresh empty destination.
 
-The destination transaction covers all business rows. Its schema and migration ledger can already exist after interruption. The PostgreSQL destination role needs ownership of the A.S.E. tables to restart identity generators above the maximum copied ID. SQLite and InnoDB allocate their next IDs using their native rules. Gaps from deleted or rolled-back allocations can differ across engines. The command transfers the application schema represented by this A.S.E. version. Operator-created tables, triggers, grants, logical replication state and engine metadata require database-native tooling. Custom triggers that change business data can cause verification to fail. Destination size and type limits still apply.
+The destination transaction covers all business rows. Its schema and migration ledger can already exist after interruption. The PostgreSQL destination role needs ownership of the A.S.E. tables to restart identity generators. Every engine allocates new project IDs above the highest existing or purged ID. Gaps from rolled-back allocations can differ across engines. The command transfers the application schema represented by this A.S.E. version. Operator-created tables, triggers, grants, logical replication state and engine metadata require database-native tooling. Custom triggers that change business data can cause verification to fail. Destination size and type limits still apply.
 
 ## Reproducing the populated contract
 

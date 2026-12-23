@@ -453,8 +453,10 @@ impl Store {
         lease: &EvaluationLease,
         now: i64,
         succeeded: bool,
+        minimum_retry_seconds: u32,
     ) -> Result<bool> {
-        Self::finish_evaluation_using(&self.pool, lease, now, succeeded).await
+        Self::finish_evaluation_using(&self.pool, lease, now, succeeded, minimum_retry_seconds)
+            .await
     }
 
     pub(super) async fn finish_evaluation_using<'a>(
@@ -462,6 +464,7 @@ impl Store {
         lease: &EvaluationLease,
         now: i64,
         succeeded: bool,
+        minimum_retry_seconds: u32,
     ) -> Result<bool> {
         validate_timestamp(now)?;
         // All expressions use the row before the update. On failure the
@@ -469,7 +472,7 @@ impl Store {
         let changed = sqlx::query(
             "UPDATE evaluation_schedules
              SET next_due_at = ?1 + CASE WHEN ?2 THEN interval_seconds
-                    ELSE min(interval_seconds, 3600, 60 << min(consecutive_failures, 6)) END,
+                    ELSE max(min(interval_seconds, 3600, 60 << min(consecutive_failures, 6)), ?6) END,
                  last_finished_at = ?1,
                  last_succeeded_at = CASE WHEN ?2 THEN ?1 ELSE last_succeeded_at END,
                  last_failed_at = CASE WHEN ?2 THEN last_failed_at ELSE ?1 END,
@@ -484,6 +487,7 @@ impl Store {
         .bind(lease.target_id)
         .bind(lease.generation)
         .bind(lease.expires_at)
+        .bind(i64::from(minimum_retry_seconds))
         .execute(executor)
         .await?;
         Ok(changed.rows_affected() == 1)
@@ -669,11 +673,14 @@ impl super::advisory::AdvisoryStore<'_> {
         lease: &EvaluationLease,
         now: i64,
         succeeded: bool,
+        minimum_retry_seconds: u32,
     ) -> Result<bool> {
         with_store!(
             self,
             store,
-            store.finish_evaluation(lease, now, succeeded).await
+            store
+                .finish_evaluation(lease, now, succeeded, minimum_retry_seconds)
+                .await
         )
     }
 }
@@ -713,13 +720,13 @@ mod tests {
         assert_eq!(original.target_id, target);
         assert_eq!(original.expires_at, 1_300);
         assert!(second.claim_due_evaluation(1_299, false).await?.is_none());
-        assert!(!first.finish_evaluation(&original, 1_300, true).await?);
+        assert!(!first.finish_evaluation(&original, 1_300, true, 0).await?);
 
         let reclaimed = second.claim_due_evaluation(1_300, false).await?.unwrap();
         assert!(reclaimed.generation > original.generation);
-        assert!(!first.finish_evaluation(&original, 1_301, true).await?);
-        assert!(first.finish_evaluation(&reclaimed, 1_301, true).await?);
-        assert!(!second.finish_evaluation(&reclaimed, 1_302, true).await?);
+        assert!(!first.finish_evaluation(&original, 1_301, true, 0).await?);
+        assert!(first.finish_evaluation(&reclaimed, 1_301, true, 0).await?);
+        assert!(!second.finish_evaluation(&reclaimed, 1_302, true, 0).await?);
         Ok(())
     }
 
@@ -732,12 +739,12 @@ mod tests {
         assert!(!store.pause_evaluation_schedule(target).await?);
         store.schedule_evaluation(target, 300, 100, None).await?;
         let original = store.claim_due_evaluation(101, false).await?.unwrap();
-        assert!(store.finish_evaluation(&original, 102, false).await?);
+        assert!(store.finish_evaluation(&original, 102, false, 0).await?);
 
         let prior = store.claim_due_evaluation(162, false).await?.unwrap();
         assert!(store.pause_evaluation_schedule(target).await?);
         assert!(!store.pause_evaluation_schedule(target).await?);
-        assert!(!store.finish_evaluation(&prior, 164, false).await?);
+        assert!(!store.finish_evaluation(&prior, 164, false, 0).await?);
         assert!(store.claim_due_evaluation(165, false).await?.is_none());
 
         let schedule = store.schedule_evaluation(target, 600, 166, None).await?;
@@ -748,7 +755,7 @@ mod tests {
         store.schedule_evaluation(target, 900, 167, None).await?;
         assert!(
             !store
-                .finish_evaluation(&previously_current, 168, true)
+                .finish_evaluation(&previously_current, 168, true, 0)
                 .await?
         );
         assert!(store.claim_due_evaluation(168, false).await?.is_some());
@@ -785,7 +792,7 @@ mod tests {
         let mut due = 100;
         for delay in [60, 120, 240, 300, 300] {
             let lease = store.claim_due_evaluation(due, false).await?.unwrap();
-            assert!(store.finish_evaluation(&lease, due + 1, false).await?);
+            assert!(store.finish_evaluation(&lease, due + 1, false, 0).await?);
             due += 1 + delay;
             assert!(store.claim_due_evaluation(due - 1, false).await?.is_none());
         }
@@ -797,7 +804,7 @@ mod tests {
         assert_eq!(schedule.last_failed_at, Some(due - 300));
         assert_eq!(schedule.next_due_at, due);
         let lease = store.claim_due_evaluation(due, false).await?.unwrap();
-        assert!(store.finish_evaluation(&lease, due + 1, true).await?);
+        assert!(store.finish_evaluation(&lease, due + 1, true, 0).await?);
 
         let schedule = store.evaluation_schedule(target).await?.unwrap();
         assert_eq!(schedule.consecutive_failures, 0);
@@ -861,7 +868,7 @@ mod tests {
         store
             .schedule_evaluation(rematch_target, 300, 102, None)
             .await?;
-        assert!(!store.finish_evaluation(&rematch, 103, true).await?);
+        assert!(!store.finish_evaluation(&rematch, 103, true, 0).await?);
         let replaced = store.claim_due_evaluation(103, false).await?.unwrap();
         assert_eq!(replaced.target_id, rematch_target);
         assert_eq!(replaced.rematch_observation_id, None);

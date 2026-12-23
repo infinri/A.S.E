@@ -31,6 +31,7 @@ macro_rules! finish_scheduled_publication {
                     lease,
                     crate::runtime::unix_seconds()?,
                     true,
+                    0,
                 )
                 .await?,
                 "evaluation lease expired before publication completed"
@@ -867,7 +868,7 @@ mod tests {
                 // Simulate the worker leaving after commit, before completing
                 // the lease. The next evaluation must preserve deduplication.
             } else {
-                assert!(store.finish_evaluation(&lease, now, true).await?);
+                assert!(store.finish_evaluation(&lease, now, true, 0).await?);
             }
             let deliveries = store.notification_deliveries(id).await?;
             let routed = deliveries

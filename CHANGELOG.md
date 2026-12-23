@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Standalone Rust CLI, embedded dashboard and authenticated API, with guided setup and native packages.
 - SQLite, PostgreSQL, MySQL and MariaDB support, portable database transfer and recovery.
+- Operator-controlled project purge with explicit ID confirmation, retained audit records and fresh IDs on re-enrollment.
 - Multi-ecosystem inventory, OSV and Grype intelligence, scheduling, notifications and verified remediation.
 - Dependency graphs, package behavior and provenance evidence, function-level evidence across eight qualified application ecosystems, policy and risk evaluation, approval-gated remediation and enterprise access controls.
 - Native qualification across five platform configurations, signed upgrade rehearsals and documented engineering completion.

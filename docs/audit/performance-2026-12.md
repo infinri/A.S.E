@@ -106,6 +106,9 @@ The sampler now records shared memory separately from other file pages and total
 
 ## December 22 replay
 
+[Follow-up investigation of the mixed API p95 signal](api-tail-2026-12.md).
+[Portfolio Overview optimization and worker-priority replay](portfolio-optimization-2026-12.md).
+
 The baseline and candidate were rebuilt with Rust 1.100.1 in the same container. The December 15 Grype catalog failed its five-day age check, so both builds used one pinned December 22 catalog with age and hash validation enabled. Each trial used a fresh SQLite database and started with zero resident catalog pages. The five-project workload ran on the same workstation and logical CPU 7 with one vCPU, a 2 GiB memory limit and no swap. The workstation still hosted other services.
 
 The table gives the median of three independent trials per build and the observed range in parentheses. Latency percentiles were calculated for each process run before taking the median.

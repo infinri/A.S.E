@@ -82,8 +82,9 @@ pub(crate) async fn register_sources(
         AdvisoryStore::Sqlite(db) => {
             let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await?;
             let result = sqlx::query(
-                "INSERT INTO targets (name,source,owner)
-                 SELECT p.value,p.value,? FROM json_each(?) p
+                "INSERT INTO targets (id,name,source,owner)
+                 SELECT (SELECT id FROM target_id_floor) + row_number() OVER (ORDER BY p.key),
+                        p.value,p.value,? FROM json_each(?) p
                  LEFT JOIN targets t ON t.source=p.value WHERE t.id IS NULL",
             )
             .bind(owner)

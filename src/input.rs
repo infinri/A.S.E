@@ -6,6 +6,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
+pub(crate) const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
+
 /// Only absence permits a fallback. A dangling link still occupies its path.
 pub(crate) fn entry_exists(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
@@ -158,10 +160,50 @@ pub(crate) async fn read_response_body(
     read_success_body(response, limit).await
 }
 
+pub(crate) fn retry_after(header: Option<&reqwest::header::HeaderValue>) -> Option<u32> {
+    let value = header?.to_str().ok()?;
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.min(u64::from(MAX_RETRY_AFTER_SECONDS)) as u32);
+    }
+    let due = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .timestamp();
+    Some(
+        due.saturating_sub(crate::runtime::unix_seconds().ok()?)
+            .clamp(0, i64::from(MAX_RETRY_AFTER_SECONDS)) as u32,
+    )
+}
+
+#[derive(Debug)]
+pub(crate) struct RateLimited {
+    pub retry_after_seconds: u32,
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "remote returned HTTP {}",
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        )
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
 pub(crate) async fn read_success_body(
     mut response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>> {
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+        && let Some(retry_after_seconds) =
+            retry_after(response.headers().get(reqwest::header::RETRY_AFTER))
+    {
+        return Err(RateLimited {
+            retry_after_seconds,
+        }
+        .into());
+    }
     ensure!(
         response.status().is_success(),
         "remote returned HTTP {}",
@@ -199,4 +241,25 @@ fn in_memory_and_streamed_sha256_match_the_million_a_vector() -> Result<()> {
     assert_eq!(size, bytes.len() as u64);
     assert_eq!(digest, expected);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::HeaderValue;
+
+    #[test]
+    fn parses_delta_seconds_and_http_date_retry_after() {
+        assert_eq!(retry_after(Some(&HeaderValue::from_static("90"))), Some(90));
+        assert_eq!(
+            retry_after(Some(&HeaderValue::from_static("tomorrow"))),
+            None
+        );
+        let date = HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(retry_after(Some(&date)), Some(0));
+        let date = chrono::Utc::now() + chrono::Duration::seconds(90);
+        let value =
+            HeaderValue::from_str(&date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()).unwrap();
+        assert!(matches!(retry_after(Some(&value)), Some(89..=90)));
+    }
 }

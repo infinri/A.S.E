@@ -146,6 +146,7 @@ pub mod notifications;
 pub mod package_behavior;
 pub mod portable;
 pub(crate) mod portfolio;
+pub(crate) mod project_purge;
 pub mod remediation;
 pub mod schedule;
 mod targets;
@@ -396,7 +397,8 @@ impl Store {
         owner: Option<&str>,
     ) -> Result<Target> {
         sqlx::query_as::<_, Target>(
-            "INSERT INTO targets (name, source, owner) VALUES (?, ?, ?)
+            "INSERT INTO targets (id, name, source, owner)
+             SELECT id + 1, ?, ?, ? FROM target_id_floor
              RETURNING id, name, source, owner, created_at",
         )
         .bind(name)

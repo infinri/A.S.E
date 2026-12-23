@@ -1,6 +1,7 @@
 """Measure release A.S.E. in a Docker cgroup. See docs/rebuild/server-benchmark.md."""
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import csv
@@ -9,9 +10,11 @@ import http.client
 from importlib.util import find_spec
 import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
 import sqlite3
+import ssl
 import subprocess
 import threading
 import time
@@ -260,19 +263,91 @@ def configure(database_config):
     return [ASE, "--config", str(profile)]
 
 
-def fetch(path, token):
+def fetch(path, token, payload=None):
     started = time.monotonic()
     connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=8)
     try:
-        connection.request("GET", path, headers={"Authorization": f"Bearer {token}"})
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        connection.request("GET" if payload is None else "POST", path, payload, headers)
         response = connection.getresponse()
         response.read()
         status = response.status
-    except OSError:
+    except (OSError, http.client.HTTPException):
         status = 0
     finally:
         connection.close()
     return {"path": path, "status": status, "ms": (time.monotonic() - started) * 1000}
+
+
+@contextlib.contextmanager
+def notification_receiver(command, env):
+    ca, ca_key, cert, key, csr, extensions = (
+        WORK / name for name in ("receiver-ca.pem", "receiver-ca.key", "receiver.pem",
+                                 "receiver.key", "receiver.csr", "receiver.extensions"))
+    def openssl(*args):
+        subprocess.run(["openssl", *args], capture_output=True, check=True)
+
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+            "-subj", "/CN=A.S.E. benchmark CA", "-keyout", ca_key, "-out", ca,
+            "-addext", "basicConstraints=critical,CA:TRUE")
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=hooks.slack.com",
+            "-keyout", key, "-out", csr)
+    extensions.write_text("extendedKeyUsage=serverAuth\nsubjectAltName=DNS:hooks.slack.com\n")
+    openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial",
+            "-out", cert, "-days", "2", "-extfile", extensions)
+    env.update(SSL_CERT_FILE=str(ca), NO_PROXY="*", no_proxy="*",
+               ASE_BENCH_WEBHOOK="https://hooks.slack.com/alert")
+    with Path(command[-1]).open("a") as config:
+        config.write('''
+[notifications.fixture]
+provider = "slack"
+endpoint_env = "ASE_BENCH_WEBHOOK"
+allowed_host = "hooks.slack.com"
+[notification_routes.benchmark]
+grype_summary = ["fixture"]
+''')
+    received = []
+
+    class Webhook(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append({"at": time.monotonic(), "key": self.headers["Idempotency-Key"],
+                             "body_bytes": len(json.dumps(payload))})
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    with ThreadingHTTPServer(("127.0.0.1", 443), Webhook) as receiver:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        receiver.socket = tls.wrap_socket(receiver.socket, server_side=True)
+        thread = threading.Thread(target=receiver.serve_forever)
+        thread.start()
+        try:
+            yield received
+        finally:
+            receiver.shutdown()
+            thread.join()
+
+
+def queue_state(db):
+    due, leased, succeeded, failed = db.execute("""
+        SELECT count(CASE WHEN enabled AND next_due_at <= unixepoch()
+                               AND lease_expires_at IS NULL THEN 1 END),
+               count(lease_expires_at), count(last_succeeded_at), count(last_failed_at)
+        FROM evaluation_schedules
+    """).fetchone()
+    deliveries = dict(db.execute("SELECT state, count(*) FROM notification_deliveries GROUP BY state"))
+    return dict(due=due, leased=leased, succeeded=succeeded, failed=failed, deliveries=deliveries)
+
+
+def io_boundary():
+    return {"block": (CG / "io.stat").read_text(),
+            "reaped_logical": Path("/proc/self/io").read_text()}
 
 
 def browser_probe(token, stop):
@@ -316,7 +391,79 @@ def browser_probe(token, stop):
     (WORK / "browser.json").write_text(json.dumps(records, indent=2))
 
 
-def trial(driver, projects, sampler, idle_seconds, workers, project_root, source_kind, unchanged, browser):
+def capacity_drain(command, env, projects, workers, token, clients, simultaneous, deadline):
+    started = time.monotonic()
+    io = {"active_start": io_boundary()}
+    rows = []
+    if simultaneous:
+        settings = json.dumps({"every_seconds": 3600, "scan_grype": True, "refresh_inventory": True})
+        with ThreadPoolExecutor(max_workers=clients) as pool:
+            scheduled = list(pool.map(
+                lambda target: fetch(f"/api/targets/{target}/schedule", token, settings),
+                range(1, projects + 1)))
+        (WORK / "schedule-requests.json").write_text(json.dumps(scheduled, indent=2))
+        if any(row["status"] != 200 for row in scheduled):
+            raise RuntimeError("assessment scheduling failed")
+    try:
+        with contextlib.ExitStack() as stack:
+            db = stack.enter_context(contextlib.closing(
+                sqlite3.connect(f"file:{WORK / 'ase.db'}?mode=ro", uri=True, timeout=10)))
+            rows.append(dict(second=time.monotonic() - started, **queue_state(db)))
+            processes = [stack.enter_context(server(
+                [*command, "start", "--poll-seconds", "5", "--deliver-to", "fixture"],
+                env, f"capacity-worker-{index}")) for index in range(workers)]
+            while time.monotonic() - started < deadline:
+                state = queue_state(db)
+                rows.append(dict(second=time.monotonic() - started, **state))
+                if state["succeeded"] == projects and state["deliveries"].get("delivered") == projects:
+                    io["drained"] = io_boundary()
+                    break
+                if state["failed"] or state["deliveries"].get("failed") or any(
+                        process.poll() is not None for process in processes):
+                    raise RuntimeError(f"capacity worker failed: {state}")
+                time.sleep(0.25)
+            else:
+                raise RuntimeError(f"capacity deadline exceeded: {state}")
+    finally:
+        io["workers_reaped"] = io_boundary()
+        (WORK / "queue.json").write_text(json.dumps(rows, indent=2))
+        (WORK / "active-io.json").write_text(json.dumps(io, indent=2))
+    reports = []
+    decoder = json.JSONDecoder()
+    for path in sorted(WORK.glob("capacity-worker-*.log")):
+        rest = path.read_text().lstrip()
+        while rest:
+            report, offset = decoder.raw_decode(rest)
+            if "attempts" in report and any("target" in row for row in report["attempts"]):
+                reports.append(report)
+            rest = rest[offset:].lstrip()
+    return reports, rows[-1]["second"]
+
+
+def verify_capacity(db, received, projects):
+    receipts = dict(db.execute("SELECT idempotency_key, evaluation_id FROM notification_deliveries"))
+    seen = Counter(row["key"] for row in received)
+    result = {
+        "journal_mode": db.execute("PRAGMA journal_mode").fetchone()[0],
+        "remediations": db.execute("SELECT count(*) FROM advisory_remediations").fetchone()[0],
+        "queue": queue_state(db),
+        "producer_count": len(receipts),
+        "accepted_count": len(received),
+        "distinct_accepted": len(seen),
+        "schedules": db.execute("""
+            SELECT target_id, last_started_at, last_finished_at, last_failed_at
+            FROM evaluation_schedules ORDER BY target_id
+        """).fetchall(),
+    }
+    (WORK / "notification-received.json").write_text(json.dumps(received, indent=2))
+    (WORK / "consistency.json").write_text(json.dumps(result, indent=2))
+    assert len(receipts) == len(received) == len(seen) == projects, result
+    assert receipts.keys() == seen.keys()
+    assert result["remediations"] == 0 and result["queue"]["leased"] == result["queue"]["due"] == 0
+    return result
+
+
+def trial(driver, projects, sampler, idle_seconds, workers, project_root, source_kind, unchanged, browser, fixture_factory=create_project, clients=1, capacity=False, simultaneous=False, deadline=1200):
     env = dict(os.environ, HOME=str(WORK), ASE_API_TOKEN=secrets.token_urlsafe(32))
     phases = {}
     start = time.monotonic()
@@ -327,7 +474,9 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, source
         sampler.phase = "cold_dashboard"
         start = time.monotonic()
         token = env["ASE_API_TOKEN"]
-        with server([*command, "serve", "--port", str(PORT)], env, "dashboard"):
+        with contextlib.ExitStack() as stack:
+            received = stack.enter_context(notification_receiver(command, env)) if capacity else []
+            stack.enter_context(server([*command, "serve", "--port", str(PORT)], env, "dashboard"))
             for _ in range(400):
                 if fetch("/api/targets", token)["status"] == 200:
                     break
@@ -352,14 +501,19 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, source
 
             def observe(phase, action):
                 sampler.phase = phase
+                began = time.monotonic()
                 stop = threading.Event()
-                probe_thread = threading.Thread(target=probe, args=(phase, stop), daemon=True)
-                probe_thread.start()
+                probes = [threading.Thread(target=probe, args=(phase, stop), daemon=True)
+                          for _ in range(clients)]
+                for thread in probes:
+                    thread.start()
                 try:
                     return action()
                 finally:
                     stop.set()
-                    probe_thread.join()
+                    for thread in probes:
+                        thread.join()
+                    phases[phase + "_probe_seconds"] = time.monotonic() - began
                     (WORK / "http.json").write_text(json.dumps(requests, indent=2))
 
             with server([*command, "start", "--poll-seconds", "60"], env, "initial-idle-worker"):
@@ -369,7 +523,7 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, source
             sampler.phase = "register"
             start = time.monotonic()
             for n in range(1, projects + 1):
-                project = project_root if project_root is not None else create_project(WORK / "fixtures", n)
+                project = project_root if project_root is not None else fixture_factory(WORK / "fixtures", n)
                 source = ["--source-kind", source_kind] if source_kind is not None else []
                 execute([*command, "add", str(project), *source, "--owner", "benchmark", "--monitor-local"], env=env)
             phases["registration_seconds"] = time.monotonic() - start
@@ -379,17 +533,23 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, source
                 def batch(_):
                     return json.loads(execute([*command, "start", "--once"], env=env))
 
-                results = []
-                attempts = []
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    while len(attempts) < projects:
-                        wave = list(pool.map(batch, range(workers)))
-                        completed = [attempt for result in wave for attempt in result["attempts"]]
-                        if not completed:
-                            break
-                        results.extend(wave)
-                        attempts.extend(completed)
-                phases[receipt_name + "_assessment_seconds"] = time.monotonic() - start
+                if capacity and receipt_name == "worker":
+                    results, elapsed = capacity_drain(
+                        command, env, projects, workers, token, clients, simultaneous, deadline)
+                    attempts = [attempt for result in results for attempt in result["attempts"]]
+                else:
+                    results = []
+                    attempts = []
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        while len(attempts) < projects:
+                            wave = list(pool.map(batch, range(workers)))
+                            completed = [attempt for result in wave for attempt in result["attempts"]]
+                            if not completed:
+                                break
+                            results.extend(wave)
+                            attempts.extend(completed)
+                    elapsed = time.monotonic() - start
+                phases[receipt_name + "_assessment_seconds"] = elapsed
                 (WORK / (receipt_name + ".json")).write_text(json.dumps(results, indent=2))
                 if len(attempts) != projects or any(x["status"] != "succeeded" for x in attempts):
                     raise RuntimeError("benchmark assessments did not all succeed; see worker.json")
@@ -422,12 +582,30 @@ def trial(driver, projects, sampler, idle_seconds, workers, project_root, source
                 if identities(again) != identities(attempts):
                     raise RuntimeError("unchanged run did not reuse its saved scans and evaluations")
             sampler.phase = "verify_disk"
+            if capacity:
+                connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=12)
+                try:
+                    connection.request("GET", "/api/portfolio/overview",
+                                       headers={"Authorization": f"Bearer {token}"})
+                    with connection.getresponse() as response:
+                        assert response.status == 200
+                        overview = json.load(response)
+                finally:
+                    connection.close()
+                (WORK / "settled-overview.json").write_text(json.dumps(overview, indent=2))
+                assert overview["counts"]["projects"] == overview["counts"]["active_projects"] == projects
+                unassessed = overview["unassessed_projects"]
+                assert unassessed == 0 or (overview["limited"] and unassessed is None)
+                with contextlib.closing(sqlite3.connect(f"file:{WORK / 'ase.db'}?mode=ro", uri=True)) as db:
+                    verify_capacity(db, received, projects)
             if driver == "sqlite":
                 with sqlite3.connect(f"file:{WORK / 'ase.db'}?mode=ro", uri=True) as db:
                     phases["counts"] = db.execute("SELECT count(*), SUM(component_count) FROM inventory_snapshots").fetchone()
                     phases["scans"] = db.execute("SELECT count(*) FROM provider_scans").fetchone()[0]
                     phases["evaluations"] = db.execute("SELECT count(*) FROM advisory_evaluations").fetchone()[0]
                 phases["ase_db_bytes"] = sum(file.stat().st_size for file in WORK.glob("ase.db*"))
+            if capacity:
+                assert phases["counts"][0] == phases["scans"] == phases["evaluations"] == projects
             phases["grype_cache_bytes"] = disk_bytes(Path("/cache"))
             checks = []
             for attempt in attempts:
@@ -484,12 +662,26 @@ def main():
     parser.add_argument("mode", choices=("sqlite", "postgresql", "mysql", "mariadb", "catalog"))
     parser.add_argument("--projects", type=int, default=1)
     parser.add_argument("--idle-seconds", type=float, default=12)
-    parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--workers", type=int, choices=(1, 2, 4, 8), default=1)
     parser.add_argument("--project-root", type=Path, help="read-only input for a one-project trial")
     parser.add_argument("--source-kind", choices=("directory", "oci-archive", "file"))
     parser.add_argument("--unchanged", action="store_true", help="also recheck unchanged inventories and catalog")
     parser.add_argument("--browser", action="store_true", help="include Chromium and measure authenticated rendering")
+    parser.add_argument("--mixed", action="store_true", help="use the capacity lockfile mix")
+    parser.add_argument("--clients", type=int, default=1)
+    parser.add_argument("--capacity", action="store_true", help="use persistent workers, queue sampling and loopback TLS delivery")
+    parser.add_argument("--simultaneous", action="store_true", help="POST immediate schedule requests concurrently before draining")
+    parser.add_argument("--deadline", type=float, default=1200)
     options = parser.parse_args()
+    fixture_factory = create_project
+    if options.mixed:
+        from capacity_fixtures import create_project as fixture_factory
+    if options.clients < 1 or options.projects < 1 or options.deadline <= 0:
+        parser.error("projects, clients and deadline must be positive")
+    if options.capacity and options.mode != "sqlite":
+        parser.error("--capacity currently verifies SQLite")
+    if options.simultaneous and not options.capacity:
+        parser.error("--simultaneous requires --capacity")
     if options.project_root is not None and options.projects != 1:
         parser.error("--project-root requires --projects 1")
     if options.source_kind is not None and options.project_root is None:
@@ -501,7 +693,8 @@ def main():
             catalog(sampler)
         else:
             trial(options.mode, options.projects, sampler, options.idle_seconds,
-                  options.workers, options.project_root, options.source_kind, options.unchanged, options.browser)
+                  options.workers, options.project_root, options.source_kind, options.unchanged, options.browser, fixture_factory, options.clients,
+                  options.capacity, options.simultaneous, options.deadline)
 
 
 if __name__ == "__main__":

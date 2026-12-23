@@ -47,10 +47,15 @@ pub(in crate::api) async fn view_evidence(
         EvidenceKind::Inventory => {
             let mut found = None;
             store
-                .portfolio_observations(&[query.target], Some(record), true, |row| {
-                    found = Some(row);
-                    false
-                })
+                .portfolio_observations(
+                    &[query.target],
+                    super::ObservationSelection::Exact(record),
+                    true,
+                    |row| {
+                        found = Some(row);
+                        false
+                    },
+                )
                 .await
                 .map_err(stored)?;
             let row = found.ok_or(StatusCode::NOT_FOUND)?;

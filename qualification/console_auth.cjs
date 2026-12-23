@@ -25,15 +25,16 @@ async function login(page, password, remember = false) {
   return login;
 }
 
-async function session(context) {
-  return context.request.get(new URL("/api/session", origin).href);
+function sessionStatus(page) {
+  return page.evaluate(async () => (await fetch("/api/session")).status);
 }
 
 async function checkCookie(context, persistent) {
-  const cookies = (await context.cookies(origin.href)).filter(cookie => cookie.httpOnly);
+  const cookies = (await context.cookies()).filter(cookie =>
+    cookie.name === "__Host-ase-session" && cookie.domain === origin.hostname);
   assert.equal(cookies.length, 1);
   const [cookie] = cookies;
-  assert(cookie.secure && cookie.sameSite === "Strict" && cookie.path === "/");
+  assert(cookie.httpOnly && cookie.secure && cookie.sameSite === "Strict" && cookie.path === "/");
   assert.equal(cookie.expires > Date.now() / 1000, persistent);
   return cookie;
 }
@@ -62,14 +63,14 @@ async function main() {
 
     await page.reload();
     await page.locator("#workspace").waitFor();
-    assert.equal((await session(remembered)).status(), 200);
+    assert.equal(await sessionStatus(page), 200);
     await remembered.close();
 
     remembered = await chromium.launchPersistentContext(profile, options);
     page = remembered.pages()[0] || await remembered.newPage();
     await page.goto(origin.href);
     await page.locator("#workspace").waitFor();
-    assert.equal((await session(remembered)).status(), 200);
+    assert.equal(await sessionStatus(page), 200);
     await checkCookie(remembered, true);
 
     const newPassword = randomBytes(24).toString("base64url") + "-changed";
@@ -82,10 +83,10 @@ async function main() {
       new URL(response.url()).pathname === "/api/auth/password" && response.request().method() === "POST");
     await change.getByRole("button", { name: "Change password", exact: true }).click();
     assert((await changed).ok());
-    assert.equal((await session(other)).status(), 401, "password change did not revoke a second session");
+    assert.equal(await sessionStatus(otherPage), 401, "password change did not revoke a second session");
 
     await page.reload();
-    if ((await session(remembered)).status() === 200) {
+    if (await sessionStatus(page) === 200) {
       await page.getByRole("button", { name: "Sign out", exact: true }).click();
     }
     await page.locator("#login").waitFor();
@@ -93,13 +94,15 @@ async function main() {
     assert((await login(page, newPassword)).ok());
     await page.locator("#workspace").waitFor();
     const replay = await browser.newContext({ storageState: await remembered.storageState() });
-    assert.equal((await session(replay)).status(), 200);
+    const replayPage = await replay.newPage();
+    await replayPage.goto(origin.href);
+    assert.equal(await sessionStatus(replayPage), 200);
     const logout = page.waitForResponse(response =>
       new URL(response.url()).pathname === "/api/auth/logout" && response.request().method() === "POST");
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     assert((await logout).ok());
     await page.locator("#login").waitFor();
-    assert.equal((await session(replay)).status(), 401, "logout did not revoke the server session");
+    assert.equal(await sessionStatus(replayPage), 401, "logout did not revoke the server session");
 
     if (ASE_FIXTURE_LOCAL_URL) {
       const activation = new URL(ASE_FIXTURE_LOCAL_URL);

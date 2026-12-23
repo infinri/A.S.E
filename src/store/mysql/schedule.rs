@@ -110,8 +110,10 @@ impl MysqlInventory {
         lease: &EvaluationLease,
         now: i64,
         succeeded: bool,
+        minimum_retry_seconds: u32,
     ) -> Result<bool> {
-        Self::finish_evaluation_using(&self.pool, lease, now, succeeded).await
+        Self::finish_evaluation_using(&self.pool, lease, now, succeeded, minimum_retry_seconds)
+            .await
     }
 
     pub(super) async fn finish_evaluation_using<'a>(
@@ -119,6 +121,7 @@ impl MysqlInventory {
         lease: &EvaluationLease,
         now: i64,
         succeeded: bool,
+        minimum_retry_seconds: u32,
     ) -> Result<bool> {
         validate_timestamp(now)?;
         // InnoDB applies these assignments in order. Derive the backoff
@@ -126,7 +129,7 @@ impl MysqlInventory {
         let changed = sqlx::query(
             "UPDATE evaluation_schedules
              SET next_due_at = ? + CASE WHEN ? THEN interval_seconds
-                    ELSE least(interval_seconds, 3600, 60 << least(consecutive_failures, 6)) END,
+                    ELSE greatest(least(interval_seconds, 3600, 60 << least(consecutive_failures, 6)), ?) END,
                  last_finished_at = ?,
                  last_succeeded_at = CASE WHEN ? THEN ? ELSE last_succeeded_at END,
                  last_failed_at = CASE WHEN ? THEN last_failed_at ELSE ? END,
@@ -138,6 +141,7 @@ impl MysqlInventory {
         )
         .bind(now)
         .bind(succeeded)
+        .bind(i64::from(minimum_retry_seconds))
         .bind(now)
         .bind(succeeded)
         .bind(now)

@@ -56,12 +56,12 @@ p0 = ["audit"]
 ```
 
 ```sh
-ase --config ase.toml run-due --allow-advisory-lookup --allow-provider-upload
-ase --config ase.toml notify deliver --destination security --destination audit --allow-notification-delivery
+ase --config ase.toml start --allow-advisory-lookup --allow-provider-upload \
+  --deliver-to security --deliver-to audit
 ```
 
-Run the evaluation and delivery commands periodically under an external
-scheduler. The package upload flag enables rematching for schedules that
+The foreground worker evaluates due schedules and sends to the selected
+destinations. The package upload flag enables rematching for schedules that
 already authorize the current inventory observation. Routing commits alongside
 the new evaluation and queues at most one message per destination for that
 evaluation. Each exact provider occurrence and destination retains its highest
@@ -91,9 +91,9 @@ cargo test --locked scheduled_evaluations_route_once_per_destination_and_escalat
 
 ## Slack summaries for scheduled Grype scans
 
-Select **Grype scan summaries** for the target owner under **Provider
-permissions and notification routes** in the dashboard, or set the route
-in the profile:
+In the dashboard, open **Notifications** and expand **Owner routing**.
+Select **Grype scan summaries** for the target owner, or set the route in
+the profile:
 
 ```toml
 [notification_routes.platform]
@@ -304,7 +304,8 @@ acceptance complete.
 Run on Linux with Docker and an A.S.E. binary compatible with the container. The process needs Python 3 and OpenSSL. The isolated container maps every receiver to loopback, creates a temporary test CA and generates a synthetic evaluation. The fixture checks the Slack response body, Teams Adaptive Card, SMTP envelope and Message-ID, and the generic webhook payload. It compares outbox states and receiver records across a 429 retry. It then kills a sender between receiver acceptance and acknowledgement, waits for the lease to expire, and checks the duplicate has the original idempotency key.
 
 ```sh
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
   --add-host hooks.slack.com:127.0.0.1 --add-host teams.test:127.0.0.1 \
   --add-host audit.test:127.0.0.1 --add-host smtp.test:127.0.0.1 \
   -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/qualification/notification_delivery.py:/fixture.py:ro" \
@@ -314,6 +315,10 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
 Pass `--interrupt slack` to exercise the recovery window with the local Slack
 receiver. The fixture records both requests and compares their payloads and
 idempotency keys.
+
+Pass `--recovery-only` to check browser account recovery when the local SMTP
+relay refuses the first message and accepts a retry. Both requests return the
+same account-neutral response.
 
 All four synthetic receipts passed on Linux. Hosted acceptance still needs the Slack incoming webhook for a test channel, Teams workflow URL and hostname for a test channel, a verified SMTP relay account and access to the recipient inbox, and a controlled HTTPS endpoint with request logs and a configurable 429 response. Use the hosted procedure above and retain redacted receiver timestamps and delivery identifiers.
 

@@ -2276,6 +2276,7 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
     for path in [
         "targets".to_owned(),
         "health".to_owned(),
+        "health/operations".to_owned(),
         format!("targets/{}/correlation", target + 1),
     ] {
         assert_eq!(project_get(path).send().await.unwrap().status(), 403);
@@ -2761,8 +2762,14 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .unwrap();
     assert_eq!(saved["inventory"]["components"][0]["name"], "demo");
     assert_eq!(saved["snapshot"]["provenance"]["context"], "unknown");
+    let health_url = format!("{url}/api/health");
+    let operations_url = format!("{health_url}/operations");
+    assert_eq!(
+        client.get(&operations_url).send().await.unwrap().status(),
+        401
+    );
     let health: Value = client
-        .get(format!("{url}/api/health"))
+        .get(&health_url)
         .bearer_auth(token)
         .send()
         .await
@@ -2771,6 +2778,42 @@ async fn serves_authenticated_inventory_and_health_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["database"]["migration_ledger"], "current");
+    assert_eq!(health["local_providers"]["syft"]["status"], "verified");
+    fs::write(&provider, b"modified fixture").unwrap();
+    let without_time = |mut health: Value| {
+        health["operations"]
+            .as_object_mut()
+            .unwrap()
+            .remove("checked_at_unix_seconds");
+        health
+    };
+    let expected = without_time(json!({"operations": health["operations"]}));
+    for credential in [token, auditor] {
+        let actual: Value = client
+            .get(&operations_url)
+            .bearer_auth(credential)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(without_time(actual), expected);
+    }
+    let health: Value = client
+        .get(&health_url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["local_providers"]["syft"]["status"], "failed");
     let view_targets = format!("{url}/view-api/targets");
     assert_eq!(
         client.get(&view_targets).send().await.unwrap().status(),

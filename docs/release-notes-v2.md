@@ -8,6 +8,7 @@ A.S.E. discovers software, monitors known vulnerabilities and helps teams verify
 
 - Register directories, repositories, images or inventories across application languages. See the components, dependency paths and available license and provenance evidence together.
 - Schedule inventory and vulnerability checks. Syft produces inventories, Grype matches components against its catalog, and optional online providers can supply additional advisories. A.S.E. coordinates the checks, preserves evidence and routes alerts.
+- Operators can pause monitoring or permanently purge project-owned records from the active database. The mutation journal and purge receipt are retained. [Project administration](operator-manual.md#change-ownership-pause-or-purge-a-project)
 - Use business context to prioritize a finding. Inspect deployment-bound function evidence for qualified builds across Go, Java, Rust, JavaScript/TypeScript, Python, PHP, .NET and Ruby. Results depend on the exact build, advisory, provider and deployment. Missing evidence leaves the result unknown.
 - Review proposed updates, verify the deployed change and track a recurrence after rollback. Organization-scoped access, OIDC gateway integration, policies and audit records support shared installations.
 

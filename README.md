@@ -42,6 +42,8 @@ A.S.E. uses Syft for software discovery and Grype for vulnerability matching, wi
 
 Choose SQLite for the simplest local installation. Follow [installation and first scan](docs/getting-started.md) to configure verified providers, register a project, run an assessment and open the dashboard.
 
+Operators can pause assessments to keep a project's history or permanently purge the project and its stored evidence. [Project administration](docs/operator-manual.md#change-ownership-pause-or-purge-a-project)
+
 For a small demo, [build from source and use the resource-limited Docker Compose configuration](docs/rebuild/deployment-feasibility-2026-12.md#conditional-demonstration-configuration).
 
 | Target platforms | Database options |

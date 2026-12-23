@@ -1126,10 +1126,17 @@ async fn send_password_recovery(
     .await?;
     if let Some((username, email)) = account
         && let Some(code) = issue_recovery_code(pool, &username, false).await?
-    {
-        relay
+        && !relay
             .send_password_reset(&email, &format!("{origin}/#reset={code}"))
+            .await?
+    {
+        let digest = proof_digest(&code).context("invalid issued recovery code")?;
+        sqlx::query("DELETE FROM browser_password_recovery WHERE username=? AND digest=?")
+            .bind(username)
+            .bind(digest.as_slice())
+            .execute(pool)
             .await?;
+        anyhow::bail!("password recovery email was rejected by the relay");
     }
     Ok(())
 }

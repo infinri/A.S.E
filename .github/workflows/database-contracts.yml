@@ -11,6 +11,7 @@ on:
       - qualification/database_contracts.sh
       - qualification/data_lifecycle.py
       - qualification/package_behavior.py
+      - qualification/project_purge.py
       - qualification/slack_grype_triage.py
       - tests/cli.rs
       - tests/fixtures/database_transfer.py

@@ -11,6 +11,7 @@ use crate::runtime::Database;
 // Dependency order is also the insertion order. Only generated backend-specific columns are omitted.
 const TABLES: &[(&str, &str)] = &[
     ("targets", "id name source owner created_at"),
+    ("project_purges", "target_id"),
     (
         "package_behavior_evidence",
         "id evidence_key release_key purl provider report recorded_at principal",
@@ -403,6 +404,7 @@ pub async fn transfer(
         .with_context(|| format!("copying {table}"))?;
         if !verify_only
             && columns[0] == "id"
+            && table != "targets"
             && let Tx::Pg(tx) = &mut dst
         {
             let max: Option<i64> =
@@ -421,6 +423,44 @@ pub async fn transfer(
             .await?;
         }
         evidence.insert(table.to_owned(), copied);
+    }
+    if !verify_only {
+        match &mut dst {
+            Tx::Pg(tx) => {
+                let floor: i64 = sqlx::query_scalar(
+                    "SELECT greatest(coalesce((SELECT max(id) FROM targets), 0),
+                                     coalesce((SELECT max(target_id) FROM project_purges), 0))",
+                )
+                .fetch_one(&mut **tx)
+                .await?;
+                let next = floor.checked_add(1).context("target identity exhausted")?;
+                sqlx::query(AssertSqlSafe(format!(
+                    "ALTER TABLE targets ALTER COLUMN id RESTART WITH {next}"
+                )))
+                .execute(&mut **tx)
+                .await?;
+            }
+            Tx::Mysql(tx) => {
+                let retired: Option<i64> = sqlx::query_scalar(
+                    "SELECT max(target_id) FROM project_purges
+                     WHERE target_id > coalesce((SELECT max(id) FROM targets), 0)",
+                )
+                .fetch_one(&mut **tx)
+                .await?;
+                if let Some(id) = retired {
+                    // An explicit insert advances InnoDB's AUTO_INCREMENT inside the transfer.
+                    sqlx::query("INSERT INTO targets (id,name,source) VALUES (?, '', '')")
+                        .bind(id)
+                        .execute(&mut **tx)
+                        .await?;
+                    sqlx::query("DELETE FROM targets WHERE id = ?")
+                        .bind(id)
+                        .execute(&mut **tx)
+                        .await?;
+                }
+            }
+            Tx::Sqlite(_) => {}
+        }
     }
     for &(table, cols) in TABLES {
         let columns = cols.split_whitespace().collect::<Vec<_>>();
