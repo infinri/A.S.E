@@ -127,7 +127,7 @@ impl Settings {
 
 #[derive(Subcommand)]
 pub enum ScheduleCommand {
-    /// Enable recurring evaluation of a target's saved OSV matches.
+    /// Enable recurring assessment of a target, with optional inventory refresh and matching.
     Set {
         #[arg(long)]
         target: i64,
@@ -261,15 +261,25 @@ pub(crate) async fn run_due(
                     error.map_or(Ok(true), |error| Err(error.context("Grype scan failed")))
                 }
                 (Err(error), None) => Err(error),
-                (Err(osv), Some(grype)) => {
-                    anyhow::bail!("OSV evaluation failed: {osv:#}. Grype scan failed: {grype:#}")
-                }
+                (Err(osv), Some(grype)) => Err(osv.context(format!(
+                    "Grype scan failed: {grype:#}. OSV evaluation also failed"
+                ))),
             }
         }
         .await;
+        let minimum_retry_seconds = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<crate::input::RateLimited>())
+            .map_or(0, |error| error.retry_after_seconds);
         let retained = result.as_ref().is_ok_and(|&finished| finished)
             || store
-                .finish_evaluation(&lease, crate::runtime::unix_seconds()?, result.is_ok())
+                .finish_evaluation(
+                    &lease,
+                    crate::runtime::unix_seconds()?,
+                    result.is_ok(),
+                    minimum_retry_seconds,
+                )
                 .await?;
         let (status, error) = match (retained, result) {
             (true, Ok(_)) => ("succeeded", None),

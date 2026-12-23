@@ -259,6 +259,11 @@ p1 = ["security"]
                         (priority.upper() if priority.startswith("p") else priority.capitalize()) in display
                         and "4.17.21" in display and "Reachability evidence" in display
                     )
+                    if ident == "P01":
+                        dashboard_pass = (dashboard_pass and "Dependency scope\nProduction" in display
+                                          and "Dependency use" not in display)
+                    if ident == "P03":
+                        dashboard_pass = dashboard_pass and "Dependency use\nDevelopment or build" in display
                     result = {
                         "case": ident, "target": target, "observation": observation,
                         "evaluation": eval_id, "expected_match": expected_match,

@@ -17,6 +17,12 @@ The worker runs inventory and advisory checks on registered targets. The CLI
 and dashboard read the resulting evidence. The delivery outbox tracks alert
 attempts independently of later scans.
 
+Project purge deletes the target and its owned records in one database
+transaction. The organization retains its mutation history, shared evidence
+and a purge receipt with the target ID, actor and timestamp. A later
+registration receives a fresh target ID and requires new scoped grants.
+[Project administration](docs/operator-manual.md#change-ownership-pause-or-purge-a-project)
+
 ```mermaid
 flowchart TD
     Sources["Directories, Git, images, SBOMs"] --> Inventory["Inventory and provenance"]

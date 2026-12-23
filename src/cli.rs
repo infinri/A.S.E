@@ -391,6 +391,14 @@ enum Command {
     },
     /// List registered targets as JSON.
     Targets,
+    /// Permanently delete a project and its stored evidence. Stop workers and other writers first.
+    PurgeProject {
+        #[arg(long)]
+        target: i64,
+        /// Re-enter the exact project ID to confirm permanent deletion.
+        #[arg(long)]
+        confirm: i64,
+    },
     /// Validate and store a CycloneDX or SPDX 2.3 JSON inventory for a target.
     Import {
         file: PathBuf,

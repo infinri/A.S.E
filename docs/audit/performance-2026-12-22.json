@@ -1,0 +1,703 @@
+{
+  "environment": {
+    "recorded_on": "2026-12-22",
+    "workload": "SQLite, five synthetic lockfile projects, one worker",
+    "host": "AMD Ryzen 9 7940HS, Linux 6.17.0-40-generic, x86_64",
+    "limits": {
+      "logical_cpu": 7,
+      "vcpu": 1,
+      "memory_bytes": 2147483648,
+      "swap_bytes": 0,
+      "network": "none"
+    },
+    "order_per_mode": [
+      "baseline",
+      "candidate",
+      "candidate",
+      "baseline",
+      "baseline",
+      "candidate"
+    ],
+    "rust": "1.100.1 (20ddd0171 2026-11-25)",
+    "baseline_commit": "f14ea07",
+    "portfolio_source_patch_sha256": "1f9f282d86c4b40d0d8a8bc85faea4b0bf68b0a8a2f613787a69a8b9f53fa5c4",
+    "baseline_binary_sha256": "74106d5616e9fb4e7352aff671a75d0bd76e283c2b58448403e86c0dd9029077",
+    "candidate_binary_sha256": "65310a938f7de62cd1d1c4c2adde89381bde72d2ddad182ed2d43d28ba0b96b0",
+    "catalog": {
+      "published": "2026-12-22T00:18:31Z",
+      "schema": "v6.1.11",
+      "database_bytes": 4177039360,
+      "database_sha256": "7165567103ffe96eab7f8655eebcc7d5824131ac3e6edeee8c837ab25252ce38",
+      "upstream_archive_sha256": "59fa72204f6e8aea0c834712ed37a17f335772d00f22b3ea8fe0af4059b47f68"
+    },
+    "providers": {
+      "syft-1.57.2": "17cc40c1e40dbfdeb8c84b6d9928909bceb793f22e8a8023ef408625f1d96ec5",
+      "grype-0.122.0": "a9f39bf31dbe7b863dc458aade4cb94c10f672921ff2393c0d018101e023e42c"
+    },
+    "images": {
+      "rust": "sha256:1047983e8a34176554daeb2eaf78fa0337dcc919fcb7ce17796538a54a35e6ec",
+      "api": "sha256:e9fec736ec192a080bafaefd82c0260c2623528f9a94ccefbf863adabb57c84c",
+      "browser": "sha256:1e9198089471b7c304d21f4e7a2bf5853ffe790aa8acaf6c3ecd80bad42f8380"
+    },
+    "chromium": "134.0.6998.35"
+  },
+  "saved_evidence": {
+    "components": {
+      "count": 1652,
+      "sha256": "95f24a7b0ee8dc0697f3db2f6abf4732291299a1aa1204f1baf73cc1ba9cef78"
+    },
+    "findings": {
+      "count": 198,
+      "sha256": "af9012bb9945679939d071909289ed3cffc23fdf65d2d9e924d66dcc16c50bab"
+    }
+  },
+  "runs": [
+    {
+      "trial": "api-1-baseline",
+      "cold_assessment_s": 32.408,
+      "http": {
+        "p50_ms": 1.32,
+        "p95_ms": 58.37,
+        "p99_ms": 167.2,
+        "requests": 364
+      },
+      "overview_http": {
+        "p50_ms": 18.67,
+        "p95_ms": 167.2,
+        "p99_ms": 177.45,
+        "requests": 73
+      },
+      "browser": {},
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1959.7,
+        "inactive_file_mib": 1909.9,
+        "peak_anon_kernel_mib": 180.1,
+        "peak_ase_anon_rss_mib": 100.2
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "api-2-candidate",
+      "cold_assessment_s": 33.335,
+      "http": {
+        "p50_ms": 1.46,
+        "p95_ms": 53.97,
+        "p99_ms": 173.26,
+        "requests": 370
+      },
+      "overview_http": {
+        "p50_ms": 19.2,
+        "p95_ms": 173.26,
+        "p99_ms": 196.42,
+        "requests": 74
+      },
+      "browser": {},
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1999.5,
+        "inactive_file_mib": 1979.1,
+        "peak_anon_kernel_mib": 197.8,
+        "peak_ase_anon_rss_mib": 99.0
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "api-3-candidate",
+      "cold_assessment_s": 28.6,
+      "http": {
+        "p50_ms": 1.23,
+        "p95_ms": 44.5,
+        "p99_ms": 106.77,
+        "requests": 325
+      },
+      "overview_http": {
+        "p50_ms": 16.59,
+        "p95_ms": 106.77,
+        "p99_ms": 156.25,
+        "requests": 65
+      },
+      "browser": {},
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1869.3,
+        "inactive_file_mib": 1825.3,
+        "peak_anon_kernel_mib": 190.2,
+        "peak_ase_anon_rss_mib": 107.2
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "api-4-baseline",
+      "cold_assessment_s": 30.47,
+      "http": {
+        "p50_ms": 1.24,
+        "p95_ms": 39.23,
+        "p99_ms": 100.22,
+        "requests": 350
+      },
+      "overview_http": {
+        "p50_ms": 18.62,
+        "p95_ms": 100.22,
+        "p99_ms": 127.33,
+        "requests": 70
+      },
+      "browser": {},
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1911.9,
+        "inactive_file_mib": 1911.6,
+        "peak_anon_kernel_mib": 198.2,
+        "peak_ase_anon_rss_mib": 99.0
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "api-5-baseline",
+      "cold_assessment_s": 29.463,
+      "http": {
+        "p50_ms": 1.17,
+        "p95_ms": 35.45,
+        "p99_ms": 156.39,
+        "requests": 335
+      },
+      "overview_http": {
+        "p50_ms": 20.18,
+        "p95_ms": 156.39,
+        "p99_ms": 188.34,
+        "requests": 67
+      },
+      "browser": {},
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1913.1,
+        "inactive_file_mib": 1901.7,
+        "peak_anon_kernel_mib": 180.1,
+        "peak_ase_anon_rss_mib": 99.7
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "api-6-candidate",
+      "cold_assessment_s": 28.702,
+      "http": {
+        "p50_ms": 1.2,
+        "p95_ms": 36.91,
+        "p99_ms": 107.25,
+        "requests": 330
+      },
+      "overview_http": {
+        "p50_ms": 16.42,
+        "p95_ms": 107.25,
+        "p99_ms": 116.34,
+        "requests": 66
+      },
+      "browser": {},
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1996.0,
+        "inactive_file_mib": 1942.5,
+        "peak_anon_kernel_mib": 185.5,
+        "peak_ase_anon_rss_mib": 100.8
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "browser-1-baseline",
+      "cold_assessment_s": 40.969,
+      "http": {
+        "p50_ms": 2.32,
+        "p95_ms": 60.15,
+        "p99_ms": 243.5,
+        "requests": 440
+      },
+      "overview_http": {
+        "p50_ms": 19.13,
+        "p95_ms": 243.5,
+        "p99_ms": 301.96,
+        "requests": 88
+      },
+      "browser": {
+        "overview": {
+          "p50_ms": 117.3,
+          "p95_ms": 293.83,
+          "p99_ms": 501.45,
+          "requests": 60
+        },
+        "projects": {
+          "p50_ms": 75.05,
+          "p95_ms": 117.26,
+          "p99_ms": 148.4,
+          "requests": 61
+        },
+        "vulnerabilities": {
+          "p50_ms": 113.35,
+          "p95_ms": 147.11,
+          "p99_ms": 288.21,
+          "requests": 60
+        }
+      },
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1832.7,
+        "inactive_file_mib": 1664.0,
+        "peak_anon_kernel_mib": 369.1,
+        "peak_ase_anon_rss_mib": 108.8
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "browser-2-candidate",
+      "cold_assessment_s": 38.783,
+      "http": {
+        "p50_ms": 1.77,
+        "p95_ms": 53.03,
+        "p99_ms": 138.74,
+        "requests": 425
+      },
+      "overview_http": {
+        "p50_ms": 20.48,
+        "p95_ms": 138.74,
+        "p99_ms": 294.88,
+        "requests": 85
+      },
+      "browser": {
+        "overview": {
+          "p50_ms": 116.7,
+          "p95_ms": 284.02,
+          "p99_ms": 400.01,
+          "requests": 59
+        },
+        "projects": {
+          "p50_ms": 67.15,
+          "p95_ms": 99.29,
+          "p99_ms": 115.47,
+          "requests": 60
+        },
+        "vulnerabilities": {
+          "p50_ms": 116.41,
+          "p95_ms": 164.97,
+          "p99_ms": 249.87,
+          "requests": 60
+        }
+      },
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1839.3,
+        "inactive_file_mib": 1793.6,
+        "peak_anon_kernel_mib": 381.6,
+        "peak_ase_anon_rss_mib": 108.3
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "browser-3-candidate",
+      "cold_assessment_s": 40.341,
+      "http": {
+        "p50_ms": 2.34,
+        "p95_ms": 55.48,
+        "p99_ms": 121.97,
+        "requests": 445
+      },
+      "overview_http": {
+        "p50_ms": 21.17,
+        "p95_ms": 121.97,
+        "p99_ms": 198.84,
+        "requests": 89
+      },
+      "browser": {
+        "overview": {
+          "p50_ms": 117.24,
+          "p95_ms": 233.57,
+          "p99_ms": 311.98,
+          "requests": 60
+        },
+        "projects": {
+          "p50_ms": 80.72,
+          "p95_ms": 116.9,
+          "p99_ms": 135.85,
+          "requests": 61
+        },
+        "vulnerabilities": {
+          "p50_ms": 115.98,
+          "p95_ms": 165.25,
+          "p99_ms": 214.0,
+          "requests": 60
+        }
+      },
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1813.8,
+        "inactive_file_mib": 1735.4,
+        "peak_anon_kernel_mib": 379.2,
+        "peak_ase_anon_rss_mib": 109.6
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "browser-4-baseline",
+      "cold_assessment_s": 42.834,
+      "http": {
+        "p50_ms": 2.08,
+        "p95_ms": 66.19,
+        "p99_ms": 152.53,
+        "requests": 464
+      },
+      "overview_http": {
+        "p50_ms": 25.05,
+        "p95_ms": 152.53,
+        "p99_ms": 245.83,
+        "requests": 93
+      },
+      "browser": {
+        "overview": {
+          "p50_ms": 133.03,
+          "p95_ms": 268.31,
+          "p99_ms": 316.53,
+          "requests": 62
+        },
+        "projects": {
+          "p50_ms": 83.04,
+          "p95_ms": 133.7,
+          "p99_ms": 152.93,
+          "requests": 62
+        },
+        "vulnerabilities": {
+          "p50_ms": 116.66,
+          "p95_ms": 194.9,
+          "p99_ms": 218.79,
+          "requests": 62
+        }
+      },
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1812.7,
+        "inactive_file_mib": 1712.9,
+        "peak_anon_kernel_mib": 380.7,
+        "peak_ase_anon_rss_mib": 110.9
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "browser-5-baseline",
+      "cold_assessment_s": 40.778,
+      "http": {
+        "p50_ms": 1.91,
+        "p95_ms": 62.14,
+        "p99_ms": 159.35,
+        "requests": 449
+      },
+      "overview_http": {
+        "p50_ms": 22.85,
+        "p95_ms": 159.35,
+        "p99_ms": 202.11,
+        "requests": 90
+      },
+      "browser": {
+        "overview": {
+          "p50_ms": 119.48,
+          "p95_ms": 250.98,
+          "p99_ms": 420.96,
+          "requests": 61
+        },
+        "projects": {
+          "p50_ms": 80.66,
+          "p95_ms": 113.22,
+          "p99_ms": 133.57,
+          "requests": 61
+        },
+        "vulnerabilities": {
+          "p50_ms": 116.54,
+          "p95_ms": 166.41,
+          "p99_ms": 248.93,
+          "requests": 61
+        }
+      },
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1799.4,
+        "inactive_file_mib": 1708.2,
+        "peak_anon_kernel_mib": 371.4,
+        "peak_ase_anon_rss_mib": 107.4
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    },
+    {
+      "trial": "browser-6-candidate",
+      "cold_assessment_s": 35.772,
+      "http": {
+        "p50_ms": 1.65,
+        "p95_ms": 46.69,
+        "p99_ms": 102.57,
+        "requests": 405
+      },
+      "overview_http": {
+        "p50_ms": 15.79,
+        "p95_ms": 102.57,
+        "p99_ms": 235.65,
+        "requests": 81
+      },
+      "browser": {
+        "overview": {
+          "p50_ms": 116.35,
+          "p95_ms": 232.43,
+          "p99_ms": 250.19,
+          "requests": 57
+        },
+        "projects": {
+          "p50_ms": 66.77,
+          "p95_ms": 109.67,
+          "p99_ms": 133.04,
+          "requests": 57
+        },
+        "vulnerabilities": {
+          "p50_ms": 100.0,
+          "p95_ms": 150.89,
+          "p99_ms": 166.69,
+          "requests": 57
+        }
+      },
+      "memory": {
+        "cgroup_mib": 2048.0,
+        "file_excluding_shmem_mib": 1796.5,
+        "inactive_file_mib": 1781.5,
+        "peak_anon_kernel_mib": 362.4,
+        "peak_ase_anon_rss_mib": 110.1
+      },
+      "catalog_pages_resident": 0,
+      "oom_kills": 0
+    }
+  ],
+  "ignored_tests": {
+    "correlation::tests::mariadb_provider_correlation_contract": {
+      "file": "src/correlation.rs",
+      "reason": "requires a dedicated TLS MariaDB test database and optional CA file",
+      "class": "server_database"
+    },
+    "correlation::tests::mysql_provider_correlation_contract": {
+      "file": "src/correlation.rs",
+      "reason": "requires a dedicated TLS MySQL test database and optional CA file",
+      "class": "server_database"
+    },
+    "correlation::tests::postgres_provider_correlation_contract": {
+      "file": "src/correlation.rs",
+      "reason": "requires a dedicated TLS PostgreSQL test database and optional CA file",
+      "class": "server_database"
+    },
+    "discovery::tests::discovers_a_local_lockfile_with_real_syft": {
+      "file": "src/discovery.rs",
+      "reason": "requires an operator-verified Syft executable",
+      "class": "native"
+    },
+    "discovery::tests::discovers_a_trusted_oci_archive_and_rootfs_with_real_syft": {
+      "file": "src/discovery.rs",
+      "reason": "requires verified Syft and local Debian package inventory fixtures",
+      "class": "native"
+    },
+    "grype::tests::scans_a_saved_cyclonedx_document_with_real_grype": {
+      "file": "src/grype.rs",
+      "reason": "requires a verified Grype binary, preseeded cache, and Debian OCI inventory",
+      "class": "native"
+    },
+    "grype_evaluates_affected_and_patched_spdx_subjects": {
+      "file": "tests/cli.rs",
+      "reason": "requires verified local Grype and a preseeded catalog",
+      "class": "native"
+    },
+    "grype_matches_affected_debian_package_and_persists_provider_evidence": {
+      "file": "tests/cli.rs",
+      "reason": "requires verified local Syft and Grype releases, a preseeded cache, and two OCI fixtures",
+      "class": "native"
+    },
+    "intelligence::tests::live_intelligence_uses_official_sources": {
+      "file": "src/intelligence.rs",
+      "reason": "contacts the official CISA KEV and FIRST EPSS public endpoints",
+      "class": "public"
+    },
+    "live_application_grype_rollback_matrix": {
+      "file": "tests/cli.rs",
+      "reason": "requires public OSV and a verified local Grype executable and cache",
+      "class": "public_and_native"
+    },
+    "live_go_later_fix_and_different_affected_regression": {
+      "file": "tests/cli.rs",
+      "reason": "requires public OSV and a verified local Grype executable and cache",
+      "class": "public_and_native"
+    },
+    "live_osv_distinguishes_fixed_version_and_keeps_snapshot_provenance": {
+      "file": "tests/cli.rs",
+      "reason": "queries the public OSV service using public npm package coordinates",
+      "class": "public"
+    },
+    "live_osv_remediation_records_current_grype_cross_check": {
+      "file": "tests/cli.rs",
+      "reason": "requires public OSV and a verified local Grype executable and cache",
+      "class": "public_and_native"
+    },
+    "live_osv_verifies_deployed_fix_and_reopens_after_rollback": {
+      "file": "tests/cli.rs",
+      "reason": "queries public OSV, KEV and EPSS endpoints for a public npm fixture",
+      "class": "public"
+    },
+    "live_pysec_later_fix_and_grype_alias_rollback": {
+      "file": "tests/cli.rs",
+      "reason": "requires public OSV and a verified local Grype executable and cache",
+      "class": "public_and_native"
+    },
+    "live_rustsec_later_fix_and_grype_alias_rollback": {
+      "file": "tests/cli.rs",
+      "reason": "requires public OSV and a verified local Grype executable and cache",
+      "class": "public_and_native"
+    },
+    "mariadb_inventory_database_contract": {
+      "file": "tests/cli.rs",
+      "reason": "requires a dedicated TLS MariaDB test database and optional CA file",
+      "class": "server_database"
+    },
+    "mysql_inventory_database_contract": {
+      "file": "tests/cli.rs",
+      "reason": "requires a dedicated TLS MySQL test database and optional CA file",
+      "class": "server_database"
+    },
+    "osv::tests::live_osv_advisory_metadata_preserves_alias_and_severity": {
+      "file": "src/osv.rs",
+      "reason": "queries the live OSV service with a public advisory ID",
+      "class": "public"
+    },
+    "osv::tests::live_osv_distinguishes_affected_and_fixed_versions": {
+      "file": "src/osv.rs",
+      "reason": "queries the live OSV service with public package identifiers",
+      "class": "public"
+    },
+    "postgres_inventory_database_contract": {
+      "file": "tests/cli.rs",
+      "reason": "requires a dedicated TLS PostgreSQL test database and optional CA file",
+      "class": "server_database"
+    },
+    "public_source_catalogs_and_github_declared_inventory": {
+      "file": "tests/cli.rs",
+      "reason": "contacts public GitHub, GitLab, Azure DevOps, Bitbucket and Docker Hub metadata services",
+      "class": "public"
+    },
+    "reevaluates_a_saved_match_without_reimporting_or_rescanning": {
+      "file": "tests/cli.rs",
+      "reason": "queries public advisory sources with public package and advisory identifiers",
+      "class": "public"
+    },
+    "schedule::tests::live_approved_deployment_policy": {
+      "file": "src/schedule/tests.rs",
+      "reason": "requires a dedicated empty server database profile",
+      "class": "server_database"
+    },
+    "schedule::tests::mariadb_scheduled_local_publication_contract": {
+      "file": "src/schedule/tests.rs",
+      "reason": "requires a dedicated TLS MariaDB database",
+      "class": "server_database"
+    },
+    "schedule::tests::mariadb_scheduled_rematch_contract": {
+      "file": "src/schedule/tests.rs",
+      "reason": "requires a dedicated TLS MariaDB test database",
+      "class": "server_database"
+    },
+    "schedule::tests::mysql_scheduled_local_publication_contract": {
+      "file": "src/schedule/tests.rs",
+      "reason": "requires a dedicated TLS MySQL database",
+      "class": "server_database"
+    },
+    "schedule::tests::mysql_scheduled_rematch_contract": {
+      "file": "src/schedule/tests.rs",
+      "reason": "requires a dedicated TLS MySQL test database",
+      "class": "server_database"
+    },
+    "schedule::tests::postgres_scheduled_local_publication_contract": {
+      "file": "src/schedule/tests.rs",
+      "reason": "requires a dedicated TLS PostgreSQL database",
+      "class": "server_database"
+    },
+    "schedule::tests::postgres_scheduled_rematch_contract": {
+      "file": "src/schedule/tests.rs",
+      "reason": "requires a dedicated TLS PostgreSQL test database",
+      "class": "server_database"
+    },
+    "store::advisory::tests::mariadb_advisory_persistence_contract": {
+      "file": "src/store/advisory.rs",
+      "reason": "requires a dedicated TLS MariaDB test database",
+      "class": "server_database"
+    },
+    "store::advisory::tests::mysql_advisory_persistence_contract": {
+      "file": "src/store/advisory.rs",
+      "reason": "requires a dedicated TLS MySQL test database",
+      "class": "server_database"
+    },
+    "store::advisory::tests::postgres_advisory_persistence_contract": {
+      "file": "src/store/advisory.rs",
+      "reason": "requires a dedicated TLS PostgreSQL test database",
+      "class": "server_database"
+    },
+    "store::mysql::notifications::tests::mariadb_outbox_routing_and_retry_contract": {
+      "file": "src/store/mysql/notifications.rs",
+      "reason": "requires a dedicated TLS MariaDB test database",
+      "class": "server_database"
+    },
+    "store::mysql::notifications::tests::mysql_outbox_routing_and_retry_contract": {
+      "file": "src/store/mysql/notifications.rs",
+      "reason": "requires a dedicated TLS MySQL test database",
+      "class": "server_database"
+    },
+    "store::mysql::remediation::tests::mariadb_remediation_fences_stale_scans_and_reopens_on_deployed_matches": {
+      "file": "src/store/mysql/remediation.rs",
+      "reason": "requires a dedicated TLS MariaDB test database",
+      "class": "server_database"
+    },
+    "store::mysql::remediation::tests::mysql_remediation_fences_stale_scans_and_reopens_on_deployed_matches": {
+      "file": "src/store/mysql/remediation.rs",
+      "reason": "requires a dedicated TLS MySQL test database",
+      "class": "server_database"
+    },
+    "store::postgres::notifications::tests::postgres_outbox_routing_and_retry_contract": {
+      "file": "src/store/postgres/notifications.rs",
+      "reason": "requires a dedicated TLS PostgreSQL test database",
+      "class": "server_database"
+    },
+    "store::postgres::remediation::tests::postgres_remediation_fences_stale_scans_and_reopens_on_deployed_matches": {
+      "file": "src/store/postgres/remediation.rs",
+      "reason": "requires a dedicated TLS PostgreSQL test database with an integrated outbox",
+      "class": "server_database"
+    }
+  },
+  "frozen_portfolio_response_sha256": {
+    "/api/portfolio/overview": "8ea97b81aad48278fddf17cfce2a2d8a376734140a37991848586025220f9e1c",
+    "/api/portfolio/overview?target=1": "d8de361ede75c109c6b8e091b54807a8855477f1f320ce3fbe8bdd370b705680",
+    "/api/portfolio/technologies": "aba68d19de18c1eb74d3b16b7faae10eccb786223657ca1439967d2387f0351f",
+    "/api/portfolio/vulnerabilities": "ea6e0282ea78de6c6936aecedebb657d6f2512d2a71eb18044df3e9da52e16ed"
+  },
+  "qualification": {
+    "cargo_fmt": "passed",
+    "release_build": "passed",
+    "release_clippy_deny_warnings": "passed",
+    "default_tests_passed": 196,
+    "default_tests_failed": 0,
+    "default_tests_ignored": 39,
+    "sqlite_lifecycle": "passed",
+    "https_password_and_local_notification_delivery": "passed",
+    "opt_in_native_tests_passed": [
+      "discovery::tests::discovers_a_local_lockfile_with_real_syft",
+      "grype_evaluates_affected_and_patched_spdx_subjects"
+    ]
+  },
+  "raw_evidence": {
+    "archive": "performance-evidence.tar.gz",
+    "sha256": "366c96fe40fac3a8bf46c340de6904438939cecec3067e3ffc95f3c52c21f417"
+  }
+}

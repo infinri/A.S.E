@@ -7,13 +7,15 @@ cargo +1.100.1 test --locked --no-run --message-format=json >"$work/build.json"
 mapfile -t suites < <(jq -r 'select(.profile.test and .executable != null) | .executable' "$work/build.json")
 test "${#suites[@]}" -ge 2
 python3 qualification/data_lifecycle.py target/debug/ase
+python3 qualification/project_purge.py target/debug/ase
 
 qualify() (
     set -euo pipefail
     engine=$1
     image=$2
     dir="$work/$engine"
-    mkdir -p "$dir/tls"
+    mkdir -p "$dir"
+    install -d -m 755 "$dir/tls"
     password=$(openssl rand -hex 20)
     echo "::add-mask::$password"
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=ase-test-ca \
@@ -23,6 +25,7 @@ qualify() (
     printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\n' >"$dir/extensions"
     openssl x509 -req -in "$dir/request" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" \
         -CAcreateserial -days 1 -extfile "$dir/extensions" -out "$dir/tls/server.crt"
+    chmod 644 "$dir/tls/server.crt"
     port=3306
     driver=$engine
     section=mysql
@@ -97,7 +100,10 @@ qualify() (
     create_database lifecycle_transfer
     export "$url_var=$scheme://ase:$password@$address/lifecycle_transfer"
     python3 tests/fixtures/database_transfer.py target/debug/ase "$ASE_RISK_TEST_PROFILE"
-    echo "$image passed $count contracts, package behavior, monitoring lifecycle and portable transfer"
+    create_database project_purge
+    export "$url_var=$scheme://ase:$password@$address/project_purge"
+    python3 qualification/project_purge.py target/debug/ase --profile "$ASE_RISK_TEST_PROFILE"
+    echo "$image passed $count contracts, package behavior, monitoring lifecycle, portable transfer and project purge"
 )
 pids=()
 for pair in postgres:17 mysql:8.4 mariadb:11.8; do

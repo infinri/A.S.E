@@ -1,3 +1,4 @@
+use crate::input::MAX_RETRY_AFTER_SECONDS;
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
@@ -10,7 +11,6 @@ pub(crate) const MAX_DESTINATIONS: usize = 64;
 pub(super) const MAX_ATTEMPTS: i32 = 5;
 pub(super) const LEASE_SECONDS: i64 = 120;
 const RETRY_START_SECONDS: u32 = 30;
-pub(crate) const MAX_RETRY_AFTER_SECONDS: u32 = 3_600;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]

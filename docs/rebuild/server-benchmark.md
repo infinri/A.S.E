@@ -133,11 +133,28 @@ Path("package-lock.json").write_text(json.dumps({"name": app["name"], "lockfileV
 
 ## Concurrent pilot capacity replay
 
+The December 22 follow-up reports the isolated four-tier SQLite workload and
+worker-count experiments. Use its limits and evidence when planning a hosting
+trial. [A.S.E. V2 capacity qualification](../audit/capacity-2026-12.md)
+
+For a warmed 100-project SQLite deployment with four paced dashboard clients
+and unchanged assessments, use 2 vCPU and 2 GiB when the Overview p95 budget
+is 250 ms. Two candidate trials on that tier measured 174–182 ms. A separate
+controlled inventory change and rollback measured 206 and 205 ms on the same
+tier. The earlier 1 vCPU trial reached 325 ms, and two reruns reached 234 ms.
+Use the fixture and workload limits when sizing a production pilot.
+[Portfolio scalability follow-up](../audit/scalability-followup-2026-12.md#hardware-sizing-on-the-candidate)
+
 Run on the proposed isolated host with cgroup v2, a copy of the exact
 candidate, the pinned provider executables, and enough disk for a fresh
 Grype catalog copy per cold trial. Retain the candidate and binary SHA-256,
 CPU model, cgroup CPU and memory limits, swap, free disk, filesystem,
 provider versions, Grype database build and digest, and input manifests.
+
+Use the pinned shared catalog mode for read-only trials that do not measure
+cold page residency. Cold trials can opt into retiring their generated copy
+after saving the residency measurement and checking its hash against the
+retained seed. [Qualification storage and cleanup](storage-management.md#qualification-and-cleanup)
 Use the same relative inputs and catalog in the existing
 [direct provider comparison](competitors.md#commit-gate-against-direct-syft-and-grype).
 Use [Trivy](binary-inventory.md#reproduce-the-syft-and-trivy-comparison)
@@ -177,6 +194,7 @@ incorrect closures. Direct scanner agreement measures orchestration fidelity.
 Adjudicate disagreements against published advisory evidence and report
 unsupported portfolio operations separately.
 
-The existing single-job trials cannot establish concurrency capacity. Until
-the proposed host is measured, use one sequential worker for the isolated
-pilot and keep the supported concurrency limit and instance costs pending.
+Use the single-job cold trials to budget catalog I/O. The December 22
+follow-up provides measured worker counts and warm portfolio capacity for
+four resource tiers. Replay the intended project mix and storage profile on
+an isolated copy of the proposed host before setting its operating limits.

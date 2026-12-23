@@ -25,6 +25,11 @@ pub(crate) struct Report {
     local_providers: BTreeMap<&'static str, Value>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct OperationsReport {
+    operations: Option<operations::Operations>,
+}
+
 async fn check_schema(connection: &mut impl Migrate, migrator: &Migrator) -> Result<&'static str> {
     if connection
         .dirty_version(&migrator.table_name)
@@ -101,6 +106,13 @@ async fn database(
     }
     .await;
     ("sqlite", result)
+}
+
+pub(crate) async fn inspect_operations(config: &Config, path: Option<&Path>) -> OperationsReport {
+    let (_, status) = database(config, path).await;
+    OperationsReport {
+        operations: status.ok().and_then(|(_, operations)| operations),
+    }
 }
 
 pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {

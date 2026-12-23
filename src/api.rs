@@ -19,7 +19,7 @@ use axum::{
     http::{StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,7 +29,8 @@ use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{
     Config, InventoryContext, InventoryOrigin, MAX_SBOM_BYTES, doctor, evaluation, parse_inventory,
-    runtime::Database, store::package_behavior,
+    runtime::Database,
+    store::{package_behavior, project_purge::ProjectPurgeConflict},
 };
 
 #[derive(Clone)]
@@ -54,6 +55,7 @@ struct App {
     projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
     package_matches: package_behavior::MatchCache,
+    technology_projections: portfolio::TechnologyProjections,
 }
 
 type Shared = Arc<App>;
@@ -111,6 +113,13 @@ async fn health(
     Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
 ) -> Json<doctor::Report> {
     Json(doctor::inspect(&config, app.database_path.as_deref()).await)
+}
+
+async fn operations_health(
+    State(app): State<Shared>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
+) -> Json<doctor::OperationsReport> {
+    Json(doctor::inspect_operations(&config, app.database_path.as_deref()).await)
 }
 
 async fn profile(Extension(current): Extension<RequestConfig>) -> Json<Value> {
@@ -222,6 +231,40 @@ async fn register(
         .await
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(Json(target))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PurgeConfirmation {
+    confirm: String,
+}
+
+async fn purge_project(
+    State(app): State<Shared>,
+    Extension(Principal(principal)): Extension<Principal>,
+    Path(target): Path<i64>,
+    Json(input): Json<PurgeConfirmation>,
+) -> Result<StatusCode, StatusCode> {
+    if target <= 0 || input.confirm != target.to_string() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let purged = app
+        .db
+        .advisory()
+        .purge_project(target, &principal)
+        .await
+        .map_err(|error| {
+            if error.is::<ProjectPurgeConflict>() {
+                StatusCode::CONFLICT
+            } else {
+                stored(error)
+            }
+        })?;
+    if !purged {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    app.technology_projections.clear();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -987,6 +1030,7 @@ pub async fn serve(
         projects,
         requests: Semaphore::new(8),
         package_matches: Default::default(),
+        technology_projections: Default::default(),
     });
     let router = router(app, address);
     let _ = writeln!(
@@ -1039,6 +1083,7 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .route("/session", get(session))
         .route("/access", get(grants))
         .route("/health", get(health))
+        .route("/health/operations", get(operations_health))
         .route("/portfolio/{page}", get(portfolio::view))
         .route(
             "/portfolio/evidence/{kind}/{id}",
@@ -1074,6 +1119,10 @@ fn router(app: Shared, address: SocketAddr) -> Router {
             get(targets)
                 .post(register)
                 .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/targets/{target}",
+            delete(purge_project).layer(DefaultBodyLimit::max(1024)),
         )
         .route("/targets/{target}/graph", get(graph))
         .route(

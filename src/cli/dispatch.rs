@@ -57,6 +57,13 @@ async fn save_inventory(
 fn check_consent(command: &Command) -> Result<()> {
     const SCHEDULE_CONSENT: &str = "authorize public advisory lookups with --allow-advisory-lookup or explicitly select local provider work";
     match command {
+        Command::PurgeProject { target, confirm } => {
+            ensure!(
+                *target > 0 && target == confirm,
+                "--confirm must match the positive project ID in --target"
+            );
+            Ok(())
+        }
         Command::Scan(ScanArgs {
             provider: ScanProvider::Osv,
             allow_provider_upload: false,
@@ -345,6 +352,23 @@ async fn run_with_config(
             Ok(())
         }
         Command::Provider { command } => print_json(&config.providers.execute(command).await?),
+        Command::PurgeProject { target, .. } => {
+            if config.is_sqlite() {
+                ensure!(
+                    database
+                        .as_deref()
+                        .unwrap_or(config.database_path())
+                        .is_file(),
+                    "the SQLite database must already exist"
+                );
+            }
+            let db = runtime::Database::open(&config, database.as_deref()).await?;
+            ensure!(
+                db.advisory().purge_project(target, "cli:operator").await?,
+                "project {target} was not found"
+            );
+            print_json(&serde_json::json!({"target": target, "purged": true}))
+        }
         command => {
             if matches!(
                 command,

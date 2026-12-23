@@ -8,7 +8,7 @@ function reachabilityRoute(purl) {
 let role = "";
 const el = id => document.getElementById(id);
 let generation = 0, profileSettings = null, authMethod = "", csrfToken = "";
-let sessionTargets = [], healthReport = null, connected = false, shownView = "";
+let sessionTargets = [], targetRequest, profileRequest, operationsReport = null, connected = false, shownView = "";
 const dashboardQuery = new URLSearchParams(location.search);
 const positiveId = value => typeof value === "string" && /^[1-9]\d*$/.test(value);
 const pages = {
@@ -68,7 +68,21 @@ async function api(path, options = {}) {
   if (requestCsrf && options.method && !["GET", "HEAD"].includes(options.method)) headers["X-ASE-CSRF"] = requestCsrf;
   const redirect = path.startsWith("auth/") && options.method === "POST" ? "error" : options.redirect;
   const prefix = publicDashboard && !path.startsWith("auth/") ? "/view-api/" : "/api/";
-  const response = await fetch(prefix + path, {...options, headers, redirect, credentials: "same-origin"});
+  const request = () => fetch(prefix + path, {...options, headers, redirect, credentials: "same-origin"});
+  let response = await request();
+  if (!publicDashboard && !path.startsWith("auth/") && ["GET", "HEAD"].includes(options.method || "GET")) {
+    let remainingDelay = 6000;
+    for (const backoff of [200, 400, 800, 1600, 2400]) {
+      if (response.status !== 429) break;
+      const retryAfter = response.headers.get("Retry-After");
+      const requestedDelay = retryAfter && (/^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now());
+      const delay = Math.max(backoff, requestedDelay || 0) + Math.random() * 100;
+      if (delay > remainingDelay) break;
+      remainingDelay -= delay;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      response = await request();
+    }
+  }
   if (options.allowMissing && response.status === 404) return null;
   if (!response.ok) {
     const error = new Error(response.status === 401 ? "Please sign in to continue." :
@@ -597,6 +611,21 @@ async function detail(confirmation) {
         if (current === generation) await refresh(target, "Project owner saved.");
       }, current);
       configureSchedule(settings, target, project, schedule, inventory, current);
+      const purge = controls.querySelector(".purge");
+      purge.querySelector("[data-project-id]").textContent = target;
+      onTargetSubmit(purge, async form => {
+        if (form.elements.confirm.value !== target) throw new Error("Enter the exact project ID to confirm deletion.");
+        try {
+          await api("targets/" + target, {method:"DELETE", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({confirm:target})});
+        } catch (error) {
+          if (error.status === 409) throw new Error("This project has active work. Stop workers and wait for active work to finish or expire.");
+          throw error;
+        }
+        if (current !== generation) return;
+        globalThis.history.replaceState(null, "", routeHref("projects"));
+        await refresh(null, "Project permanently deleted.");
+      }, current);
       container.append(controls);
     }
     if (schedule?.enabled && role === "operator") {
@@ -617,7 +646,7 @@ async function detail(confirmation) {
 async function evaluationDeliveries(container, evaluation, isCurrent) {
   const path = "evaluations/" + evaluation + "/deliveries";
   const records = element("div");
-  const response = await api(path);
+  const [response] = await Promise.all([api(path), loadProfile(generation)]);
   if (!isCurrent()) return;
   const render = deliveries => {
     records.replaceChildren();
@@ -669,6 +698,13 @@ function showProfile(settings) {
   el("noRouteDestinations").hidden = settings.destinations.length > 0;
   showRoute();
 }
+async function loadProfile(current) {
+  if (role !== "operator" || profileSettings !== undefined) return;
+  profileRequest ??= api("profile").catch(() => null);
+  const settings = await profileRequest;
+  if (current === generation && profileSettings === undefined) showProfile(settings);
+}
+
 async function saveProfile(change) {
   const request = generation;
   try {
@@ -715,15 +751,10 @@ async function refresh(selected, confirmation, restoredSession) {
     csrfToken = session.csrf_token || "";
     role = session.role;
     const limited = role === "project_auditor";
-    const [targets, settings, health] = await Promise.all([
-      limited ? session.targets.map(id => ({id, name:"Project " + id})) : api("targets"),
-      role === "operator" ? api("profile").catch(() => null) : null,
-      limited ? null : api("health").catch(() => null)
-    ]);
-    if (current !== generation) return;
     connected = true;
-    sessionTargets = targets;
-    healthReport = health;
+    sessionTargets = limited ? session.targets.map(id => ({id, name:"Project " + id})) : [];
+    targetRequest = profileRequest = undefined;
+    operationsReport = null;
     el("workspace").hidden = false;
     el("authentication").hidden = true;
     el("login").hidden = true;
@@ -734,9 +765,10 @@ async function refresh(selected, confirmation, restoredSession) {
     el("systemNav").hidden = limited;
     el("behaviorImport").hidden = role !== "operator";
     el("riskForm").closest("details").hidden = role !== "operator";
-    showProfile(settings);
+    showProfile(null);
+    profileSettings = undefined;
     el("target").replaceChildren(...targetOptions());
-    el("deliveryTarget").replaceChildren(...targetOptions());
+    el("deliveryTarget").replaceChildren();
     if (selected != null) {
       const href = routeHref("projects", {target:selected});
       if (location.hash !== href) history.pushState(null, "", href);
@@ -758,8 +790,23 @@ function targetOptions() {
   });
 }
 
+async function loadTargets(current) {
+  if (role === "project_auditor") return;
+  const request = targetRequest ??= api("targets");
+  try {
+    const targets = await request;
+    if (current !== generation || targets === sessionTargets) return;
+    sessionTargets = targets;
+    el("target").replaceChildren(...targetOptions());
+    el("deliveryTarget").replaceChildren(...targetOptions());
+  } catch (error) {
+    if (targetRequest === request) targetRequest = undefined;
+    throw error;
+  }
+}
 function openProject(target) {
-  if (sessionTargets.some(row => String(row.id) === String(target))) {
+  if (role !== "project_auditor" && !targetRequest ||
+      sessionTargets.some(row => String(row.id) === String(target))) {
     location.hash = routeHref("projects", {target});
   } else {
     refresh(target);
@@ -780,7 +827,8 @@ function endSession() {
   role = "";
   shownView = "";
   sessionTargets = [];
-  healthReport = null;
+  targetRequest = profileRequest = undefined;
+  operationsReport = null;
   showProfile(null);
   resetCredentialForm(el("login"));
   for (const id of ["routeForm","registerForm","riskForm","workerForm"]) el(id).reset();
@@ -1374,19 +1422,35 @@ function metricSection(title, specs, counts, note) {
   return section;
 }
 
+function operationsHealth() {
+  if (!operationsReport) {
+    const pending = api("health/operations").catch(() => {
+      if (operationsReport === pending) operationsReport = null;
+      return null;
+    });
+    operationsReport = pending;
+  }
+  return operationsReport;
+}
+
+function renderOverviewHealth(strip, health) {
+  const operations = health?.operations;
+  const fallback = health === undefined ? "Loading" : "Unavailable";
+  strip.replaceChildren(...[
+    ["health", "Monitoring health", operations?.monitoring_status || fallback],
+    ["notifications", "Notification health", operations?.notifications?.status || fallback]
+  ].map(([page, label, value]) => {
+    const link = pageLink(page, {}, label);
+    link.append(badge(value));
+    return link;
+  }));
+}
+
 function renderOverview(panel, report) {
   panel.replaceChildren();
-  if (role !== "project_auditor") {
-    const strip = element("div", null, "health-strip");
-    const operations = healthReport?.operations;
-    for (const [page, label, value] of [
-      ["health", "Monitoring health", operations?.monitoring_status || "Unavailable"],
-      ["notifications", "Notification health", operations?.notifications?.status || "Unavailable"]
-    ]) {
-      const link = pageLink(page, {}, label);
-      link.append(badge(value));
-      strip.append(link);
-    }
+  const strip = role === "project_auditor" ? null : element("div", null, "health-strip");
+  if (strip) {
+    renderOverviewHealth(strip);
     panel.append(strip);
   }
   if (report.limited) panel.append(element("p", "Large or incomplete result sets may show partial counts.", "muted"));
@@ -1424,6 +1488,7 @@ function renderOverview(panel, report) {
     recent.append(list);
   }
   panel.append(recent);
+  return strip;
 }
 
 function resultLink(route, row, label) {
@@ -1481,7 +1546,8 @@ function showPortfolioDetail(row, route) {
     ["Period", typeof detail.current === "boolean" ? (detail.current ? "Current" : "Historical") : null],
     ["Inventory context", detail.context && readable(detail.context)],
     ["Dependency scope", detail.dependency_scope && readable(detail.dependency_scope)],
-    ["Dependency use", detail.applicability && readable(detail.applicability)],
+    ["Dependency use", detail.applicability && detail.applicability !== detail.dependency_scope
+      ? readable(detail.applicability) : null],
     ["Exposure", detail.exposure && detail.exposure !== row.status ? readable(detail.exposure) : null],
     ["Advisory", detail.advisory || detail.advisory_id],
     [row.kind === "Tracked occurrence" ? "Provider-reported fixed version" : "Fixed version",
@@ -1792,8 +1858,16 @@ async function renderRoute(confirmation) {
       const panel = el("overviewContent");
       message(panel, "Loading overview…");
       const report = await api("portfolio/overview");
-      if (current === generation) renderOverview(panel, report);
+      if (current !== generation) return;
+      const strip = renderOverview(panel, report);
+      if (strip) {
+        const health = await operationsHealth();
+        if (current === generation) renderOverviewHealth(strip, health);
+      }
     } else if (projectView || triage) {
+      if (targetRequest && !sessionTargets.some(row => String(row.id) === target)) targetRequest = undefined;
+      await loadTargets(current);
+      if (current !== generation) return;
       const toolbar = el("projectDetail").querySelector(".detail-toolbar");
       const link = toolbar.querySelector("a");
       link.textContent = triage ? "All vulnerabilities" : "All projects";
@@ -1838,18 +1912,29 @@ async function renderRoute(confirmation) {
         return;
       }
       message(panel, "Loading " + title.toLowerCase() + "…");
-      const report = await api("portfolio/" + page + "?" + projectedFilters(route));
+      const [report] = await Promise.all([
+        api("portfolio/" + page + "?" + projectedFilters(route)),
+        page !== "projects" ? loadTargets(current) : null
+      ]);
       if (current !== generation) return;
       renderPortfolio(route, report);
       if (page === "activity" && !limited) renderAudit(panel);
+      if (confirmation) setStatus(confirmation, "success");
     } else if (isSystem) {
       const mount = el("systemPage");
       const view = element("div");
       mount.append(view);
       const system = globalThis.ASESystem;
       if (system) {
+        const usesProfile = page === "configuration" || page === "notifications";
+        const [health] = await Promise.all([
+          page === "notifications" ? operationsHealth() : null,
+          usesProfile ? loadTargets(current) : null,
+          usesProfile ? loadProfile(current) : null
+        ]);
+        if (current !== generation) return;
         await system.render(view, page, {
-          api, postJson, role, table, evidence, button, health:healthReport, targets:sessionTargets,
+          api, postJson, role, table, evidence, button, health, targets:sessionTargets,
           refreshProfile:settings => { if (current === generation) showProfile(settings); },
           openProject:target => { if (current === generation) openProject(target); }
         });

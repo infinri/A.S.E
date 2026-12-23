@@ -4,10 +4,14 @@ Use one disposable organization, a private work directory, test destinations and
 
 ## Build and initialize
 
-From the reviewed checkout with the pinned Rust toolchain and a C compiler:
+Install [Rustup](https://rust-lang.org/tools/install/) and a C compiler for
+your platform. Obtain the reviewed commit from the maintainer and check it
+out before building. From the checkout root, confirm that the first command
+prints that full commit before running the rest:
 
 ```sh
 git rev-parse HEAD
+rustup toolchain install 1.100.1 --profile minimal
 cargo +1.100.1 build --release --locked
 export PATH="$PWD/target/release:$PATH"
 umask 077
@@ -162,7 +166,7 @@ in a network-disabled TLS fixture, run:
 cargo +1.100.1 build --locked
 python3 qualification/data_lifecycle.py target/debug/ase
 mkdir -p target/lifecycle-slack
-docker run --rm --network none --add-host hooks.slack.com:127.0.0.1 \
+docker run --rm --network none --user "$(id -u):$(id -g)" --add-host hooks.slack.com:127.0.0.1 \
   -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/qualification:/qualification:ro" \
   -v "$PWD/target/lifecycle-slack:/output" mcr.microsoft.com/playwright/python:v1.51.0-noble \
   python3 /qualification/slack_grype_triage.py /ase /output /output/ase.db

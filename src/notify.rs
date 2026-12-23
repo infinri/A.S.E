@@ -13,11 +13,12 @@ use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::input::retry_after;
 use crate::store::{
     advisory::AdvisoryStore,
     notifications::{
-        Change, DeliveryLease, DeliveryOutcome, MAX_DESTINATIONS, MAX_RETRY_AFTER_SECONDS,
-        NotificationKind, Reason, is_destination_name,
+        Change, DeliveryLease, DeliveryOutcome, MAX_DESTINATIONS, NotificationKind, Reason,
+        is_destination_name,
     },
 };
 
@@ -596,20 +597,6 @@ async fn send_http(
         }
     }
     outcome
-}
-
-fn retry_after(header: Option<&reqwest::header::HeaderValue>) -> Option<u32> {
-    let value = header?.to_str().ok()?;
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(seconds.min(u64::from(MAX_RETRY_AFTER_SECONDS)) as u32);
-    }
-    let due = chrono::DateTime::parse_from_rfc2822(value)
-        .ok()?
-        .timestamp();
-    Some(
-        due.saturating_sub(crate::runtime::unix_seconds().ok()?)
-            .clamp(0, i64::from(MAX_RETRY_AFTER_SECONDS)) as u32,
-    )
 }
 
 fn classify(status: u16, retry_after: Option<u32>) -> DeliveryOutcome {

@@ -866,9 +866,29 @@ async fn exercise_rematch(store: AdvisoryStore<'_>, snapshot: Snapshot) -> Resul
     assert_ne!(lease.generation, reclaimed.generation);
     assert!(
         !store
-            .finish_evaluation(&lease, lease.expires_at, true)
+            .finish_evaluation(&lease, lease.expires_at, true, 0)
             .await?
     );
+    let failed_at = lease.expires_at + 1;
+    assert!(
+        store
+            .finish_evaluation(&reclaimed, failed_at, false, 90)
+            .await?
+    );
+    let retry = store.evaluation_schedule(target).await?.unwrap();
+    assert_eq!(retry.next_due_at, failed_at + 90);
+    assert_eq!(retry.consecutive_failures, 1);
+    assert!(retry.lease_expires_at.is_none());
+    assert!(
+        store
+            .claim_due_evaluation(failed_at + 89, true)
+            .await?
+            .is_none()
+    );
+    let reclaimed = store
+        .claim_due_evaluation(retry.next_due_at, true)
+        .await?
+        .unwrap();
     assert!(store.pause_evaluation_schedule(target).await?);
     assert!(
         store

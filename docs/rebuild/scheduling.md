@@ -35,6 +35,8 @@ ase run-due --trusted-local-providers --allow-advisory-lookup --allow-provider-u
 
 OSV rematching requires authorization at schedule setup and worker invocation. Upload consent binds to the selected observation. A changed selection requires another explicit authorization. `--refresh-inventory` and `--rematch` are mutually exclusive because refresh can select a new observation. For existing OSV matches, enable `--allow-advisory-lookup` without `--rematch` to reevaluate the saved data. Each worker claims only schedules for which it has every required permission. Local-only jobs perform no OSV lookups or uploads.
 
+An OSV HTTP 429 response with a valid `Retry-After` header sets a minimum wait for that schedule's next attempt. The worker accepts delta seconds and HTTP dates, with a maximum provider-requested wait of one hour. The normal backoff still applies when it is longer. An unavailable provider leaves the previous evidence in place.
+
 Provider failures, stale evidence and an expired lease leave a failed or superseded attempt in the worker output. Inspect the step receipts, `ase schedule show` and `ase doctor`. To stop future claims, run `ase schedule pause --target 1`.
 
 ## Reproduce the storage checks

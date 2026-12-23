@@ -98,7 +98,7 @@ impl PostgresInventory {
         )
         .bind(target_id)
         .bind(&digest[..])
-        .bind(raw)
+        .bind(super::inventory_blob::encode(raw)?.as_ref())
         .bind(component_count)
         .execute(&mut *connection)
         .await?;

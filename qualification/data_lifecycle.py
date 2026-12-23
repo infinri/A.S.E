@@ -199,6 +199,7 @@ verified_remediation = ["fixture", "fixture"]
     assert database_counts(driver, work) == (2, 1, 1, 1, 2, 3)
     with server() as get:
         report = get("portfolio/overview?target=1")
+        assert get("portfolio/overview?target=1") == report
         counts = report["counts"]
         repositories = get("portfolio/projects?filter=repositories")["rows"]
         assert {row["target_id"]: row["details"]["source"] for row in repositories} == {
@@ -213,9 +214,17 @@ verified_remediation = ["fixture", "fixture"]
         assert {row["status"] for row in evaluated} == {"Current inventory", "Earlier evaluation"}
         assert sum(row["details"]["current"] for row in evaluated) == 1
         assert all(row["details"]["current_inventory"] for row in evaluated)
+        record(path, changed)
+        current = cli("import", "--target", 1, "--context", "deployed", path)
+        after_selection = get("portfolio/overview?target=1")
+        inventory_activity = [row for row in after_selection["recent_activity"]
+                              if row["kind"] == "Inventory"]
+        assert {(row["id"], row["status"]) for row in inventory_activity} == {
+            (f"inventory-{first['provenance']['id']}", "Historical"),
+            (f"inventory-{current['provenance']['id']}", "Current"),
+        }
+        assert after_selection["unassessed_projects"] == 1
 
-    record(path, changed)
-    current = cli("import", "--target", 1, "--context", "deployed", path)
     repeat = cli("import", "--target", 1, "--context", "deployed", path)
     assert current["provenance"]["id"] == repeat["provenance"]["id"]
     cli("scan", "--target", 1, "--provider", "grype", "--trusted-provider-data")
@@ -235,6 +244,9 @@ verified_remediation = ["fixture", "fixture"]
                 assert get(f"portfolio/vulnerabilities?target=1&filter={period}-{label}")["total"] == total
         assert counts["provider_matches"] == 18 and counts["packages"] == 6, counts
         packages = get("portfolio/technologies?target=1&filter=package")
+        assert counts["packages"] == packages["total"]
+        for key, category in (("languages", "language"), ("frameworks", "framework"), ("technologies", "technology")):
+            assert counts[key] == get(f"portfolio/technologies?target=1&filter={category}")["total"]
         assert {row["details"]["identity"] for row in packages["rows"]} == {row["purl"] for row in changed}
         assert get("portfolio/technologies?target=1&filter=package&q=pkg%3Anpm%2Flifecycle-fixture-1%402.0.0")["total"] == 1
         inventory = get("targets/1/inventory")

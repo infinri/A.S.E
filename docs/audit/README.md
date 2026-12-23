@@ -2,6 +2,8 @@
 
 [Scanner and intelligence interoperability audit](interoperability.md) · [External application product qualification](product-capability.md)
 
+[December 22 V2 functional acceptance audit](functional-acceptance-2026-12.md) · [December 23 final candidate record](../rebuild/v2-candidate.md)
+
 ## Executive summary
 
 The review started at master commit `12cb3f9894cb9baba5d24d6fea7020cb6732bd91`, which matched the remote master ref. The initial inventory covered 303 tracked files: 178 production and operational inputs, 61 supporting files and 64 exclusions. Release packaging and operator-facing evidence collectors live under `qualification/` and are included. Dedicated qualification programs, fixture builders, benchmarks and regression tests are excluded from cleanup.
@@ -18,8 +20,20 @@ No critical or high-severity finding was confirmed. Medium findings cover stale 
 | [Operations findings](operations.md) | Frontend, deployment, packaging, CI and operator documentation |
 | [Production inventory](current/inventory.tsv) | Current file disposition, nonblank production line counts, findings and verification |
 | [Baseline inventory](baseline/inventory.tsv) | Classification before implementation, including all excluded files |
+| [Historical per-file line counts](file-line-counts-2026-12.md) | Baseline and draft PR measurements with physical and production line counts |
+| [Paired storage benchmark data](storage-performance-2026-12-23.json) | Constrained SQLite runs and legacy-format upgrade control |
+| [Exact candidate package manifest](v2-rc1-linux-x86_64-manifest.json) | Linux x86-64 bundle, lockfile and SBOM digests |
 | [Duplication ledger](duplication.md) | Dispositions for 406 repeated four-line windows in 135 groups and structural comparisons |
 | [Measurements and verification](verification.md) | Before/after measurements, release methodology, commands and test coverage |
+| [December 16 release performance audit](performance-2026-12.md) | Four database engines, the Infinri resource profile, and the Portfolio Overview optimization |
+| [December 22 API tail latency investigation](api-tail-2026-12.md) | Mixed API traffic during assessment and the limits of the measured latency target |
+| [December 22 V2 capacity qualification](capacity-2026-12.md) | Isolated resource tiers, assessment queue, scanner I/O and concurrent HTTP capacity |
+| [Portfolio Overview optimization](portfolio-optimization-2026-12.md) | Projection and caching impact during assessments and dashboard startup |
+| [Portfolio Overview reliability](portfolio-reliability-2026-12.md) | Correctness and interactive performance with 100 projects and assessment traffic |
+| [December 22 recovery drills](recovery-drills-2026-12.md) | Worker, scanner, catalog and delivery recovery on disposable fixtures |
+| [December 22 V2 reliability qualification](reliability-2026-12.md) | Sustained 1 vCPU workload, recovery drills and persistence checks |
+| [V2 Portfolio scalability follow-up](scalability-followup-2026-12.md) | 100-project latency, dashboard admission, projection validation and deferred endurance |
+| [V2 storage audit](storage-2026-12.md) | Workspace cleanup, database growth, catalog refresh and deployment storage |
 | [Architecture diagrams](architecture.md) | Entry points, database adapters, inventory and vulnerability processing, worker and delivery lifecycles |
 
 **COL-01, medium.** The shipped Go and Cargo collector compared entire executable or archive pairs using two `read_bytes()` calls. NuGet, npm and Composer also materialized whole members alongside their installed copies. Native and managed collectors now compare bounded file or archive streams. NuGet stages the verified DLL using a streamed copy. Limits on supported formats, complete-file-set validation, content equality and package checks still apply. Independent tests checked equal, truncated, extended and changed content across chunk boundaries. Two equal, sparse 64 MiB files required 134,222,299 bytes of peak Python allocations before the change and 533,622 afterward (CPython tracemalloc, 11 comparisons per implementation). These values describe the comparison, not the peak memory of an entire collector process.

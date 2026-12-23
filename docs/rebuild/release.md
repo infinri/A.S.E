@@ -1,13 +1,18 @@
 # Preparing and verifying native releases
 
 Build each archive on the OS and architecture that will run it. The Rust
-matrix covers Ubuntu x86-64 and ARM64, Apple silicon macOS, and Windows x86-64.
-It exercises installation, provider checks and scheduled monitoring. Qualify
-the Intel macOS bundle separately on a native Intel Mac before distribution. The package includes the platform worker definition,
+workflow exercises installation, provider checks and scheduled monitoring.
+Retain exact-revision receipts for Ubuntu x86-64 and ARM64, macOS Intel and
+Apple silicon, and Windows x86-64 before distribution. The package includes the platform worker definition,
 license, Cargo lockfile and operator guides. See [worker management](monitoring.md)
 for installation, supervision and shutdown on each platform.
 
 A.S.E. V2 uses the package version from `Cargo.toml`. The executable reports it with `ase --version`; the signed manifest and build SBOM identify the same version. Archive names identify the native host. Use separate staging directories for each commit and platform to avoid confusing similarly named archives. The checksum file can detect a copying error. The signature and independently obtained commit establish which build was approved.
+
+The accepted engineering candidate is `2.0.0-rc.1` at
+`bb29b5a081e7311e7cfb3a894d5f554059f51e41`. The retained exact-revision
+Linux x86-64 package was staged privately. [Candidate evidence](v2-candidate.md) ·
+[Ubuntu 24.04 installation](ubuntu-24-04.md) · [Owner acceptance](v2-owner-acceptance.md)
 
 ## Prepare a private candidate
 

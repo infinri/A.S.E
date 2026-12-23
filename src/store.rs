@@ -47,14 +47,15 @@ macro_rules! snapshot_reads {
             &self,
             snapshot: i64,
         ) -> Result<Vec<u8>> {
-            sqlx::query_scalar(concat!(
+            let stored = sqlx::query_scalar(concat!(
                 "SELECT raw FROM inventory_snapshots WHERE id = ",
                 $bind
             ))
             .bind(snapshot)
             .fetch_optional(&self.pool)
             .await?
-            .with_context(|| format!("inventory snapshot {snapshot} does not exist"))
+            .with_context(|| format!("inventory snapshot {snapshot} does not exist"))?;
+            $crate::store::inventory_blob::decode_owned(stored)
         }
 
         async fn selected_row(&self, target: i64, sql: &'static str) -> Result<Option<$row>> {
@@ -92,7 +93,10 @@ macro_rules! snapshot_reads {
                 ),
             )
             .await?
-            .map(|row| Ok((Snapshot::from_row(&row)?, row.try_get("raw")?)))
+            .map(|row| {
+                let raw = $crate::store::inventory_blob::decode_owned(row.try_get("raw")?)?;
+                Ok((Snapshot::from_row(&row)?, raw))
+            })
             .transpose()
         }
     };
@@ -140,12 +144,14 @@ pub mod advisory;
 mod api_audit;
 pub(crate) mod bulk;
 pub mod exceptions;
+mod inventory_blob;
 pub mod java_reachability;
 pub mod lifecycle;
 pub mod notifications;
 pub mod package_behavior;
 pub mod portable;
 pub(crate) mod portfolio;
+pub(crate) mod project_purge;
 pub mod remediation;
 pub mod schedule;
 mod targets;
@@ -396,7 +402,8 @@ impl Store {
         owner: Option<&str>,
     ) -> Result<Target> {
         sqlx::query_as::<_, Target>(
-            "INSERT INTO targets (name, source, owner) VALUES (?, ?, ?)
+            "INSERT INTO targets (id, name, source, owner)
+             SELECT id + 1, ?, ?, ? FROM target_id_floor
              RETURNING id, name, source, owner, created_at",
         )
         .bind(name)
@@ -426,7 +433,7 @@ impl Store {
              ON CONFLICT(target_id, digest) DO NOTHING",
         )
         .bind(digest_bytes)
-        .bind(raw)
+        .bind(inventory_blob::encode(raw)?.as_ref())
         .bind(component_count)
         .bind(target_id)
         .execute(&mut *connection)

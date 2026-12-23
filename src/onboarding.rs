@@ -356,7 +356,7 @@ pub async fn work(
                     .await?;
             let succeeded = jobs.clean();
             clean &= succeeded;
-            more_jobs = succeeded && jobs.attempts.len() == usize::from(BATCH);
+            more_jobs = jobs.attempts.len() == usize::from(BATCH);
             // Evaluations can publish notifications during this pass.
             check_delivery |= !jobs.attempts.is_empty();
             crate::print_json(&jobs)?;

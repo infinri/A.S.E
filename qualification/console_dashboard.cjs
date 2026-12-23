@@ -393,7 +393,41 @@ async function main() {
     await page.getByText("Page 2 of 2", { exact: true }).waitFor();
     const secondPageTitles = await page.locator("#portfolioData .data-row-link").allTextContents();
     assert(secondPageTitles.length > 0 && secondPageTitles.every(title => !firstPageTitles.includes(title)));
-    console.log("Console browser qualification passed for the operator, scoped Grype link, and mobile overview.");
+
+    const disposable = await api(external, "targets", ASE_API_TOKEN, {
+      source: "github:ase-console-fixture/purge-project", name: "Disposable purge project",
+    });
+    assert.equal(disposable.status(), 200);
+    const { id: purgeId } = await disposable.json();
+    const purgeEndpoint = new URL("/api/targets/" + purgeId, origin).href;
+    const operator = { Authorization: "Bearer " + ASE_API_TOKEN };
+    assert.equal((await external.delete(new URL("/api/targets/" + target, origin).href, {
+      headers: { Authorization: "Bearer " + ASE_FIXTURE_PROJECT }, data: { confirm: target },
+    })).status(), 403);
+    assert.equal((await external.delete(purgeEndpoint, {
+      headers: operator, data: { confirm: String(purgeId + 1) },
+    })).status(), 422);
+    await page.goto(new URL("#projects?target=" + purgeId, origin).href);
+    await page.getByRole("heading", { name: "Disposable purge project", exact: true }).waitFor();
+    await page.locator("#detail summary").filter({ hasText: "Permanently delete project" }).click();
+    const form = page.locator("#detail .purge");
+    await form.locator('[name="confirm"]').fill(String(purgeId + 1));
+    await form.getByRole("button", { name: "Permanently delete project", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "Enter the exact project ID" }).waitFor();
+    await form.locator('[name="confirm"]').fill(String(purgeId));
+    const deletion = page.waitForResponse(response => response.url() === purgeEndpoint &&
+      response.request().method() === "DELETE");
+    await form.getByRole("button", { name: "Permanently delete project", exact: true }).click();
+    assert.equal((await deletion).status(), 204);
+    await page.getByRole("status").filter({ hasText: "Project permanently deleted." }).waitFor();
+    assert.equal(new URL(page.url()).hash, "#projects");
+    const purged = await api(external, "portfolio/projects?target=" + purgeId, ASE_API_TOKEN);
+    assert.equal(purged.status(), 200);
+    assert.equal((await purged.json()).total, 0);
+    assert.equal((await external.delete(purgeEndpoint, {
+      headers: operator, data: { confirm: String(purgeId) },
+    })).status(), 404);
+    console.log("Console browser qualification passed for the operator, scoped Grype link, mobile overview, and project purge.");
   } finally {
     await external.dispose();
     await browser.close();

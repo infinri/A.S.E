@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "product": "ase",
+  "version": "2.0.0-rc.1",
+  "git_commit": "bb29b5a081e7311e7cfb3a894d5f554059f51e41",
+  "target": "x86_64-unknown-linux-gnu",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "command": [
+    "cargo",
+    "+1.100.1",
+    "build",
+    "--bin",
+    "ase",
+    "--locked",
+    "--release",
+    "--target-dir",
+    "target/ase-release-builds/bb29b5a081e7311e7cfb3a894d5f554059f51e41",
+    "--message-format=json-render-diagnostics"
+  ],
+  "cargo_lock_sha256": "bef13f8d8b633f93c4aae1d466407c3718667c49ed39a98db9e7c6a058dd9945",
+  "archive": "ase-linux-x86_64.tar.gz",
+  "components_without_notice_files": [],
+  "sha256": {
+    "ase-linux-x86_64.tar.gz": "6fe7a099dbfd5f317d14ba6cd1f1e759bfc2f7a9826861ac69a5b030a2c0ea1f",
+    "build.cdx.json": "5ee4788319abe9063c10aaa3bd4f78d36435c6445e1df0928f6e91de19ca66c2"
+  }
+}

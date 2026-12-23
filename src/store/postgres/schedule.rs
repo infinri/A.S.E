@@ -98,8 +98,10 @@ impl PostgresInventory {
         lease: &EvaluationLease,
         now: i64,
         succeeded: bool,
+        minimum_retry_seconds: u32,
     ) -> Result<bool> {
-        Self::finish_evaluation_using(&self.pool, lease, now, succeeded).await
+        Self::finish_evaluation_using(&self.pool, lease, now, succeeded, minimum_retry_seconds)
+            .await
     }
 
     pub(super) async fn finish_evaluation_using<'a>(
@@ -107,6 +109,7 @@ impl PostgresInventory {
         lease: &EvaluationLease,
         now: i64,
         succeeded: bool,
+        minimum_retry_seconds: u32,
     ) -> Result<bool> {
         validate_timestamp(now)?;
         // All expressions use the row before the update. On failure the
@@ -114,7 +117,7 @@ impl PostgresInventory {
         let changed = sqlx::query(
             "UPDATE evaluation_schedules
              SET next_due_at = $1 + CASE WHEN $2 THEN interval_seconds
-                    ELSE least(interval_seconds, 3600, 60 << least(consecutive_failures, 6)::integer) END,
+                    ELSE greatest(least(interval_seconds, 3600, 60 << least(consecutive_failures, 6)::integer), $6) END,
                  last_finished_at = $1,
                  last_succeeded_at = CASE WHEN $2 THEN $1 ELSE last_succeeded_at END,
                  last_failed_at = CASE WHEN $2 THEN last_failed_at ELSE $1 END,
@@ -129,6 +132,7 @@ impl PostgresInventory {
         .bind(lease.target_id)
         .bind(lease.generation)
         .bind(lease.expires_at)
+        .bind(i64::from(minimum_retry_seconds))
         .execute(executor)
         .await?;
         Ok(changed.rows_affected() == 1)

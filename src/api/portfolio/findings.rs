@@ -10,11 +10,13 @@ use crate::{
     inventory::{Applicability, DependencyScope, classify_dependency_use},
     store::{
         advisory::AdvisoryStore,
-        portfolio::{Evaluation, Project, RECORD_LIMIT},
+        portfolio::{Evaluation, Project},
     },
 };
 
-use super::{Budget, DAY, Dataset, ROW_LIMIT, Row, date, order_activity};
+use super::{BYTE_LIMIT, Budget, DAY, Dataset, ROW_LIMIT, Row, date, order_activity};
+
+const OCCURRENCE_LIMIT: usize = 4_000;
 
 #[derive(Deserialize)]
 struct OsvReport {
@@ -77,7 +79,10 @@ struct OsvMatches {
 }
 
 struct Finding {
-    row: Row,
+    row: Option<Row>,
+    target: i64,
+    provider_match: bool,
+    assessment_current: bool,
     advisory: String,
     package: PackageIdentity,
     recorded: i64,
@@ -141,6 +146,7 @@ pub(super) struct Findings {
     current_targets: BTreeSet<i64>,
     pub limited: bool,
     now: i64,
+    include_rows: bool,
 }
 
 impl Findings {
@@ -167,16 +173,18 @@ impl Findings {
             if record.aliasable
                 && let Some(Some(canonical)) = aliases.get(&(
                     record.observation,
-                    record.current && record.row.details["assessment_current"] != false,
+                    record.current && record.assessment_current,
                     record.package.clone(),
                     record.advisory.clone(),
                 ))
             {
                 record.advisory.clone_from(canonical);
-                if record.row.kind == "Tracked occurrence" {
-                    record.row.title.clone_from(canonical);
+                if let Some(row) = &mut record.row {
+                    if row.kind == "Tracked occurrence" {
+                        row.title.clone_from(canonical);
+                    }
+                    row.details["correlated_advisory"] = json!(canonical);
                 }
-                record.row.details["correlated_advisory"] = json!(canonical);
             }
             self.first
                 .entry(record.advisory.clone())
@@ -196,7 +204,7 @@ impl Findings {
             selected
                 .entry((
                     record.current,
-                    record.row.target_id,
+                    record.target,
                     record.advisory.as_str(),
                     &record.package,
                 ))
@@ -253,7 +261,7 @@ impl Findings {
             json!(
                 self.records
                     .iter()
-                    .filter(|record| record.row.filters.contains(&"provider-match"))
+                    .filter(|record| record.provider_match)
                     .count()
             ),
         );
@@ -273,7 +281,7 @@ impl Findings {
                     aggregates.entry(record.advisory.clone()).or_default();
                 *current |= record.current;
                 *matches += 1;
-                targets.extend(record.row.target_id);
+                targets.insert(record.target);
             }
             for (advisory, (current, matches, targets)) in aggregates {
                 let discovered = self.first[&advisory];
@@ -301,7 +309,7 @@ impl Findings {
                         evidence
                             .iter()
                             .map(|&index| {
-                                let row = &self.records[index].row;
+                                let row = self.records[index].row.as_ref().unwrap();
                                 json!({
                                     "id": row.id,
                                     "provider": row.details["provider"],
@@ -320,17 +328,19 @@ impl Findings {
                 self.records
                     .into_iter()
                     .enumerate()
-                    .filter_map(|(index, mut record)| {
-                        selected.contains_key(&index).then(|| {
-                            if let Some(evidence) = references.remove(&index) {
-                                record.row.details["correlated_evidence"] = json!(evidence);
-                            }
-                            record.row
-                        })
+                    .filter_map(|(index, record)| {
+                        if !selected.contains_key(&index) {
+                            return None;
+                        }
+                        let mut row = record.row.unwrap();
+                        if let Some(evidence) = references.remove(&index) {
+                            row.details["correlated_evidence"] = json!(evidence);
+                        }
+                        Some(row)
                     }),
             );
         } else {
-            rows.extend(self.records.into_iter().map(|record| record.row));
+            rows.extend(self.records.into_iter().map(|record| record.row.unwrap()));
         }
         order_activity(&mut rows);
         Dataset {
@@ -359,16 +369,19 @@ impl Findings {
             let exact = item.is_exact_direct_match();
             let aliasable = crate::grype_remediation::direct_application_selector(&item).is_some();
             let current = evaluation.current;
-            let paths = item
-                .artifact
-                .locations
-                .iter()
-                .flatten()
-                .map(|location| location.path.as_str())
-                .collect::<Vec<_>>();
-            let fixture_location =
+            let fixture_location = self.include_rows && {
+                let paths = item
+                    .artifact
+                    .locations
+                    .iter()
+                    .flatten()
+                    .map(|location| location.path.as_str())
+                    .collect::<Vec<_>>();
                 classify_dependency_use("unknown", DependencyScope::Unknown, &paths, false)
-                    == Applicability::InactiveTestData;
+                    == Applicability::InactiveTestData
+            };
+            let advisory = item.vulnerability.id;
+            let row = self.include_rows.then(|| {
             let exposure = if current && fixture_location {
                 "Test fixture location reported"
             } else if current && evaluation.context == "deployed" {
@@ -378,14 +391,13 @@ impl Findings {
             } else {
                 "Historical provider match"
             };
-            let advisory = item.vulnerability.id;
             let mut filters = vec!["provider-match", period(current)];
             filters.push(severity_filter(severity, current));
             if current {
                 // Provider matches alone do not establish an exact deployed occurrence.
                 filters.push("deployment-potential");
             }
-            let row = Row {
+            Row {
                 id: format!("grype-{}-{}", evaluation.id, index + 1),
                 title: advisory.clone(),
                 description: format!(
@@ -408,10 +420,14 @@ impl Findings {
                 }),
                 filters,
             }
-            .for_project(evaluation.target, projects);
+            .for_project(evaluation.target, projects)
+            });
             let record = self.records.len();
             if !self.add(Finding {
                 row,
+                target: evaluation.target,
+                provider_match: true,
+                assessment_current: true,
                 advisory,
                 package,
                 severity,
@@ -459,29 +475,34 @@ impl Findings {
                 continue;
             };
             let severity = advisory.severity_for(&matched.purl);
-            let mut filters = vec![period(false)];
-            filters.push(severity_filter(severity, false));
-            let row = Row {
-                id: format!("osv-{}-{}-{}", evaluation.id, matched.id, matched.purl),
-                title: matched.id.clone(),
-                description: format!("{} · {}", matched.purl, severity.label()),
-                kind: "Historical OSV match",
-                status: if withdrawn {
-                    "Advisory withdrawn"
-                } else {
-                    "Historical evidence"
-                },
-                date: date(evaluation.date),
-                target_id: None,
-                target_name: None,
-                details: json!({"advisory":matched.id,"purl":matched.purl,"provider":"OSV",
+            let row = self.include_rows.then(|| {
+                let mut filters = vec![period(false)];
+                filters.push(severity_filter(severity, false));
+                Row {
+                    id: format!("osv-{}-{}-{}", evaluation.id, matched.id, matched.purl),
+                    title: matched.id.clone(),
+                    description: format!("{} · {}", matched.purl, severity.label()),
+                    kind: "Historical OSV match",
+                    status: if withdrawn {
+                        "Advisory withdrawn"
+                    } else {
+                        "Historical evidence"
+                    },
+                    date: date(evaluation.date),
+                    target_id: None,
+                    target_name: None,
+                    details: json!({"advisory":matched.id,"purl":matched.purl,"provider":"OSV",
                     "evaluation":evaluation.id,"severity":severity,"context":evaluation.context,
                     "current":false,"withdrawn":withdrawn,"advisory_modified":advisory.modified}),
-                filters,
-            }
-            .for_project(evaluation.target, projects);
+                    filters,
+                }
+                .for_project(evaluation.target, projects)
+            });
             if !self.add(Finding {
                 row,
+                target: evaluation.target,
+                provider_match: false,
+                assessment_current: true,
                 advisory: matched.id,
                 package: PackageIdentity::purl(&matched.purl),
                 recorded: evaluation.scanned_at,
@@ -554,6 +575,7 @@ pub(super) async fn read(
     ids: &[i64],
     projects: &[Project],
     now: i64,
+    include_rows: bool,
 ) -> anyhow::Result<Findings> {
     let mut findings = Findings {
         records: Vec::new(),
@@ -561,8 +583,9 @@ pub(super) async fn read(
         current_targets: BTreeSet::new(),
         limited: false,
         now,
+        include_rows,
     };
-    let mut budget = Budget::new();
+    let mut budget = Budget::new(BYTE_LIMIT);
     let mut osv_evidence = BTreeMap::new();
     let mut osv_advisories = 0;
     let mut grype_evidence = BTreeMap::new();
@@ -672,9 +695,9 @@ pub(super) async fn read(
         })
         .await?;
     findings.limited |= budget.limited;
-    let occurrences = store.portfolio_occurrences(ids).await?;
-    findings.limited |= occurrences.len() > RECORD_LIMIT;
-    for occurrence in occurrences.into_iter().take(RECORD_LIMIT) {
+    let occurrences = store.portfolio_occurrences(ids, OCCURRENCE_LIMIT).await?;
+    findings.limited |= occurrences.len() > OCCURRENCE_LIMIT;
+    for occurrence in occurrences.into_iter().take(OCCURRENCE_LIMIT) {
         let package = PackageIdentity::purl(&occurrence.purl);
         let grype_match = (occurrence.provider == "grype")
             .then(|| {
@@ -707,81 +730,85 @@ pub(super) async fn read(
             && occurrence.selected_observation
             && occurrence.classification == "historical_match";
         let current = occurrence.classification == "observed_on_selection" || earlier;
-        let fixture_location = grype_match.is_some_and(|evidence| !evidence.has_non_fixture_match);
-        let confirmed = current
-            && !earlier
-            && !fixture_location
-            && occurrence.context == "deployed"
-            && !matches!(
-                applicability,
-                Some(Applicability::InactiveTestData | Applicability::DevelopmentOrBuild)
-            )
-            && !matches!(
-                scope,
-                DependencyScope::DevelopmentOnly | DependencyScope::Excluded
-            );
-        let decision = current
-            .then(|| {
-                crate::priority::saved_decision(&osv_entry?.assessment, &occurrence.purl, scope)
-            })
-            .flatten();
-        let fixed_version = (|| {
-            let advisory = &osv_entry?.advisory;
-            let revision = osv?
-                .revisions
-                .get(&(occurrence.advisory.clone(), occurrence.purl.clone()))?;
-            if advisory.modified.as_ref() != Some(revision) {
-                return None;
+        let row = if include_rows {
+            let fixture_location =
+                grype_match.is_some_and(|evidence| !evidence.has_non_fixture_match);
+            let confirmed = current
+                && !earlier
+                && !fixture_location
+                && occurrence.context == "deployed"
+                && !matches!(
+                    applicability,
+                    Some(Applicability::InactiveTestData | Applicability::DevelopmentOrBuild)
+                )
+                && !matches!(
+                    scope,
+                    DependencyScope::DevelopmentOnly | DependencyScope::Excluded
+                );
+            let decision = current
+                .then(|| {
+                    crate::priority::saved_decision(&osv_entry?.assessment, &occurrence.purl, scope)
+                })
+                .flatten();
+            let fixed_version = (|| {
+                let advisory = &osv_entry?.advisory;
+                let revision = osv?
+                    .revisions
+                    .get(&(occurrence.advisory.clone(), occurrence.purl.clone()))?;
+                if advisory.modified.as_ref() != Some(revision) {
+                    return None;
+                }
+                let package = occurrence.purl.parse::<PackageUrl>().ok()?;
+                crate::osv::saved_published_fix(
+                    &json!({"published_fixes":advisory.published_fixes}),
+                    &package,
+                )
+                .map(str::to_owned)
+            })();
+            let mut filters = vec!["occurrence", period(current)];
+            filters.push(severity_filter(severity, current));
+            if current {
+                filters.push(if confirmed {
+                    "deployment-confirmed"
+                } else {
+                    "deployment-potential"
+                });
             }
-            let package = occurrence.purl.parse::<PackageUrl>().ok()?;
-            crate::osv::saved_published_fix(
-                &json!({"published_fixes":advisory.published_fixes}),
-                &package,
-            )
-            .map(str::to_owned)
-        })();
-        let mut filters = vec!["occurrence", period(current)];
-        filters.push(severity_filter(severity, current));
-        if current {
-            filters.push(if confirmed {
-                "deployment-confirmed"
-            } else {
-                "deployment-potential"
-            });
-        }
-        let status = match occurrence.classification.as_str() {
-            "observed_on_selection" if confirmed => "Confirmed deployment exposure",
-            "observed_on_selection" if applicability == Some(Applicability::InactiveTestData) => {
-                "Inactive test data"
-            }
-            "observed_on_selection" if fixture_location => "Test fixture location reported",
-            "observed_on_selection" if scope == DependencyScope::DevelopmentOnly => {
-                "Development dependency match"
-            }
-            "observed_on_selection" if scope == DependencyScope::Excluded => {
-                "Excluded dependency match"
-            }
-            "observed_on_selection" => "Potential deployment exposure",
-            "verified_resolved" => "Verified remediation",
-            "withdrawn" => "Advisory withdrawn",
-            "not_observed" => "No longer observed",
-            "historical_match" if earlier => "Open finding with earlier assessment",
-            _ => "Historical match",
-        };
-        if let Some(evidence) = grype_match {
-            for &index in &evidence.records {
-                let raw = &mut findings.records[index].row;
-                raw.details["occurrence"] = json!(occurrence.id);
-                if current && raw.details["fixture_location_reported"] != true {
-                    raw.status = status;
-                    raw.details["exposure"] = json!(status);
-                    raw.details["confirmed_deployment"] = json!(confirmed);
-                    raw.filters
-                        .retain(|filter| *filter != "deployment-potential");
+            let status = match occurrence.classification.as_str() {
+                "observed_on_selection" if confirmed => "Confirmed deployment exposure",
+                "observed_on_selection"
+                    if applicability == Some(Applicability::InactiveTestData) =>
+                {
+                    "Inactive test data"
+                }
+                "observed_on_selection" if fixture_location => "Test fixture location reported",
+                "observed_on_selection" if scope == DependencyScope::DevelopmentOnly => {
+                    "Development dependency match"
+                }
+                "observed_on_selection" if scope == DependencyScope::Excluded => {
+                    "Excluded dependency match"
+                }
+                "observed_on_selection" => "Potential deployment exposure",
+                "verified_resolved" => "Verified remediation",
+                "withdrawn" => "Advisory withdrawn",
+                "not_observed" => "No longer observed",
+                "historical_match" if earlier => "Open finding with earlier assessment",
+                _ => "Historical match",
+            };
+            if let Some(evidence) = grype_match {
+                for &index in &evidence.records {
+                    let raw = findings.records[index].row.as_mut().unwrap();
+                    raw.details["occurrence"] = json!(occurrence.id);
+                    if current && raw.details["fixture_location_reported"] != true {
+                        raw.status = status;
+                        raw.details["exposure"] = json!(status);
+                        raw.details["confirmed_deployment"] = json!(confirmed);
+                        raw.filters
+                            .retain(|filter| *filter != "deployment-potential");
+                    }
                 }
             }
-        }
-        let row = Row {
+            Some(Row {
             id: format!("occurrence-{}", occurrence.id),
             title: occurrence.advisory.clone(),
             description: format!("{} · {}", occurrence.purl, severity.label()),
@@ -805,9 +832,15 @@ pub(super) async fn read(
                 "observation":occurrence.observation}),
             filters,
         }
-        .for_project(occurrence.target, projects);
+        .for_project(occurrence.target, projects))
+        } else {
+            None
+        };
         if !findings.add(Finding {
             row,
+            target: occurrence.target,
+            provider_match: false,
+            assessment_current: !earlier && osv.is_none_or(|evidence| evidence.current),
             advisory: occurrence.advisory,
             package,
             severity,
@@ -986,6 +1019,7 @@ mod tests {
             current_targets: BTreeSet::new(),
             limited: false,
             now,
+            include_rows: true,
         };
         for (advisory, recorded, current, count_finding) in [
             ("old", now, true, true),
@@ -995,7 +1029,7 @@ mod tests {
         ] {
             let severity = Severity::Critical;
             assert!(findings.add(Finding {
-                row: Row {
+                row: Some(Row {
                     id: advisory.into(),
                     title: advisory.into(),
                     description: String::new(),
@@ -1006,7 +1040,10 @@ mod tests {
                     date: date(recorded),
                     filters: vec![period(current)],
                     details: json!({}),
-                },
+                }),
+                target: 1,
+                provider_match: false,
+                assessment_current: true,
                 advisory: advisory.into(),
                 package: PackageIdentity::purl("pkg:npm/example@1.0.0"),
                 recorded,
@@ -1115,9 +1152,16 @@ mod tests {
         }
         let now = crate::runtime::unix_seconds()?;
         let projects = store.portfolio_projects(Some(&[target])).await?;
-        let findings = read(store, &[target], &projects, now).await?;
+        let findings = read(store, &[target], &projects, now, true).await?;
         assert!(!findings.limited);
         let summary = findings.summary();
+        let overview = read(store, &[target], &projects, now, false).await?;
+        assert_eq!(overview.summary(), summary);
+        assert_eq!(
+            overview.unassessed_projects(&projects),
+            findings.unassessed_projects(&projects)
+        );
+        assert!(overview.records.iter().all(|record| record.row.is_none()));
         assert_eq!(summary["current_high"], 3);
         assert_eq!(summary["historical_critical"], 3);
         assert_eq!(summary["historical_high"], 0);
@@ -1125,19 +1169,26 @@ mod tests {
         assert_eq!(summary["distinct_advisories"], 1);
         assert_eq!(summary["new_vulnerabilities"], 1);
         assert!(findings.records.iter().any(|record| {
-            record.row.kind == "Historical OSV match" && record.severity == Severity::High
+            record.row.as_ref().unwrap().kind == "Historical OSV match"
+                && record.severity == Severity::High
         }));
         assert!(findings.records.iter().any(|record| {
-            record.row.kind == "Tracked occurrence"
-                && record.row.details["provider"] == "grype"
+            record.row.as_ref().unwrap().kind == "Tracked occurrence"
+                && record.row.as_ref().unwrap().details["provider"] == "grype"
                 && record.severity == Severity::High
-                && record.row.details["evaluation"] != record.row.details["first_evaluation"]
+                && record.row.as_ref().unwrap().details["evaluation"]
+                    != record.row.as_ref().unwrap().details["first_evaluation"]
         }));
         assert_eq!(
             findings
                 .records
                 .iter()
-                .filter(|record| record.row.filters.contains(&"deployment-confirmed"))
+                .filter(|record| record
+                    .row
+                    .as_ref()
+                    .unwrap()
+                    .filters
+                    .contains(&"deployment-confirmed"))
                 .count(),
             2
         );
@@ -1145,8 +1196,13 @@ mod tests {
             findings
                 .records
                 .iter()
-                .filter(|record| record.row.filters.contains(&"provider-match")
-                    && record.row.details["finding"] == 4)
+                .filter(|record| record
+                    .row
+                    .as_ref()
+                    .unwrap()
+                    .filters
+                    .contains(&"provider-match")
+                    && record.row.as_ref().unwrap().details["finding"] == 4)
                 .count(),
             3
         );
@@ -1155,10 +1211,20 @@ mod tests {
                 .records
                 .iter()
                 .filter(|record| {
-                    record.row.filters.contains(&"provider-match")
-                        && record.row.details["confirmed_deployment"] == true
-                        && record.row.details["occurrence"].is_number()
-                        && !record.row.filters.contains(&"deployment-potential")
+                    record
+                        .row
+                        .as_ref()
+                        .unwrap()
+                        .filters
+                        .contains(&"provider-match")
+                        && record.row.as_ref().unwrap().details["confirmed_deployment"] == true
+                        && record.row.as_ref().unwrap().details["occurrence"].is_number()
+                        && !record
+                            .row
+                            .as_ref()
+                            .unwrap()
+                            .filters
+                            .contains(&"deployment-potential")
                 })
                 .count(),
             2
@@ -1224,7 +1290,7 @@ mod tests {
                 .await?;
         }
         let projects = store.portfolio_projects(Some(&[target])).await?;
-        let findings = read(store, &[target], &projects, 1_800_000_000).await?;
+        let findings = read(store, &[target], &projects, 1_800_000_000, true).await?;
         let counts = findings.summary();
         assert_eq!(counts["current_high"], 0);
         assert_eq!(counts["historical_high"], 0);
@@ -1233,14 +1299,18 @@ mod tests {
             .records
             .iter()
             .find(|row| {
-                row.row.status == "Advisory withdrawn" && row.row.kind == "Tracked occurrence"
+                row.row.as_ref().unwrap().status == "Advisory withdrawn"
+                    && row.row.as_ref().unwrap().kind == "Tracked occurrence"
             })
             .unwrap();
         assert_eq!(
-            occurrence.row.details["first_seen"],
-            occurrence.row.details["last_seen"]
+            occurrence.row.as_ref().unwrap().details["first_seen"],
+            occurrence.row.as_ref().unwrap().details["last_seen"]
         );
-        assert_eq!(occurrence.row.details["evaluation"], previous);
+        assert_eq!(
+            occurrence.row.as_ref().unwrap().details["evaluation"],
+            previous
+        );
 
         let mut evidence = None;
         store

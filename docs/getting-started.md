@@ -2,6 +2,8 @@
 
 A.S.E. helps you monitor known security problems in software. You do not need to write code to use its dashboard, but the initial installation requires a terminal and access to a computer or server that you administer.
 
+For the accepted engineering candidate on Ubuntu 24.04, follow the [server installation runbook](rebuild/ubuntu-24-04.md).
+
 ## Before you start
 
 V2 uses Syft to inventory software, Grype to check the local advisory catalog,
@@ -24,6 +26,8 @@ Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple 
 - Run `ase --version`. For this candidate, expect `ase 2.0.0-rc.1`. Repeat the path setup in each new terminal, starting in the executable directory.
 
 This guide uses SQLite, a database kept in a local file. A database administrator can instead provision PostgreSQL, MySQL or MariaDB and configure its connection and TLS certificate using [monitoring profiles](rebuild/monitoring.md).
+
+For the measured project mix, allocate 16 GiB of usable A.S.E. data space, or 24 GiB if the same volume routinely holds raw catalog refresh inputs or local backups. [Volume requirements](rebuild/storage-management.md#volume-requirements)
 
 ## 1. Set up your first installation
 
@@ -94,7 +98,7 @@ ase.exe serve
 
 Open the address printed by A.S.E. in a browser on the same computer. Enter `admin` and the password you chose. Select **Remember me on this device** on a trusted personal device to resume the session after closing the browser. Use **Account security** to change your password and **Sign out** to end the session. To recover access, an administrator with access to the host can run `ase auth reset-password --username admin` with the same browser authentication database configured.
 
-Look for your registered target and its operational health. Ctrl+C in the terminal stops the dashboard. Keep the dashboard on the local interface. For external API clients, use **System → Configuration → API tokens** to manage scoped read-only project tokens. See [dashboard operations](rebuild/monitoring.md) for instance-level automation credentials and hosted sign-in.
+Look for your registered target and its operational health. Ctrl+C in the terminal stops the dashboard. Keep the dashboard on the local interface. To issue scoped read-only tokens for external API clients, [enable project API management in the private profile](rebuild/monitoring.md#manage-provider-permissions-and-notification-routes), then open **System → Configuration → API tokens**. See [dashboard operations](rebuild/monitoring.md) for instance-level automation credentials and hosted sign-in.
 
 The inventory below came from scanning a demonstration application’s package lockfile with the pinned local providers. The file entry has no package identifier, so its coverage stays unknown.
 
@@ -125,7 +129,7 @@ Stop the foreground worker and dashboard with Ctrl+C in their respective termina
 
 Keep the browser authentication database and its SQLite sidecar files in protected backups, including when monitoring data uses a server database. Backups can contain active sessions and password verifiers.
 
-To check a SQLite backup, copy the entire backup to a **new** private directory. In the restored profile, check that the database path points to the restored database and update any absolute provider and cache paths that moved. Run `ase --config /absolute/path/to/restored/ase.toml doctor` and `ase --config /absolute/path/to/restored/ase.toml targets`. Compare your target list with the original before starting a worker. The saved inventory, settings and any findings are sensitive. Retain the original until recovery has been checked.
+To check a SQLite backup, copy the entire backup to a **new** private directory. In the restored profile, check that the database path points to the restored database and update any absolute provider and cache paths that moved. Run `ase --config /absolute/path/to/restored/ase.toml doctor` and `ase --config /absolute/path/to/restored/ase.toml targets`. Compare your target list with the original before starting a worker. If you use browser accounts, point `ASE_BROWSER_AUTH_DB` to the restored `browser-auth.db`, start `ase serve` with the restored profile, and sign in to confirm access. The saved inventory, settings and any findings are sensitive. Retain the original until recovery has been checked.
 
 For a foreground-only installation, close both processes and remove the extracted installation directory after verifying the backup. If you installed a background worker, [remove its registration first](rebuild/monitoring.md#remove-a-background-worker). Remove the A.S.E. data directory only if you intend to discard its local state. Keep monitored applications, shared provider caches, server databases and the verified backup.
 
