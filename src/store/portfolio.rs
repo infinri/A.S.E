@@ -2,7 +2,7 @@ use anyhow::Result;
 use futures_util::TryStreamExt;
 use sqlx::QueryBuilder;
 
-use super::advisory::AdvisoryStore;
+use super::{advisory::AdvisoryStore, inventory_blob};
 
 pub(crate) const TARGET_LIMIT: usize = 400;
 pub(crate) const RECORD_LIMIT: usize = 2_000;
@@ -250,7 +250,11 @@ impl AdvisoryStore<'_> {
                 .build_query_as::<(i64, Vec<u8>, Option<Vec<u8>>)>()
                 .fetch(&db.pool);
             while let Some((id, digest, raw)) = rows.try_next().await? {
-                if !visit(id, digest.try_into().ok(), raw) {
+                if !visit(
+                    id,
+                    digest.try_into().ok(),
+                    raw.map(inventory_blob::decode_owned).transpose()?,
+                ) {
                     break;
                 }
             }
@@ -319,8 +323,13 @@ impl AdvisoryStore<'_> {
             query
                 .push(" ORDER BY o.id DESC LIMIT ")
                 .push_bind((RECORD_LIMIT + 1) as i64);
-            let mut rows = query.build_query_as().fetch(&db.pool);
-            while let Some(row) = rows.try_next().await? {
+            let mut rows = query.build_query_as::<Observation>().fetch(&db.pool);
+            while let Some(mut row) = rows.try_next().await? {
+                row.raw = row
+                    .raw
+                    .take()
+                    .map(inventory_blob::decode_owned)
+                    .transpose()?;
                 if !visit(row) {
                     break;
                 }

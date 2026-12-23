@@ -17,6 +17,7 @@ Start with [installation and first scan](getting-started.md) or use the [operato
 | CI integration | [Security gates](rebuild/ci.md) |
 | Database setup | [PostgreSQL](rebuild/postgresql-inventory.md), [MySQL/MariaDB](rebuild/mysql-inventory.md) |
 | Backup, transfer and recovery | [Backup](rebuild/server-backup.md), [database transfer](rebuild/database-transfer.md) |
+| Storage management | [Catalogs, retention and compaction](rebuild/storage-management.md), [V2 storage audit](audit/storage-2026-12.md) |
 | Troubleshooting | [Health checks](rebuild/quick-start.md), [operational qualification](rebuild/operational-health.md) |
 | Release notes and publication | [V2 notes](release-notes-v2.md), [owner checklist](rebuild/v2-owner-acceptance.md) |
 | Verify packages and upgrades | [Release verification](rebuild/release.md) |

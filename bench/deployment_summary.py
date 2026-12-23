@@ -9,6 +9,8 @@ from pathlib import Path
 import sqlite3
 from statistics import median
 
+from inventory_blob import decode_inventory
+
 
 MIB = 1024**2
 
@@ -122,7 +124,7 @@ def single_checkout_evidence(trial):
         scan, = database.execute("SELECT report FROM provider_scans WHERE provider='grype'").fetchone()
     package_fields = ("type", "group", "name", "version", "purl", "scope")
     components = Counter(tuple(row.get(field) for field in package_fields)
-                         for row in json.loads(inventory)["components"])
+                         for row in json.loads(decode_inventory(inventory))["components"])
     findings = Counter(json.dumps(finding, sort_keys=True)
                        for finding in json.loads(scan)["provider_report"]["findings"])
     return components, findings

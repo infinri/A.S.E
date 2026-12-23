@@ -130,6 +130,7 @@ macro_rules! change_routing {
                 .fetch_all(&mut *connection).await?.into_iter().collect();
             let exceptions: std::collections::BTreeSet<_> = exceptions.iter()
                 .map(|(advisory, purl)| (advisory.as_str(), purl.as_str())).collect();
+            let inventory = crate::store::inventory_blob::decode(&inventory)?;
             let inventory = crate::inventory::parse_inventory(&inventory).ok();
             let mut candidates = grype_candidates(&raw, inventory.as_ref().map(|inventory| (inventory, source.as_str())))?;
             candidates.retain(|_, candidate| {

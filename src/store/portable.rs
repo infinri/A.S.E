@@ -8,6 +8,8 @@ use sqlx::{AssertSqlSafe, Row, SqlSafeStr, SqlStr, Transaction};
 
 use crate::runtime::Database;
 
+use super::inventory_blob;
+
 // Dependency order is also the insertion order. Only generated backend-specific columns are omitted.
 const TABLES: &[(&str, &str)] = &[
     ("targets", "id name source owner created_at"),
@@ -289,6 +291,21 @@ async fn scan(
             while let Some(row) = stream.try_next().await? {
                 let mut values = Vec::with_capacity(columns.len());
                 for (i, col) in columns.iter().enumerate() {
+                    if *col == "raw" {
+                        let raw = inventory_blob::decode_owned(row.try_get(i)?)?;
+                        let value = Value::Bytes(Some(raw));
+                        value.hash(&mut hash);
+                        if dest.is_some()
+                            && let Value::Bytes(Some(raw)) = value
+                        {
+                            let stored = inventory_blob::encode(&raw)?;
+                            values.push(Value::Bytes(Some(match stored {
+                                std::borrow::Cow::Borrowed(_) => raw,
+                                std::borrow::Cow::Owned(stored) => stored,
+                            })));
+                        }
+                        continue;
+                    }
                     let value = match kind(col) {
                         Kind::Bytes => Value::Bytes(row.try_get(i)?),
                         Kind::Number => Value::Number(row.try_get(i)?),

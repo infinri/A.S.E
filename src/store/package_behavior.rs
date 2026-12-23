@@ -361,7 +361,8 @@ impl MatchCache {
         if let Some(found) = self.entries().get(&id).copied() {
             return Ok(found);
         }
-        let inventory = crate::parse_inventory(raw)?;
+        let inventory = super::inventory_blob::decode(raw)?;
+        let inventory = crate::parse_inventory(&inventory)?;
         let matches = inventory
             .components_including_subject()
             .filter_map(|component| {

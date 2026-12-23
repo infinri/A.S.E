@@ -12,6 +12,7 @@ import sqlite3
 import time
 
 import deployment as bench
+from inventory_blob import decode_inventory
 
 
 def signatures(db, query):
@@ -20,7 +21,8 @@ def signatures(db, query):
 
 def fingerprint(db):
     return {
-        "inventories": signatures(db, "SELECT id, raw FROM inventory_snapshots"),
+        "inventories": {id: sha256(decode_inventory(raw)).hexdigest()
+                        for id, raw in db.execute("SELECT id, raw FROM inventory_snapshots")},
         "scans": signatures(db, "SELECT id, report FROM provider_scans"),
         "evaluations": signatures(db, "SELECT id, report FROM advisory_evaluations"),
         "occurrences": dict(db.execute("SELECT id, state FROM advisory_occurrences")),

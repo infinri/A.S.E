@@ -15,6 +15,7 @@ import time
 
 from deployment import ASE, CG, PORT, WORK, Sampler, fetch, server
 from deployment_summary import latency
+from inventory_blob import decode_inventory
 
 OVERVIEW = "/api/portfolio/overview"
 ROUTES = ("/", "/app.js", "/api/targets", OVERVIEW,
@@ -62,7 +63,9 @@ def ramp(token, clients, seconds, routes):
 
 def verify_invalidation(path, token):
     with closing(sqlite3.connect(path)) as db:
-        raw = db.execute("SELECT raw FROM inventory_snapshots WHERE target_id = 1 ORDER BY id DESC LIMIT 1").fetchone()[0]
+        raw = decode_inventory(db.execute(
+            "SELECT raw FROM inventory_snapshots WHERE target_id = 1 ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0])
     overview = OVERVIEW + "?target=1"
     packages_url = "/api/portfolio/technologies?target=1&filter=package&q=ase-capacity-marker"
     marker = {"type": "library", "name": "ase-capacity-marker", "version": "1.0.0",

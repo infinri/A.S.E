@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import zlib
 
 PURGED_TARGET = 10_000
 
@@ -45,7 +46,7 @@ def main():
                 PRAGMA foreign_keys=ON;
                 INSERT INTO targets(id,name,source,owner) VALUES (401,'fixture','demo:transfer','operator');
                 INSERT INTO inventory_snapshots(id,target_id,digest,raw,component_count)
-                    VALUES (402,401,zeroblob(32),X'00ff00ff',1);
+                    VALUES (402,401,zeroblob(32),zeroblob(8192),1);
                 INSERT INTO inventory_observations(id,snapshot_id,origin,context)
                     VALUES (403,402,'import','deployed');
                 INSERT INTO java_reachability (id,observation_id,selector_digest,recorded_at,report)
@@ -191,6 +192,10 @@ def main():
                 order = "target_id" if table == "project_purges" else "1,2"
                 query = f"SELECT * FROM {table} ORDER BY {order}"
                 for before, after in zip(src_db.execute(query), final.execute(query), strict=True):
+                    if table == "inventory_snapshots":
+                        stored = after[3]
+                        assert stored.startswith(b"\xffASE\x01") and len(stored) < len(before[3])
+                        after = (*after[:3], zlib.decompress(stored[9:]), *after[4:])
                     assert before == after, table
             assert not final.execute("PRAGMA foreign_key_check").fetchall()
         for target in [*args.profiles, prev]:

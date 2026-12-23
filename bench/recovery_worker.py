@@ -11,6 +11,7 @@ import subprocess
 import time
 
 from capacity_fixtures import create_project
+from inventory_blob import decode_inventory
 
 WORK = Path("/work")
 DB = WORK / "fault.db"
@@ -66,7 +67,7 @@ def evidence():
 
 
 def inventory_hashes():
-    return {row["id"]: sha256(row["raw"]).hexdigest()
+    return {row["id"]: sha256(decode_inventory(row["raw"])).hexdigest()
             for row in query("SELECT id,raw FROM inventory_snapshots")}
 
 

@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 
 import deployment as bench
 from endurance_restore import fingerprint
+from inventory_blob import decode_inventory
 
 WORK = bench.WORK
 SEED = Path("/seed")
@@ -50,7 +51,9 @@ def selected(db, target):
 
 
 def inventory(db, snapshot):
-    raw = db.execute("SELECT raw FROM inventory_snapshots WHERE id = ?", (snapshot,)).fetchone()[0]
+    raw = decode_inventory(db.execute(
+        "SELECT raw FROM inventory_snapshots WHERE id = ?", (snapshot,)
+    ).fetchone()[0])
     document = json.loads(raw)
     document.pop("serialNumber", None)
     document.get("metadata", {}).pop("timestamp", None)

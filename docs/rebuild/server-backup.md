@@ -113,7 +113,7 @@ ase --config source.toml migrate-database --to-config restored.toml \
 ```
 
 Require a successful exit and retain the manifest. It contains a row count
-and a content digest for each of the 17 business tables. An archive
+and a content digest for each business table. An archive
 checksum verifies the saved bytes, while this comparison checks the
 application records after restore. Restart workers on the selected database
 only after the migration comparison and content verification succeed.

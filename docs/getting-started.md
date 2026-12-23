@@ -25,6 +25,8 @@ Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple 
 
 This guide uses SQLite, a database kept in a local file. A database administrator can instead provision PostgreSQL, MySQL or MariaDB and configure its connection and TLS certificate using [monitoring profiles](rebuild/monitoring.md).
 
+For the measured project mix, allocate 16 GiB of usable A.S.E. data space, or 24 GiB if the same volume routinely holds raw catalog refresh inputs or local backups. [Volume requirements](rebuild/storage-management.md#volume-requirements)
+
 ## 1. Set up your first installation
 
 Create a new directory for A.S.E. data under your personal account and change into it. On Ubuntu or macOS, run `mkdir -m 700 "$HOME/ase-data" && cd "$HOME/ase-data"`. On Windows, create a new folder named `ase-data` under your private user profile, then run `Set-Location (Join-Path $env:USERPROFILE ase-data)`. Keep the executable directory separate from the data directory. Run:

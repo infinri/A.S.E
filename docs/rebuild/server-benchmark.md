@@ -150,6 +150,11 @@ candidate, the pinned provider executables, and enough disk for a fresh
 Grype catalog copy per cold trial. Retain the candidate and binary SHA-256,
 CPU model, cgroup CPU and memory limits, swap, free disk, filesystem,
 provider versions, Grype database build and digest, and input manifests.
+
+Use the pinned shared catalog mode for read-only trials that do not measure
+cold page residency. Cold trials can opt into retiring their generated copy
+after saving the residency measurement and checking its hash against the
+retained seed. [Qualification storage and cleanup](storage-management.md#qualification-and-cleanup)
 Use the same relative inputs and catalog in the existing
 [direct provider comparison](competitors.md#commit-gate-against-direct-syft-and-grype).
 Use [Trivy](binary-inventory.md#reproduce-the-syft-and-trivy-comparison)
