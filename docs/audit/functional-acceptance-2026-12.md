@@ -2,6 +2,8 @@
 
 December 22, 2026 · `2.0.0-rc.1` · Ubuntu 24.04.5 x86-64
 
+This report covers the December 22 baseline. The final candidate includes the project purge workflow and subsequent online Compose qualification. [Final candidate record](../rebuild/v2-candidate.md)
+
 The Linux candidate completed the local installation, first assessment, and recovery workflows. Public release is pending. Project removal is unavailable, and production acceptance still requires deployment-specific evidence, owner-signed bundles, and independent specialist review.
 
 ## Candidate and scope

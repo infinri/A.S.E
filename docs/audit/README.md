@@ -2,7 +2,7 @@
 
 [Scanner and intelligence interoperability audit](interoperability.md) · [External application product qualification](product-capability.md)
 
-[December 22 V2 functional acceptance audit](functional-acceptance-2026-12.md)
+[December 22 V2 functional acceptance audit](functional-acceptance-2026-12.md) · [December 23 final candidate record](../rebuild/v2-candidate.md)
 
 ## Executive summary
 
@@ -20,6 +20,9 @@ No critical or high-severity finding was confirmed. Medium findings cover stale 
 | [Operations findings](operations.md) | Frontend, deployment, packaging, CI and operator documentation |
 | [Production inventory](current/inventory.tsv) | Current file disposition, nonblank production line counts, findings and verification |
 | [Baseline inventory](baseline/inventory.tsv) | Classification before implementation, including all excluded files |
+| [Historical per-file line counts](file-line-counts-2026-12.md) | Baseline and draft PR measurements with physical and production line counts |
+| [Paired storage benchmark data](storage-performance-2026-12-23.json) | Constrained SQLite runs and legacy-format upgrade control |
+| [Exact candidate package manifest](v2-rc1-linux-x86_64-manifest.json) | Linux x86-64 bundle, lockfile and SBOM digests |
 | [Duplication ledger](duplication.md) | Dispositions for 406 repeated four-line windows in 135 groups and structural comparisons |
 | [Measurements and verification](verification.md) | Before/after measurements, release methodology, commands and test coverage |
 | [December 16 release performance audit](performance-2026-12.md) | Four database engines, the Infinri resource profile, and the Portfolio Overview optimization |

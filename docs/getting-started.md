@@ -2,6 +2,8 @@
 
 A.S.E. helps you monitor known security problems in software. You do not need to write code to use its dashboard, but the initial installation requires a terminal and access to a computer or server that you administer.
 
+For the accepted engineering candidate on Ubuntu 24.04, follow the [server installation runbook](rebuild/ubuntu-24-04.md).
+
 ## Before you start
 
 V2 uses Syft to inventory software, Grype to check the local advisory catalog,

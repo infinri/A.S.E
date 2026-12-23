@@ -7,6 +7,19 @@ Record each result privately with the full commit, operator, date, environment, 
 
 Record the owner’s acceptance decision against the reviewed commit. Public distribution requires separate authorization.
 
+## Owner handoff for `bb29b5a`
+
+- [ ] Confirm the full candidate SHA, merged source and CI receipts. Choose the Ubuntu host profile and capture the version, first successful scheduled evaluation, dashboard sign-in and independent recovery point. [Candidate record](v2-candidate.md) · [Ubuntu 24.04 installation](ubuntu-24-04.md)
+- [ ] O1. Enroll an authorized private Git source and digest-pinned OCI image. Record the read-only scope and verified source identities.
+- [ ] O2. Collect receiver-side Slack, Teams, SMTP and HTTPS receipts, including delivery recovery and the stable HTTPS delivery key.
+- [ ] O3. Approve a scoped remediation, require protected CI, deploy the fix, verify resolution, then roll back and verify reopening.
+- [ ] O4. Exercise the target identity provider, operator and auditor roles, membership changes and cross-organization denial.
+- [ ] O5. Record results and limits of authorized licensed comparisons.
+- [ ] O6. Restore owner data separately, rotate credentials and verify inventory, worker recovery, schedules and audit history.
+- [ ] O7. Stage and verify all five exact native bundles. Record the owner signer, independent key fingerprint and per-platform verification receipts.
+- [ ] O8. Record the independent specialist's scope, findings and signed disposition.
+- [ ] Record the owner's production acceptance against the reviewed SHA. Obtain separate authorization before publishing stable `v2.0.0`.
+
 ## Publish v2.0.0
 
 | Action and purpose | Who | Instructions and acceptance evidence |
