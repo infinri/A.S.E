@@ -9,17 +9,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::QueryBuilder;
 
-use super::scan_health::{DAY, Scan, freshness, scan_health};
+use super::readiness::{self, INVENTORY_MAX_AGE};
+use super::scan_health::{DAY, Scan, scan_health};
 use crate::config::Config;
-use crate::provider_setup::LocalProvider;
-
-const WEEK: i64 = 7 * DAY;
+use crate::store::schedule::ScheduleFacts;
 
 #[derive(Serialize)]
 pub(super) struct Operations {
     pub(super) checks_passed: bool,
     monitoring_status: &'static str,
     checked_at_unix_seconds: i64,
+    issues: Vec<&'static str>,
     inventory_max_age_seconds: i64,
     advisory_max_age_seconds: i64,
     targets: Vec<Value>,
@@ -32,73 +32,8 @@ pub(super) struct Target {
     source: String,
     observation_id: Option<i64>,
     refreshed_at: Option<i64>,
-    interval_seconds: Option<i64>,
-    enabled: Option<bool>,
-    scan_grype: Option<bool>,
-    refresh_inventory: Option<bool>,
-    evaluate_osv: Option<bool>,
-    rematch_observation_id: Option<i64>,
-    next_due_at: Option<i64>,
-    lease_expires_at: Option<i64>,
-    consecutive_failures: Option<i64>,
-    last_succeeded_at: Option<i64>,
-}
-
-impl Target {
-    fn scheduler(&self, now: i64, config: &Config) -> (&'static str, Value) {
-        let status = match self.enabled {
-            None => "unconfigured",
-            Some(false) => "paused",
-            _ if self.scan_grype == Some(true)
-                && config
-                    .providers
-                    .configured_executable(LocalProvider::Grype)
-                    .is_none()
-                || self.refresh_inventory == Some(true)
-                    && !crate::discovery_sources::is_remote_source(&self.source)
-                    && config
-                        .providers
-                        .configured_executable(LocalProvider::Syft)
-                        .is_none() =>
-            {
-                "provider_unconfigured"
-            }
-            _ if self.rematch_observation_id.is_some()
-                && self.rematch_observation_id != self.observation_id =>
-            {
-                "consent_outdated"
-            }
-            _ if self.consecutive_failures.unwrap_or_default() > 0 => "failing",
-            _ if self.lease_expires_at.is_some_and(|t| t <= now) => "expired_lease",
-            _ if self.lease_expires_at.is_some() => "running",
-            _ if self
-                .next_due_at
-                .zip(self.interval_seconds)
-                .is_some_and(|(due, interval)| due.saturating_add(interval) < now) =>
-            {
-                "overdue"
-            }
-            _ if self.next_due_at.is_some_and(|due| due <= now) => "due",
-            _ => "scheduled",
-        };
-        let mut result = json!({"status":status, "next_due_at":self.next_due_at, "last_succeeded_at":self.last_succeeded_at,"consecutive_failures":self.consecutive_failures});
-        if matches!(status, "failing" | "expired_lease" | "overdue") {
-            result["action"] = json!(
-                "Inspect schedule show for this target and run the due worker with the configured permissions."
-            );
-        } else if status == "provider_unconfigured" {
-            result["action"] =
-                json!("Configure and verify the local providers required by this schedule.");
-        } else if status == "consent_outdated" {
-            result["action"] = json!(
-                "Review the new selected inventory before renewing OSV rematch upload consent."
-            );
-        } else if status == "unconfigured" {
-            result["action"] =
-                json!("Configure a schedule for this target to enable recurring monitoring.");
-        }
-        (status, result)
-    }
+    #[sqlx(flatten)]
+    schedule: ScheduleFacts,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -121,6 +56,7 @@ struct Failure {
 
 #[derive(sqlx::FromRow)]
 struct DeliveryCounts {
+    source: String,
     delivery_state: String,
     total: i64,
     expired: i64,
@@ -132,6 +68,25 @@ pub(super) struct DeliverySummary {
     counts: Vec<DeliveryCounts>,
     recent_failures: Vec<Failure>,
     package_issues: Vec<PackageIssue>,
+}
+
+fn queue_summary<'a>(counts: impl Iterator<Item = &'a DeliveryCounts>) -> Value {
+    let mut summary = json!({"pending":0,"retry_wait":0,"leased":0,"delivered":0,"failed":0});
+    let mut expired_leases = 0;
+    let mut due = 0;
+    let mut oldest_due = None;
+    for row in counts {
+        summary[&row.delivery_state] = json!(row.total);
+        expired_leases += row.expired;
+        due += row.due;
+        if row.due > 0 {
+            oldest_due = oldest_due.into_iter().chain(row.earliest).min();
+        }
+    }
+    summary["due"] = json!(due);
+    summary["oldest_due_at"] = json!(oldest_due);
+    summary["expired_leases"] = json!(expired_leases);
+    summary
 }
 
 type Checks = HashMap<i64, (Value, bool)>;
@@ -149,7 +104,7 @@ macro_rules! reader {
                 Ok(sqlx::query_as(
                     "SELECT t.id, t.source, h.observation_id, h.refreshed_at, s.interval_seconds, s.enabled,
                             s.scan_grype, s.refresh_inventory, s.evaluate_osv, s.rematch_observation_id,
-                            s.next_due_at, s.lease_expires_at, s.consecutive_failures, s.last_succeeded_at
+                            s.next_due_at, s.lease_expires_at, s.consecutive_failures, s.last_succeeded_at, s.last_failed_at
                      FROM targets t LEFT JOIN inventory_heads h ON h.target_id=t.id
                      LEFT JOIN evaluation_schedules s ON s.target_id=t.id ORDER BY t.id"
                 ).fetch_all(self).await?)
@@ -172,15 +127,21 @@ macro_rules! reader {
             }
             async fn deliveries(&mut self, now:i64) -> Result<DeliverySummary> {
                 // Compute all counts from the same statement snapshot.
-                let mut query = QueryBuilder::<$driver>::new(concat!(
-                    "SELECT ", $state, " AS delivery_state, COUNT(*) AS total,
-                     COUNT(CASE WHEN state='leased' AND lease_expires_at <= "));
-                query.push_bind(now)
-                    .push(" THEN 1 END) AS expired,
-                           COUNT(CASE WHEN state IN ('pending','retry_wait') AND next_attempt_at <= ")
-                    .push_bind(now)
-                    .push(" THEN 1 END) AS due, MIN(next_attempt_at) AS earliest
-                           FROM notification_deliveries GROUP BY state");
+                let mut query = QueryBuilder::<$driver>::new("");
+                for (source, table) in [("'advisory'", "notification_deliveries"), ("'package'", "package_behavior_deliveries")] {
+                    if source == "'package'" {
+                        query.push(" UNION ALL ");
+                    }
+                    query.push("SELECT ").push(source).push(concat!(
+                        " AS source, ", $state, " AS delivery_state, COUNT(*) AS total,
+                         COUNT(CASE WHEN state='leased' AND lease_expires_at <= "))
+                        .push_bind(now)
+                        .push(" THEN 1 END) AS expired,
+                               COUNT(CASE WHEN state IN ('pending','retry_wait') AND next_attempt_at <= ")
+                        .push_bind(now)
+                        .push(" THEN 1 END) AS due, MIN(next_attempt_at) AS earliest FROM ")
+                        .push(table).push(" GROUP BY state");
+                }
                 let counts = query.build_query_as::<DeliveryCounts>().fetch_all(&mut *self).await?;
                 let recent_failures = sqlx::query_as(concat!("SELECT id AS delivery_id, evaluation_id, ", $destination, " AS destination, ", $outcome, " AS outcome FROM notification_deliveries WHERE state='failed' ORDER BY id DESC LIMIT 20"))
                     .fetch_all(&mut *self).await?;
@@ -223,7 +184,9 @@ reader!(
 
 pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result<Operations> {
     let now = DateTime::<Utc>::from(SystemTime::now());
-    let mut checks_passed = true;
+    let mut inventory_issue = false;
+    let mut schedule_issue = false;
+    let mut assessment_issue = false;
     let base = reader.targets().await?;
     let (mut osv, mut grype) = if base.iter().any(|t| t.observation_id.is_some()) {
         (
@@ -236,42 +199,57 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
     let mut targets = Vec::with_capacity(base.len());
     let mut active_schedules = 0;
     for target in base {
-        let age = if target.observation_id.is_none() {
-            "missing"
-        } else {
-            freshness(target.refreshed_at, now.timestamp(), WEEK)
-        };
-        active_schedules += usize::from(target.enabled == Some(true));
-        let (scheduler_status, scheduler) = target.scheduler(now.timestamp(), config);
+        let (age, inventory_diagnostic) =
+            readiness::inventory(target.observation_id, target.refreshed_at, now.timestamp());
+        let schedule = &target.schedule;
+        active_schedules += usize::from(schedule.enabled == Some(true));
+        let (status, schedule_diagnostic) = schedule.readiness(
+            now.timestamp(),
+            config,
+            &target.source,
+            target.observation_id,
+        );
+        let mut scheduler = json!({
+            "status":status, "next_due_at":schedule.next_due_at,
+            "last_succeeded_at":schedule.last_succeeded_at, "last_failed_at":schedule.last_failed_at,
+            "consecutive_failures":schedule.consecutive_failures,
+            "configured_tasks":schedule.task_names().collect::<Vec<_>>()
+        });
+        if let Some(issue) = schedule_diagnostic {
+            schedule_issue = true;
+            scheduler["reason"] = json!(issue.reason);
+            scheduler["action"] = json!(issue.action);
+        } else if status == "unconfigured" {
+            scheduler["action"] = json!("Configure a schedule to enable recurring monitoring.");
+        }
         let mut item = json!({
             "id": target.id,
             "observation_id": target.observation_id,
             "inventory":{"status":age,"refreshed_at":target.refreshed_at},
             "scheduler":scheduler
         });
-        if age != "current" {
-            checks_passed = false;
-            item["inventory"]["action"] =
-                json!("Refresh discovery or import the current inventory for this target.");
+        if let Some(issue) = inventory_diagnostic {
+            inventory_issue = true;
+            item["inventory"]["reason"] = json!(issue.reason);
+            item["inventory"]["action"] = json!(issue.action);
         }
-        checks_passed &= !matches!(
-            scheduler_status,
-            "failing" | "overdue" | "expired_lease" | "consent_outdated" | "provider_unconfigured"
-        );
-        let mut observed = false;
+        let observed = target
+            .observation_id
+            .is_some_and(|id| osv.contains_key(&id) || grype.contains_key(&id));
         for (provider, scheduled, checks) in [
-            ("OSV", target.evaluate_osv, &mut osv),
-            (crate::grype::NAME, target.scan_grype, &mut grype),
+            ("OSV", schedule.evaluate_osv, &mut osv),
+            (crate::grype::NAME, schedule.scan_grype, &mut grype),
         ] {
             let scan = target.observation_id.and_then(|id| checks.remove(&id));
             let present = scan.is_some();
             let grype = provider == crate::grype::NAME;
             let (mut check, healthy) = scan.unwrap_or_else(|| scan_health(None, grype, now));
-            observed |= present;
-            if present || (target.enabled == Some(true) && scheduled == Some(true)) {
-                checks_passed &= healthy;
-            }
-            if !present && target.observation_id.is_some() {
+            let scheduled = schedule.enabled == Some(true) && scheduled == Some(true);
+            let part_of_health = present || scheduled;
+            assessment_issue |= part_of_health && !healthy;
+            check["scheduled"] = json!(scheduled);
+            check["part_of_health"] = json!(part_of_health);
+            if !present && target.observation_id.is_some() && (scheduled || !observed) {
                 check["action"] = json!(if grype {
                     "Scan the selected inventory with a verified local Grype provider if this target uses Grype."
                 } else {
@@ -280,31 +258,26 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
             }
             item["providers"][provider] = check;
         }
-        checks_passed &= observed;
+        assessment_issue |= !observed;
         targets.push(item);
     }
     let delivery = reader.deliveries(now.timestamp()).await?;
-    let mut notifications = json!({"configured_destinations":config.notifications.len(), "pending":0,"retry_wait":0,"leased":0,"delivered":0,"failed":0});
-    let mut expired_leases = 0;
-    let mut due = 0;
-    let mut oldest_due: Option<i64> = None;
-    for row in delivery.counts {
-        notifications[&row.delivery_state] = json!(row.total);
-        expired_leases += row.expired;
-        due += row.due;
-        // A future-only group has a minimum timestamp but no due work.
-        if row.due > 0 {
-            oldest_due = oldest_due.into_iter().chain(row.earliest).min();
-        }
-    }
-    notifications["due"] = json!(due);
-    notifications["oldest_due_at"] = json!(oldest_due);
-    notifications["expired_leases"] = json!(expired_leases);
+    let mut notifications = queue_summary(
+        delivery
+            .counts
+            .iter()
+            .filter(|row| row.source == "advisory"),
+    );
+    notifications["package_behavior"] =
+        queue_summary(delivery.counts.iter().filter(|row| row.source == "package"));
+    notifications["configured_destinations"] = json!(config.notifications.len());
     notifications["recent_failures"] = json!(delivery.recent_failures);
     notifications["package_behavior_issues"] = json!(delivery.package_issues);
     let advisory_degraded = !delivery.recent_failures.is_empty()
-        || expired_leases > 0
-        || oldest_due.is_some_and(|t| t < now.timestamp() - 3600)
+        || notifications["expired_leases"].as_i64().unwrap_or_default() > 0
+        || notifications["oldest_due_at"]
+            .as_i64()
+            .is_some_and(|t| t < now.timestamp() - 3600)
         || notifications["retry_wait"].as_i64().unwrap_or_default() > 0;
     let degraded = advisory_degraded || !delivery.package_issues.is_empty();
     if !delivery.package_issues.is_empty() {
@@ -312,6 +285,7 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
             "Use package-behavior-review show --evidence ID to inspect delivery history and current routing."
         );
     }
+    let due = notifications["due"].as_i64().unwrap_or_default();
     notifications["status"] = json!(if degraded {
         "degraded"
     } else if due > 0 {
@@ -324,7 +298,16 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
             "Use notify status --evaluation ID to inspect a failed destination. Verify its configuration and run the authorized delivery worker for due work."
         );
     }
-    checks_passed &= !degraded;
+    let issues: Vec<_> = [
+        (inventory_issue, "inventory"),
+        (schedule_issue, "schedule"),
+        (assessment_issue, "assessment"),
+        (degraded, "notification"),
+    ]
+    .into_iter()
+    .filter_map(|(applies, issue)| applies.then_some(issue))
+    .collect();
+    let checks_passed = issues.is_empty();
     let monitoring_status = if targets.is_empty() {
         "no_targets"
     } else if !checks_passed {
@@ -338,8 +321,9 @@ pub(super) async fn collect(reader: &mut impl Reader, config: &Config) -> Result
     };
     Ok(Operations {
         monitoring_status,
+        issues,
         checked_at_unix_seconds: now.timestamp(),
-        inventory_max_age_seconds: WEEK,
+        inventory_max_age_seconds: INVENTORY_MAX_AGE,
         advisory_max_age_seconds: DAY,
         checks_passed,
         targets,

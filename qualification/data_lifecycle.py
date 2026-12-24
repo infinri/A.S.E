@@ -22,7 +22,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from slack_grype_triage import scanner_match
 
@@ -263,7 +263,17 @@ verified_remediation = ["fixture", "fixture"]
         evidence = get(f"portfolio/evidence/evaluation/{evaluation}?target=1")
         assert evidence["details"]["coverage"]["provider_matches"] == evidence["total"] == 4
         get(f"evaluations/{evaluation}/deliveries", body={"destinations": ["fixture"]})
-        assert get("portfolio/activity?target=1&filter=notification")["total"] == 1
+        history = "portfolio/activity?target=1&filter=notification"
+        assert get(history)["total"] == 1
+        delivery, = get(history + "&destination=fixture&delivery_state=pending")["rows"]
+        assert delivery["status"] == "Queued"
+        assert get(history + "&destination=FIXTURE&delivery_state=pending")["total"] == 0
+        assert get(history + "&destination=fixture&delivery_state=delivered")["total"] == 0
+        delivery_detail = f"portfolio/activity/detail/{delivery['id']}"
+        details = get(delivery_detail)["details"]
+        assert details["evidence"] == evaluation and details["attempts"] == 0
+        assert isinstance(details["queued_at"], int)
+        get(delivery_detail, scoped_token, expected=403)
         assert get("portfolio/activity?target=2&filter=notification")["total"] == 0
         assert get("portfolio/activity?target=1&filter=notification", scoped_token)["total"] == 0
         get("portfolio/projects?target=2", scoped_token, expected=403)
@@ -343,6 +353,10 @@ verified_remediation = ["fixture", "fixture"]
         assert delta == (scans, scans, alerts), (name, delta, before, after)
         before = after
         with server() as get:
+            if fails:
+                failure, = get("portfolio/activity?target=1&filter=evaluation&outcome=failed")["rows"]
+                assert failure["details"]["event"] == "assessment-failure"
+                assert get(f"portfolio/activity/detail/{failure['id']}") == failure
             for target in (1, 2):
                 if not fails:
                     eval_id = next(row["grype_evaluation_id"] for row in attempts if row["target"] == target)
@@ -404,6 +418,13 @@ verified_remediation = ["fixture", "fixture"]
                       if row["advisory_id"] == advisory)
     occurrence_id = occurrence["id"]
     assert occurrence["first_evaluation_id"] == first["grype_evaluation_id"]
+    with server() as get:
+        review = "portfolio/remediation?grouped=true&filter=review&target=1&" + urlencode({"q": advisory})
+        group, = get(review)["rows"]
+        package = urlencode({"software": group["details"]["group_key"]})
+        finding, = get(f"{review}&{package}")["rows"]
+        assert finding["target_id"] == 1 and finding["details"]["advisory"] == advisory
+        assert patched["version"] in finding["details"]["reported_fixes"]
     ticket = ("sync-ticket", "--target", 1, "--occurrence", occurrence_id, "--issue", 17)
     assert cli(*ticket)["desired_label_present"] is None
     resolve_args = ("remediate", "--target", 1, "--provider", "grype", "--occurrence", occurrence_id)
@@ -427,6 +448,17 @@ verified_remediation = ["fixture", "fixture"]
     with server() as get:
         assert get("portfolio/remediation?target=1&filter=verified")["total"] == 1
         assert get("portfolio/remediation?target=2&filter=verified")["total"] == 0
+        event, = get("portfolio/activity?target=1&filter=remediation")["rows"]
+        assert event["id"] == f"remediation-{verified['id']}"
+        assert event["details"]["verification"] == verified["id"]
+        assert event["details"]["relation"] == occurrence_id
+        assert event["details"]["evidence"] == first["grype_evaluation_id"]
+        assert get(f"portfolio/activity/detail/{event['id']}") == event
+        assert get("portfolio/activity?target=2&filter=remediation")["total"] == 0
+        verification = f"targets/1/remediations/{occurrence_id}?verification={verified['id']}"
+        saved, = get(verification)["remediations"]
+        assert saved["id"] == verified["id"] and saved["fixed_scan_id"] == clean["grype_scan_id"]
+        assert saved["fixed_purls"] == [patched["purl"]]
     reopened = deploy(affected)
     history = cli("remediation-history", "--target", 1, "--occurrence", occurrence_id)["remediations"]
     assert len(history) == 1 and history[0]["id"] == verified["id"]
@@ -445,11 +477,33 @@ verified_remediation = ["fixture", "fixture"]
     assert cli(*ticket)["desired_label_present"] is False
     with server() as get:
         assert get("portfolio/remediation?target=1&filter=reopened")["total"] == 1
+        events = get("portfolio/activity?target=1&filter=remediation&sort=newest")["rows"]
+        assert len(events) == 2 and events[0]["date"] >= events[1]["date"]
+        event, = (row for row in events if row["id"] == f"reopened-{verified['id']}")
+        assert event["details"]["evidence"] == reopened_evaluation
+        assert get(f"portfolio/activity/detail/{event['id']}") == event
+        saved, = get(verification)["remediations"]
+        assert saved["reopened_evaluation_id"] == reopened_evaluation
         states = get(f"targets/1/lifecycle?occurrence={occurrence_id}")["states"]
         assert [(state["evaluation_id"], state["state"], state["baseline"]) for state in states] == [
             (first["grype_evaluation_id"], "observed", False)
         ], states
         assert get(f"targets/2/lifecycle?occurrence={occurrence_id}")["states"] == []
+        import_query = urlencode({"provider": "guarddog", "purl": shared["purl"]})
+        marker = "activity-fixture-redacted-input"
+        get(f"package-behavior?{import_query}", expected=422, body={"invalid": marker})
+        rejected, = get("portfolio/activity?filter=audit&outcome=rejected")["rows"]
+        assert rejected["title"] == "Package evidence import rejected"
+        assert rejected["details"]["http_status"] == 422
+        day = rejected["date"][:10]
+        filters = urlencode({"filter": "audit", "actor": rejected["details"]["actor"],
+                             "from": day, "to": day, "outcome": "rejected"})
+        assert get(f"portfolio/activity?{filters}")["rows"] == [rejected]
+        raw = f"portfolio/activity/detail/{rejected['id']}?raw=true"
+        technical = get(raw)
+        assert technical["http_status"] == 422 and technical["route_template"] == "/api/package-behavior"
+        assert marker not in json.dumps(technical)
+        get(raw, scoped_token, expected=403)
     assert database_counts(driver, work, "SELECT COUNT(*) FROM advisory_remediations") == (1,)
     deploy(patched)
     verified_again = cli(*resolve_args)

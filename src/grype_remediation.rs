@@ -1,10 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, TimeDelta, Utc};
+#[cfg(test)]
+use chrono::TimeDelta;
+use chrono::{DateTime, Utc};
 use packageurl::PackageUrl;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::grype::{self, Finding, GrypeReport};
@@ -65,14 +67,7 @@ pub(crate) fn read_report(raw: &[u8]) -> Result<GrypeReport> {
 }
 
 pub(crate) fn require_current_catalog(report: &GrypeReport, now: DateTime<Utc>) -> Result<()> {
-    let built = DateTime::parse_from_rfc3339(&report.database.built)
-        .context("invalid Grype database build timestamp")?;
-    let age = now.signed_duration_since(built);
-    ensure!(
-        (TimeDelta::zero()..=TimeDelta::days(5)).contains(&age),
-        "the Grype database build is not current; refresh it and scan again"
-    );
-    Ok(())
+    grype::require_current_catalog_build(&report.database.built, now)
 }
 
 fn dpkg_release(report: &GrypeReport) -> Option<(&str, &str)> {
@@ -121,6 +116,23 @@ pub(crate) fn verified_fixed_version<'a>(
     (finding.vulnerability.fix.state == "fixed" && confirms_fix(finding, fixed)).then_some(fixed)
 }
 
+fn application_package_type(finding: &Finding) -> Option<&'static str> {
+    match (
+        finding.artifact.package_type.as_str(),
+        finding.vulnerability.namespace.as_str(),
+    ) {
+        ("npm", "github:language:javascript") => Some("npm"),
+        ("rust-crate", "github:language:rust") => Some("cargo"),
+        ("python", "github:language:python") => Some("pypi"),
+        ("java-archive", "github:language:java") => Some("maven"),
+        ("go-module", "github:language:go") => Some("golang"),
+        ("gem", "github:language:ruby") => Some("gem"),
+        ("dotnet", "github:language:dotnet") => Some("nuget"),
+        ("php-composer", "github:language:php") => Some("composer"),
+        _ => None,
+    }
+}
+
 pub(crate) fn direct_application_selector(
     finding: &Finding,
 ) -> Option<(PackageUrl<'static>, String)> {
@@ -139,25 +151,57 @@ pub(crate) fn direct_application_selector(
     };
     (finding.is_exact_direct_match()
         && crate::osv::supports_package(&purl, canonical.len())
-        && matches!(
-            (
-                purl.ty(),
-                artifact.package_type.as_str(),
-                advisory.namespace.as_str()
-            ),
-            ("npm", "npm", "github:language:javascript")
-                | ("cargo", "rust-crate", "github:language:rust")
-                | ("pypi", "python", "github:language:python")
-                | ("maven", "java-archive", "github:language:java")
-                | ("golang", "go-module", "github:language:go")
-                | ("gem", "gem", "github:language:ruby")
-                | ("nuget", "dotnet", "github:language:dotnet")
-                | ("composer", "php-composer", "github:language:php")
-        )
+        && application_package_type(finding) == Some(purl.ty())
         && same_name
         && purl.version() == Some(artifact.version.as_str())
         && is_cross_provider_id(&advisory.id))
     .then_some((purl, canonical))
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct TrackingScope {
+    pub(crate) eligible_matches: usize,
+    pub(crate) eligible_findings: usize,
+    pub(crate) incomplete_identity_matches: usize,
+    pub(crate) excluded_matches: usize,
+    exclusions: BTreeMap<&'static str, usize>,
+}
+
+pub(crate) fn tracking_scope(report: &GrypeReport) -> TrackingScope {
+    let mut scope = TrackingScope::default();
+    let mut eligible = BTreeSet::new();
+    let distro_namespace =
+        dpkg_release(report).map(|(distro, release)| format!("{distro}:distro:{distro}:{release}"));
+    for finding in &report.findings {
+        if let Some(purl) = direct_application_selector(finding)
+            .map(|(_, canonical)| canonical)
+            .or_else(|| direct_dpkg_selector(report, finding).map(|purl| purl.to_string()))
+        {
+            eligible.insert((finding.vulnerability.id.as_str(), purl));
+            scope.eligible_matches += 1;
+            continue;
+        }
+        let namespace = finding.vulnerability.namespace.as_str();
+        if finding.is_exact_direct_match()
+            && (application_package_type(finding).is_some()
+                || (finding.artifact.package_type == "deb"
+                    && distro_namespace.as_deref() == Some(namespace)))
+        {
+            scope.incomplete_identity_matches += 1;
+            continue;
+        }
+        let reason = match namespace {
+            _ if !finding.is_exact_direct_match() => "indirect_match",
+            "github:language:github-action" => "github_actions",
+            "govulndb:language:go" => "go_vulnerability_database",
+            source if source.starts_with("nvd:language:") => "nvd_language_advisory",
+            _ => "unsupported_advisory_source",
+        };
+        *scope.exclusions.entry(reason).or_default() += 1;
+        scope.excluded_matches += 1;
+    }
+    scope.eligible_findings = eligible.len();
+    scope
 }
 
 pub(crate) async fn evaluate_scan(

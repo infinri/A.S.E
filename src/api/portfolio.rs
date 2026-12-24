@@ -1,6 +1,13 @@
+mod activity;
+pub(super) use activity::view_activity_detail;
 mod evidence_detail;
+mod evidence_list;
 mod findings;
+mod technology_detail;
+mod vulnerabilities;
 pub(super) use evidence_detail::view_evidence;
+pub(super) use findings::view_vulnerability;
+pub(super) use technology_detail::view_technology;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -18,19 +25,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    discovery_sources,
+    Config, discovery_sources,
+    doctor::readiness,
     grype_triage::{ecosystem, framework, project_name},
     inventory::Inventory,
     parse_inventory,
     store::{
         advisory::AdvisoryStore,
         portfolio::{
-            ObservationSelection, Project, RECENT_ACTIVITY_LIMIT, RECORD_LIMIT, TARGET_LIMIT,
+            ObservationSelection, Project, RECENT_ACTIVITY_LIMIT, RECORD_LIMIT, Remediation,
+            TARGET_LIMIT,
         },
     },
 };
 
-use super::{ApiResult, Shared, access::Session, stored};
+use super::{ApiResult, RequestConfig, Shared, access::Session, stored};
 
 const PAGE_SIZE: usize = 25;
 const ROW_LIMIT: usize = 20_000;
@@ -38,6 +47,15 @@ const BYTE_LIMIT: usize = 64 * 1024 * 1024;
 const TECHNOLOGY_LIMIT: usize = 32_000;
 const INVENTORY_BYTE_LIMIT: usize = 128 * 1024 * 1024;
 const DAY: i64 = 86_400;
+const CHANGE_DAYS: usize = 90;
+
+fn portfolio_batch_size(projects: usize) -> usize {
+    if projects > TARGET_LIMIT {
+        100
+    } else {
+        TARGET_LIMIT
+    }
+}
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -56,8 +74,17 @@ impl View {
         match self {
             Self::Overview => &[],
             Self::Projects => &[
-                ("active", "Active monitoring"),
-                ("attention", "Needs attention"),
+                ("active", "Scheduled"),
+                ("paused", "Paused"),
+                ("unscheduled", "Unscheduled"),
+                ("attention", "Schedule or inventory issue"),
+                ("assessment-current", "Current assessment"),
+                ("assessment-failed", "Latest run failed"),
+                ("assessment-incomplete", "Incomplete assessment"),
+                ("assessment-unavailable", "Assessment unavailable"),
+                ("freshness-outdated", "Out-of-date information"),
+                ("has-critical", "Critical findings"),
+                ("has-high", "High findings"),
                 ("repositories", "Repositories"),
                 ("active-repositories", "Monitored repositories"),
                 ("applications", "Applications and local artifacts"),
@@ -84,6 +111,8 @@ impl View {
                 ("occurrence", "Tracked occurrences"),
                 ("deployment-confirmed", "Confirmed deployment exposure"),
                 ("deployment-potential", "Potential deployment exposure"),
+                ("priority-p0", "P0 priority"),
+                ("priority-p1", "P1 priority"),
                 ("current-critical", "Current critical"),
                 ("current-high", "Current high"),
                 ("current-medium", "Current medium"),
@@ -100,13 +129,54 @@ impl View {
             Self::Evidence => &[("inventory", "Inventory"), ("evaluation", "Evaluations")],
             Self::Remediation => &[("verified", "Verified"), ("reopened", "Reopened")],
             Self::Activity => &[
+                ("security", "Security findings and evidence"),
                 ("inventory", "Inventory"),
-                ("evaluation", "Evaluations"),
+                ("evaluation", "Assessments"),
                 ("remediation", "Remediation"),
-                ("audit", "API audit"),
+                ("audit", "Administrative requests"),
                 ("notification", "Notifications"),
             ],
         }
+    }
+}
+
+const PROJECT_SORTS: &[(&str, &str)] = &[
+    ("name", "Project name"),
+    ("last-assessment", "Last assessment"),
+    ("critical", "Most critical findings"),
+    ("high", "Most high findings"),
+];
+
+fn assessment_filter(filter: &str) -> bool {
+    filter.starts_with("assessment-")
+        || matches!(filter, "freshness-outdated" | "has-critical" | "has-high")
+}
+
+fn project_matches(row: &Row, filter: &str) -> bool {
+    let assessment = &row.details["assessment"];
+    match filter {
+        "freshness-outdated" => assessment["freshness"] == "outdated",
+        "has-critical" => assessment["critical"]
+            .as_u64()
+            .is_some_and(|count| count > 0),
+        "has-high" => assessment["high"].as_u64().is_some_and(|count| count > 0),
+        _ => assessment["status"].as_str() == filter.strip_prefix("assessment-"),
+    }
+}
+
+fn sort_projects(rows: &mut [Row], sort: &str) {
+    match sort {
+        "name" => rows.sort_by_cached_key(|row| row.title.to_lowercase()),
+        "last-assessment" => rows.sort_by_cached_key(|row| {
+            std::cmp::Reverse(
+                row.details["assessment"]["last_success"]
+                    .as_str()
+                    .map(str::to_owned),
+            )
+        }),
+        "critical" | "high" => rows
+            .sort_by_cached_key(|row| std::cmp::Reverse(row.details["assessment"][sort].as_u64())),
+        _ => {}
     }
 }
 
@@ -118,6 +188,32 @@ pub(super) struct Filters {
     filter: String,
     target: Option<i64>,
     page: Option<usize>,
+    sort: Option<String>,
+    #[serde(default)]
+    grouped: bool,
+    purl: Option<String>,
+    assessment: Option<bool>,
+    scope: Option<String>,
+    severity: Option<String>,
+    priority: Option<String>,
+    deployment: Option<String>,
+    fix: Option<String>,
+    provider: Option<String>,
+    advisory: Option<String>,
+    software: Option<String>,
+    detected_since: Option<String>,
+    exception: Option<String>,
+    exploitation: Option<String>,
+    group_by: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    actor: Option<String>,
+    outcome: Option<String>,
+    delivery_state: Option<String>,
+    destination: Option<String>,
+    item: Option<String>,
+    #[serde(skip)]
+    remediation_review: bool,
 }
 
 #[derive(Serialize)]
@@ -153,6 +249,8 @@ impl Row {
                 self.kind,
                 self.status,
                 self.target_name.as_deref().unwrap_or_default(),
+                self.details["owner"].as_str().unwrap_or_default(),
+                self.details["source_category"].as_str().unwrap_or_default(),
                 self.details["request"].as_str().unwrap_or_default(),
                 self.details["advisory"].as_str().unwrap_or_default(),
                 self.details["purl"].as_str().unwrap_or_default(),
@@ -210,11 +308,30 @@ fn project_kind(project: &Project) -> (&'static str, &'static str) {
     }
 }
 
-fn project_rows(projects: &[Project], now: i64, scoped: bool) -> Vec<Row> {
+fn project_rows(projects: &[Project], now: i64, scoped: bool, config: &Config) -> Vec<Row> {
     projects
         .iter()
         .map(|project| {
             let (kind, category) = project_kind(project);
+            let schedule = &project.schedule;
+            let monitored = schedule.enabled == Some(true);
+            let (inventory_status, inventory_issue) =
+                readiness::inventory(project.observation, project.refreshed_at, now);
+            let (schedule_status, schedule_issue) = if scoped {
+                (None, None)
+            } else {
+                let (status, issue) =
+                    schedule.readiness(now, config, &project.source, project.observation);
+                (Some(status), issue)
+            };
+            let issues: Vec<_> = [
+                inventory_issue.filter(|issue| !scoped || issue.code == "missing"),
+                schedule_issue,
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let attention = issues.first();
             let details = if scoped {
                 None
             } else {
@@ -226,14 +343,18 @@ fn project_rows(projects: &[Project], now: i64, scoped: bool) -> Vec<Row> {
                     } else {
                         None
                     },
-                    "enabled": project.enabled == Some(true),
-                    "last_success": project.last_succeeded_at.and_then(date),
-                    "next_due": project.next_due_at.and_then(date),
+                    "enabled": monitored,
+                    "last_success": schedule.last_succeeded_at.and_then(date),
+                    "last_failure": schedule.last_failed_at.and_then(date),
+                    "next_due": schedule.next_due_at.and_then(date),
+                    "consecutive_failures": schedule.consecutive_failures,
+                    "configured_tasks": schedule.task_names().collect::<Vec<_>>(),
+                    "schedule_status": schedule_status,
+                    "inventory_status": inventory_status,
                     "inventory_updated": project.refreshed_at.and_then(date),
                 }))
             };
             let mut filters = vec![category];
-            let monitored = project.enabled == Some(true);
             if !scoped {
                 filters.push(if monitored { "active" } else { "inactive" });
                 if monitored {
@@ -244,35 +365,14 @@ fn project_rows(projects: &[Project], now: i64, scoped: bool) -> Vec<Row> {
                     });
                 }
             }
-            let attention = if project.observation.is_none() {
-                Some("No inventory has been recorded")
-            } else if scoped {
-                None
-            } else if project
-                .refreshed_at
-                .is_some_and(|updated| now.saturating_sub(updated) > 7 * DAY)
-            {
-                Some("Inventory is older than 7 days")
-            } else if monitored && project.failures.unwrap_or_default() > 0 {
-                Some("The scheduled check needs review")
-            } else if monitored
-                && project
-                    .next_due_at
-                    .zip(project.interval_seconds)
-                    .is_some_and(|(due, interval)| now > due.saturating_add(interval))
-            {
-                Some("Scheduled monitoring is overdue")
-            } else {
-                None
-            };
             if attention.is_some() {
                 filters.push("attention");
             }
             let status = match (
                 attention,
                 scoped,
-                project.enabled,
-                project.last_succeeded_at,
+                schedule.enabled,
+                schedule.last_succeeded_at,
             ) {
                 (Some(_), _, _, _) => "Needs attention",
                 (None, true, _, _) => "Inventory available",
@@ -284,11 +384,16 @@ fn project_rows(projects: &[Project], now: i64, scoped: bool) -> Vec<Row> {
             let name = project_name(&project.name);
             let mut details = details.unwrap_or_else(|| json!({}));
             details["observation"] = json!(project.observation);
-            details["attention"] = json!(attention);
+            details["attention"] = json!(attention.map(|issue| issue.reason));
+            if let Some(issue) = attention {
+                details["attention_action"] = json!(issue.action);
+                details["issues"] = json!(issues);
+            }
             Row {
                 id: format!("project-{}", project.id),
                 title: name.clone(),
                 description: attention
+                    .map(|issue| issue.reason)
                     .or_else(|| (!scoped).then_some(project.owner.as_deref()).flatten())
                     .unwrap_or("")
                     .to_owned(),
@@ -304,79 +409,35 @@ fn project_rows(projects: &[Project], now: i64, scoped: bool) -> Vec<Row> {
         .collect()
 }
 
-struct Technology {
-    name: String,
-    kind: &'static str,
-    version: Option<String>,
-    projects: BTreeSet<i64>,
-}
-
 type TechnologyKey = (&'static str, String);
 
 #[derive(Default)]
 struct Technologies {
-    identified: BTreeMap<TechnologyKey, Option<Technology>>,
+    identified: BTreeSet<TechnologyKey>,
     limited: bool,
 }
 
 impl Technologies {
-    fn insert(
-        &mut self,
-        key: TechnologyKey,
-        detail: impl FnOnce() -> Option<Technology>,
-    ) -> Option<&mut Technology> {
-        if self.identified.len() == TECHNOLOGY_LIMIT && !self.identified.contains_key(&key) {
+    fn insert(&mut self, key: TechnologyKey) {
+        if self.identified.len() == TECHNOLOGY_LIMIT && !self.identified.contains(&key) {
             self.limited = true;
-            return None;
+            return;
         }
-        self.identified.entry(key).or_insert_with(detail).as_mut()
+        self.identified.insert(key);
     }
 
     fn count(&self, category: &str) -> usize {
         self.identified
-            .keys()
+            .iter()
             .filter(|(filter, _)| *filter == category)
             .count()
     }
 
-    fn into_dataset(self, projects: &[Project]) -> Dataset {
-        let rows = self
-            .identified
-            .into_iter()
-            .filter_map(|((filter, identity), technology)| {
-                let technology = technology?;
-                let target =
-                    (technology.projects.len() == 1).then(|| *technology.projects.first().unwrap());
-                Some(Row {
-                    id: format!("{filter}:{identity}"),
-                    title: technology.name,
-                    description: match technology.version {
-                        Some(ref version) => {
-                            format!("{version} · {} project(s)", technology.projects.len())
-                        }
-                        None => format!("{} project(s)", technology.projects.len()),
-                    },
-                    kind: technology.kind,
-                    status: if filter == "language" {
-                        "Inferred from package ecosystem"
-                    } else {
-                        "In inventory"
-                    },
-                    target_id: target,
-                    target_name: target
-                        .and_then(|id| projects.iter().find(|project| project.id == id))
-                        .map(|project| project_name(&project.name)),
-                    date: None,
-                    details: json!({"identity":identity, "version":technology.version,
-                    "projects":technology.projects, "category":filter}),
-                    filters: vec![filter],
-                })
-            })
-            .collect();
-        Dataset {
-            rows,
-            limited: self.limited,
-        }
+    fn counts(&self) -> Value {
+        json!({
+            "languages":self.count("language"), "frameworks":self.count("framework"),
+            "technologies":self.count("technology"), "packages":self.count("package"),
+        })
     }
 }
 
@@ -386,91 +447,67 @@ fn visit_technologies(
 ) {
     let mut languages = BTreeSet::new();
     for component in inventory.components_including_subject() {
-        let purl = component
-            .purl
-            .as_deref()
-            .and_then(|value| value.parse::<PackageUrl>().ok());
-        let inferred_language = purl
-            .as_ref()
-            .and_then(|purl| ecosystem(purl.ty()))
-            .map(|(_, language)| language);
-        let inferred_framework = purl.as_ref().and_then(framework);
-        let declared_framework =
-            (component.component_type == "framework").then_some(component.name.as_str());
-        if let Some(language) = inferred_language
-            && languages.insert(language)
-        {
-            add(
-                "language",
-                "Inferred language",
-                language,
-                language.to_owned(),
-                None,
-            );
-        }
-        if let Some(name) = inferred_framework.or(declared_framework) {
-            add("framework", "Framework", name, name.to_owned(), None);
-        }
-        let version = component.version.as_deref();
-        if let Some(purl) = purl {
-            add(
-                "package",
-                "Package",
-                &component.name,
-                crate::inventory::canonical_registry_purl(purl).to_string(),
-                version,
-            );
-        } else if declared_framework.is_none() {
-            let identity = component.cpe.clone().unwrap_or_else(|| {
-                format!(
-                    "{}:{}:{}",
-                    component.component_type,
-                    component.name,
-                    version.unwrap_or_default()
-                )
-            });
-            add(
-                "technology",
-                "Technology",
-                &component.name,
-                identity,
-                version,
-            );
-        }
+        visit_technology_component(component, |filter, kind, name, identity, version| {
+            if filter != "language" || languages.insert(identity.clone()) {
+                add(filter, kind, name, identity, version);
+            }
+        });
     }
 }
 
-async fn technologies(store: AdvisoryStore<'_>, ids: &[i64]) -> anyhow::Result<Technologies> {
-    let mut budget = Budget::new(INVENTORY_BYTE_LIMIT);
-    let mut technologies = Technologies::default();
-    let mut decode_failed = false;
-    store
-        .portfolio_observations(ids, ObservationSelection::Portfolio, true, |record| {
-            let Some(raw) = record.raw else { return true };
-            if !budget.take(raw.len()) {
-                return false;
-            }
-            let Ok(inventory) = parse_inventory(&raw) else {
-                decode_failed = true;
-                return true;
-            };
-            visit_technologies(&inventory, |filter, kind, name, identity, version| {
-                if let Some(technology) = technologies.insert((filter, identity), || {
-                    Some(Technology {
-                        name: name.to_owned(),
-                        kind,
-                        version: version.map(str::to_owned),
-                        projects: BTreeSet::new(),
-                    })
-                }) {
-                    technology.projects.insert(record.target);
-                }
-            });
-            !technologies.limited
-        })
-        .await?;
-    technologies.limited |= budget.limited || decode_failed;
-    Ok(technologies)
+fn visit_technology_component(
+    component: &crate::inventory::Component,
+    mut add: impl FnMut(&'static str, &'static str, &str, String, Option<&str>),
+) {
+    let purl = component
+        .purl
+        .as_deref()
+        .and_then(|value| value.parse::<PackageUrl>().ok());
+    let inferred_language = purl
+        .as_ref()
+        .and_then(|purl| ecosystem(purl.ty()))
+        .map(|(_, language)| language);
+    let inferred_framework = purl.as_ref().and_then(framework);
+    let declared_framework =
+        (component.component_type == "framework").then_some(component.name.as_str());
+    if let Some(language) = inferred_language {
+        add(
+            "language",
+            "Inferred language",
+            language,
+            language.to_owned(),
+            None,
+        );
+    }
+    if let Some(name) = inferred_framework.or(declared_framework) {
+        add("framework", "Framework", name, name.to_owned(), None);
+    }
+    let version = component.version.as_deref();
+    if let Some(purl) = purl {
+        add(
+            "package",
+            "Package",
+            &component.name,
+            crate::inventory::canonical_registry_purl(purl).to_string(),
+            version,
+        );
+    } else if declared_framework.is_none() {
+        let identity = component.cpe.clone().unwrap_or_else(|| {
+            format!(
+                "{}:{}:{}",
+                component.component_type,
+                component.name,
+                version.unwrap_or_default()
+            )
+        });
+        add(
+            "technology",
+            "Technology",
+            &component.name,
+            identity,
+            version,
+        );
+    }
 }
 
 type SnapshotKey = (i64, [u8; 32]);
@@ -530,7 +567,7 @@ async fn overview_technologies(
                     return false;
                 }
                 for identity in &projection.identities {
-                    technologies.insert(identity.clone(), || None);
+                    technologies.insert(identity.clone());
                 }
                 return !technologies.limited;
             }
@@ -556,7 +593,7 @@ async fn overview_technologies(
                         saved.push(identity.clone());
                     }
                 }
-                technologies.insert(identity, || None);
+                technologies.insert(identity);
             });
             if let (Some(key), Some(identities)) = (key, identities) {
                 cache.remember(
@@ -603,7 +640,7 @@ async fn evidence(
     }).await?;
     data.limited |= budget.limited;
     let mut budget = Budget::new(BYTE_LIMIT);
-    store.portfolio_evaluations(ids, None, false, |evaluation| {
+    store.portfolio_evaluations(ids, None, false, false, |evaluation| {
         if !budget.take(0) {
             return false;
         }
@@ -631,9 +668,12 @@ async fn remediations(
     ids: &[i64],
     projects: &[Project],
     scoped: bool,
+    changes: Option<&mut Changes>,
 ) -> anyhow::Result<Dataset> {
     if scoped {
-        let mut records = store.portfolio_occurrences(ids, RECORD_LIMIT).await?;
+        let mut records = store
+            .portfolio_occurrences(ids, RECORD_LIMIT, false)
+            .await?;
         let limited = records.len() > RECORD_LIMIT;
         records.truncate(RECORD_LIMIT);
         let rows = records
@@ -660,6 +700,12 @@ async fn remediations(
     let mut records = store.portfolio_remediations(ids).await?;
     let limited = records.len() > RECORD_LIMIT;
     records.truncate(RECORD_LIMIT);
+    if let Some(changes) = changes {
+        changes.limited |= limited;
+        for record in &records {
+            changes.record_verification(record);
+        }
+    }
     let rows = records
         .into_iter()
         .map(|record| {
@@ -686,6 +732,71 @@ async fn remediations(
         })
         .collect();
     Ok(Dataset { rows, limited })
+}
+
+#[derive(Serialize)]
+struct ChangeDay {
+    date: String,
+    new: usize,
+    changed: usize,
+    reopened: Option<usize>,
+    verified_resolved: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct Changes {
+    days: Vec<ChangeDay>,
+    limited: bool,
+    #[serde(skip)]
+    since: i64,
+    #[serde(skip)]
+    now: i64,
+}
+
+impl Changes {
+    fn new(now: i64, scoped: bool) -> Self {
+        let since = now.div_euclid(DAY) * DAY - (CHANGE_DAYS as i64 - 1) * DAY;
+        let days = (0..CHANGE_DAYS)
+            .map(|offset| ChangeDay {
+                date: chrono::DateTime::from_timestamp(since + offset as i64 * DAY, 0)
+                    .expect("a UTC day near the current time")
+                    .date_naive()
+                    .to_string(),
+                new: 0,
+                changed: 0,
+                reopened: (!scoped).then_some(0),
+                verified_resolved: (!scoped).then_some(0),
+            })
+            .collect();
+        Self {
+            days,
+            limited: false,
+            since,
+            now,
+        }
+    }
+
+    fn day(&mut self, recorded: i64) -> Option<&mut ChangeDay> {
+        (self.since..=self.now)
+            .contains(&recorded)
+            .then(|| &mut self.days[((recorded - self.since) / DAY) as usize])
+    }
+
+    fn record_verification(&mut self, record: &Remediation) {
+        if let Some(verified) = self
+            .day(record.date)
+            .and_then(|day| day.verified_resolved.as_mut())
+        {
+            *verified += 1;
+        }
+        if let Some(reopened) = record
+            .reopened_at
+            .and_then(|time| self.day(time))
+            .and_then(|day| day.reopened.as_mut())
+        {
+            *reopened += 1;
+        }
+    }
 }
 
 async fn activity(
@@ -766,6 +877,7 @@ async fn activity(
 fn audit_title(route: &str) -> &'static str {
     match route.strip_prefix("/api").unwrap_or(route) {
         "/targets" => "Project registration",
+        "/targets/{target}" => "Project deletion request",
         "/targets/{target}/owner" => "Project ownership change",
         "/targets/{target}/schedule" | "/targets/{target}/schedule/offline" => {
             "Monitoring schedule change"
@@ -798,15 +910,38 @@ fn order_activity(rows: &mut [Row]) {
 pub(super) async fn view(
     State(app): State<Shared>,
     Extension(session): Extension<Session>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
     Path(view): Path<View>,
-    Query(query): Query<Filters>,
+    Query(mut query): Query<Filters>,
 ) -> ApiResult {
     let page = query.page.unwrap_or(1);
+    let sort = query.sort.as_deref().unwrap_or_default();
     if query.q.len() > 200
         || page == 0
+        || (view == View::Projects
+            && !sort.is_empty()
+            && !PROJECT_SORTS.iter().any(|(value, _)| *value == sort))
+        || (view == View::Technologies
+            && query.grouped
+            && !sort.is_empty()
+            && !technology_detail::SORTS
+                .iter()
+                .any(|(value, _)| *value == sort))
+        || (view == View::Evidence
+            && query.grouped
+            && ((!sort.is_empty()
+                && !evidence_list::SORTS.iter().any(|(value, _)| *value == sort))
+                || query
+                    .provider
+                    .as_ref()
+                    .is_some_and(|provider| provider.len() > 64)))
         || query.target.is_some_and(|target| target <= 0)
         || (!query.filter.is_empty()
             && query.filter != "all"
+            && !(view == View::Remediation
+                && query.grouped
+                && matches!(query.filter.as_str(), "review" | "plans"))
+            && !(view == View::Evidence && query.grouped && query.filter == "behavior")
             && !view
                 .filters()
                 .iter()
@@ -814,6 +949,23 @@ pub(super) async fn view(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let exact_package = if view == View::Vulnerabilities {
+        query
+            .purl
+            .as_ref()
+            .map(|purl| {
+                if purl.len() > 2048 {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                purl.parse::<PackageUrl>()
+                    .map(crate::inventory::canonical_registry_purl)
+                    .map(|purl| purl.to_string())
+                    .map_err(|_| StatusCode::BAD_REQUEST)
+            })
+            .transpose()?
+    } else {
+        None
+    };
     let scope = session.target_scope();
     let filter_target = query.target.map(|target| [target]);
     if let Some([target]) = filter_target
@@ -822,32 +974,146 @@ pub(super) async fn view(
         return Err(StatusCode::FORBIDDEN);
     }
     let store = app.db.advisory();
+    let authorized = filter_target.as_ref().map(|ids| ids.as_slice()).or(scope);
+    if view == View::Remediation
+        && let Some(item) = query.item.as_deref()
+    {
+        return legacy_remediation(store, authorized, scope.is_some(), item).await;
+    }
+    if view == View::Activity {
+        return activity::view(store, scope, &query, page).await;
+    }
+    if view == View::Evidence && query.grouped {
+        if query.filter == "behavior" && scope.is_some() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return evidence_list::view(store, authorized, &query, page).await;
+    }
     let now = crate::runtime::unix_seconds().map_err(stored)?;
-    let mut projects = store
-        .portfolio_projects(filter_target.as_ref().map(|ids| ids.as_slice()).or(scope))
-        .await
-        .map_err(stored)?;
-    let project_limit = projects.len() > TARGET_LIMIT;
-    projects.truncate(TARGET_LIMIT);
+    query.remediation_review = view == View::Remediation
+        && query.grouped
+        && (matches!(query.filter.as_str(), "" | "all" | "review" | "plans")
+            || scope.is_some() && query.filter == "reopened");
+    let mut projects = store.portfolio_projects(authorized).await.map_err(stored)?;
+    let large = projects.len() > TARGET_LIMIT;
+    if large
+        && view == View::Vulnerabilities
+        && query.scope.is_none()
+        && (matches!(
+            query.filter.as_str(),
+            "current"
+                | "history"
+                | "occurrence"
+                | "provider-match"
+                | "deployment-confirmed"
+                | "deployment-potential"
+                | "priority-p0"
+                | "priority-p1"
+        ) || query.filter.starts_with("current-")
+            || query.filter.starts_with("historical-"))
+    {
+        query.scope = Some("current".into());
+    }
+    let complete_projects = view == View::Overview
+        || view == View::Vulnerabilities && query.scope.is_some()
+        || query.remediation_review
+        || view == View::Projects
+            && !assessment_filter(&query.filter)
+            && !matches!(sort, "last-assessment" | "critical" | "high");
+    let project_limit = large && !complete_projects;
+    if project_limit {
+        projects.truncate(TARGET_LIMIT);
+    } else if large {
+        let batch_size = portfolio_batch_size(projects.len());
+        while let Some(last) = projects.last() {
+            let mut page = store
+                .portfolio_project_page(authorized, Some(last.id), batch_size)
+                .await
+                .map_err(stored)?;
+            let complete = page.len() < batch_size;
+            projects.append(&mut page);
+            if complete {
+                break;
+            }
+        }
+    }
     let ids: Vec<_> = projects.iter().map(|project| project.id).collect();
     let scoped = scope.is_some();
-    if view == View::Overview {
-        let technologies = overview_technologies(store, &ids, &app.technology_projections)
-            .await
-            .map_err(stored)?;
-        let findings = findings::read(store, &ids, &projects, now, false)
-            .await
-            .map_err(stored)?;
-        let summary = findings.summary();
-        let project_rows = project_rows(&projects, now, scope.is_some());
-        let fixes = remediations(store, &ids, &projects, scope.is_some())
-            .await
-            .map_err(stored)?;
-        let verified = count(&fixes.rows, "verified");
-        let limited = project_limit || technologies.limited || findings.limited || fixes.limited;
-        let activity = activity(
+    if query.remediation_review {
+        return vulnerabilities::view_list(store, &ids, &projects, query, now, false, None).await;
+    }
+    if view == View::Vulnerabilities && query.scope.is_some() {
+        return vulnerabilities::view_list(
             store,
             &ids,
+            &projects,
+            query,
+            now,
+            project_limit,
+            exact_package,
+        )
+        .await;
+    }
+    if view == View::Technologies && query.grouped {
+        return technology_detail::view_list(store, &ids, &projects, query, now, project_limit)
+            .await;
+    }
+    if view == View::Overview {
+        let ancillary_ids = &ids[..ids.len().min(TARGET_LIMIT)];
+        let technologies = overview_technologies(store, ancillary_ids, &app.technology_projections)
+            .await
+            .map_err(stored)?;
+        let mut changes = Changes::new(now, scoped);
+        let findings = findings::overview(store, &ids, &projects, now, &mut changes)
+            .await
+            .map_err(stored)?;
+        let assessed_projects = findings.assessments;
+        let project_rows = project_rows(&projects, now, scoped, &config);
+        changes.limited = findings.partial_reasons.contains("tracked_finding_limit");
+        let mut change_history_limit = false;
+        for batch in ids.chunks(portfolio_batch_size(ids.len())) {
+            let state_changes = store
+                .portfolio_occurrence_changes(batch, changes.since)
+                .await
+                .map_err(stored)?;
+            change_history_limit |= state_changes.len() > RECORD_LIMIT;
+            for time in state_changes.into_iter().take(RECORD_LIMIT) {
+                if let Some(day) = changes.day(time) {
+                    day.changed += 1;
+                }
+            }
+        }
+        changes.limited |= change_history_limit;
+        let fixes = remediations(store, ancillary_ids, &projects, scoped, Some(&mut changes))
+            .await
+            .map_err(stored)?;
+        let mut verified = count(&fixes.rows, "verified") as i64;
+        if large {
+            verified = 0;
+            for batch in ids.chunks(portfolio_batch_size(ids.len())) {
+                verified += store
+                    .portfolio_verified_fix_count(batch)
+                    .await
+                    .map_err(stored)?;
+            }
+            changes.limited = true;
+        }
+        let limited =
+            large || technologies.limited || !findings.partial_reasons.is_empty() || fixes.limited;
+        let mut partial_reasons = findings.partial_reasons;
+        for (limited, reason) in [
+            (large || technologies.limited, "technology_evidence"),
+            (large, "activity_project_scope"),
+            (fixes.limited, "remediation_limit"),
+            (change_history_limit, "change_history_limit"),
+        ] {
+            if limited {
+                partial_reasons.insert(reason);
+            }
+        }
+        let activity = activity(
+            store,
+            ancillary_ids,
             &projects,
             scope.is_none() && query.target.is_none(),
             !scoped,
@@ -872,72 +1138,159 @@ pub(super) async fn view(
             "attention_projects": count(&project_rows, "attention"),
             "remediations": verified,
         });
-        counts.as_object_mut().unwrap().extend(summary);
+        counts.as_object_mut().unwrap().extend(findings.summary);
+        let attention_projects: Vec<_> = project_rows.iter()
+            .filter(|row| row.filters.contains(&"attention"))
+            .take(5)
+            .map(|row| json!({
+                "target_id":row.target_id, "title":row.title,
+                "reason":row.details["attention"], "action":row.details["attention_action"],
+                "issues":row.details["issues"], "last_failure":row.details["last_failure"],
+                "configured_tasks":row.details["configured_tasks"],
+                "consecutive_failures":row.details["consecutive_failures"],
+                "last_success":row.details["last_success"],
+                "last_assessment":row.target_id.and_then(|target| assessed_projects.get(&target)).copied().and_then(date),
+            }))
+            .collect();
         return Ok(Json(json!({
             "counts": counts,
+            "attention_projects": attention_projects,
+            "assessment": {
+                "projects_with_inventory": projects.iter().filter(|project| project.observation.is_some()).count(),
+                "assessed_projects": (!project_limit).then_some(assessed_projects.len()),
+                "latest_assessment_at": assessed_projects.values().max().copied().and_then(date),
+                "limited": project_limit,
+            },
+            "risk": findings.risk,
+            "changes": changes,
             "recent_activity": activity.rows.into_iter().take(RECENT_ACTIVITY_LIMIT).collect::<Vec<_>>(),
             "limited": limited,
-            "unassessed_projects": findings.unassessed_projects(&projects),
+            "partial_reasons": partial_reasons,
+            "unassessed_projects": (!project_limit).then_some(projects.len() - assessed_projects.len()),
             "new_window_days": 7,
         })));
     }
     let mut unassessed_projects = None;
     let mut dataset = match view {
-        View::Projects => Dataset {
-            rows: project_rows(&projects, now, scope.is_some()),
-            limited: false,
-        },
-        View::Technologies => technologies(store, &ids)
+        View::Projects => {
+            let mut rows = project_rows(&projects, now, scoped, &config);
+            for (row, project) in rows.iter_mut().zip(&projects) {
+                row.details["source_category"] =
+                    json!(if project.source.starts_with("container:") {
+                        "Container image"
+                    } else if project.source.starts_with("technology:") {
+                        "Declared technology"
+                    } else {
+                        row.kind
+                    });
+                if query.target.is_some() {
+                    row.details["component_count"] = json!(project.component_count);
+                }
+                if !scoped {
+                    match project.schedule.enabled {
+                        Some(false) => row.filters.push("paused"),
+                        None => row.filters.push("unscheduled"),
+                        Some(true) => {}
+                    }
+                    row.details["monitoring_configuration"] =
+                        json!(match project.schedule.enabled {
+                            Some(true) => "scheduled",
+                            Some(false) => "paused",
+                            None => "unconfigured",
+                        });
+                }
+            }
+            Dataset {
+                rows,
+                limited: false,
+            }
+        }
+        View::Technologies => technology_detail::legacy_dataset(store, &ids, &projects)
             .await
-            .map_err(stored)?
-            .into_dataset(&projects),
+            .map_err(stored)?,
         View::Vulnerabilities => {
-            let findings = findings::read(store, &ids, &projects, now, true)
+            let mut findings = findings::read(store, &ids, &projects, now, Some(&query.filter))
                 .await
                 .map_err(stored)?;
+            findings.limited |= project_limit;
             unassessed_projects = findings.unassessed_projects(&projects);
             findings.dataset(&query.filter)
         }
         View::Evidence => evidence(store, &ids, &projects, ObservationSelection::Portfolio)
             .await
             .map_err(stored)?,
-        View::Remediation => remediations(store, &ids, &projects, scope.is_some())
+        View::Remediation => remediations(store, &ids, &projects, scoped, None)
             .await
             .map_err(stored)?,
-        View::Activity => {
-            let fixes = remediations(store, &ids, &projects, scope.is_some())
-                .await
-                .map_err(stored)?;
-            activity(
-                store,
-                &ids,
-                &projects,
-                scope.is_none() && query.target.is_none(),
-                !scoped,
-                fixes,
-                ObservationSelection::Portfolio,
-            )
-            .await
-            .map_err(stored)?
-        }
-        View::Overview => unreachable!(),
+        View::Overview | View::Activity => unreachable!(),
     };
     let needle = query.q.trim().to_lowercase();
+    let filter_assessment = view == View::Projects && assessment_filter(&query.filter);
+    let sort_assessment = view == View::Projects && matches!(sort, "critical" | "high");
     dataset.rows.retain(|row| {
         row.matches(&needle)
+            && exact_package.as_ref().is_none_or(|exact| {
+                row.details["purl"]
+                    .as_str()
+                    .and_then(|purl| purl.parse::<PackageUrl>().ok())
+                    .is_some_and(|purl| {
+                        crate::inventory::canonical_registry_purl(purl).to_string() == *exact
+                    })
+            })
             && (query.filter.is_empty()
                 || query.filter == "all"
+                || filter_assessment
                 || row.filters.contains(&query.filter.as_str()))
     });
+    if filter_assessment || sort_assessment {
+        dataset.limited |=
+            findings::project_assessments(store, &mut dataset.rows, &projects, now, scoped)
+                .await
+                .map_err(stored)?;
+        if filter_assessment {
+            dataset
+                .rows
+                .retain(|row| project_matches(row, &query.filter));
+        }
+    }
+    if view == View::Projects {
+        if sort == "last-assessment" && !filter_assessment {
+            let candidates: Vec<_> = dataset
+                .rows
+                .iter()
+                .filter_map(|row| row.target_id)
+                .collect();
+            let dates: BTreeMap<_, _> = store
+                .portfolio_last_assessments(&candidates)
+                .await
+                .map_err(stored)?
+                .into_iter()
+                .collect();
+            dataset.rows.sort_by_key(|row| {
+                std::cmp::Reverse(row.target_id.and_then(|id| dates.get(&id)).copied())
+            });
+        } else {
+            sort_projects(&mut dataset.rows, sort);
+        }
+    }
     let total = dataset.rows.len();
     let pages = total.div_ceil(PAGE_SIZE).max(1);
     let page = page.min(pages);
-    let rows: Vec<_> = dataset
+    let mut rows: Vec<_> = dataset
         .rows
         .into_iter()
         .skip((page - 1) * PAGE_SIZE)
         .take(PAGE_SIZE)
         .collect();
+    if view == View::Projects
+        && !filter_assessment
+        && !sort_assessment
+        && query.assessment != Some(false)
+    {
+        dataset.limited |= findings::project_assessments(store, &mut rows, &projects, now, scoped)
+            .await
+            .map_err(stored)?;
+    }
     let filters: Vec<_> = view
         .filters()
         .iter()
@@ -951,6 +1304,8 @@ pub(super) async fn view(
                         | "reopened"
                         | "active"
                         | "inactive"
+                        | "paused"
+                        | "unscheduled"
                         | "active-repositories"
                         | "active-applications"
                         | "active-infrastructure"
@@ -961,6 +1316,7 @@ pub(super) async fn view(
     Ok(Json(json!({
         "rows": rows, "total":total,"pages":pages,"page":page,
         "filters":filters, "limited": project_limit || dataset.limited,
+        "sorts": (view == View::Projects).then(|| PROJECT_SORTS.iter().map(|(value, label)| json!({"value":value, "label":label})).collect::<Vec<_>>()),
         "unassessed_projects":unassessed_projects
     })))
 }
@@ -969,6 +1325,49 @@ fn count(rows: &[Row], filter: &str) -> usize {
     rows.iter()
         .filter(|row| row.filters.contains(&filter))
         .count()
+}
+
+async fn legacy_remediation(
+    store: AdvisoryStore<'_>,
+    authorized: Option<&[i64]>,
+    scoped: bool,
+    item: &str,
+) -> ApiResult {
+    let id = |value: &str| {
+        value
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0 && id.to_string() == value)
+            .ok_or(StatusCode::BAD_REQUEST)
+    };
+    if let Some(value) = item.strip_prefix("remediation-") {
+        if scoped {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let verification = id(value)?;
+        let (target, occurrence) = store
+            .portfolio_verification_coordinates(verification)
+            .await
+            .map_err(stored)?
+            .filter(|(target, _)| authorized.is_none_or(|ids| ids.contains(target)))
+            .ok_or(StatusCode::NOT_FOUND)?;
+        return Ok(Json(
+            json!({"target":target, "occurrence":occurrence, "verification":verification}),
+        ));
+    }
+    let occurrence = item
+        .strip_prefix("verified-occurrence-")
+        .ok_or(StatusCode::BAD_REQUEST)
+        .and_then(id)?;
+    let (target, _) = store
+        .portfolio_finding_source(occurrence, true)
+        .await
+        .map_err(stored)?
+        .filter(|(target, _)| authorized.is_none_or(|ids| ids.contains(target)))
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(
+        json!({"target":target, "finding":format!("occurrence-{occurrence}")}),
+    ))
 }
 
 #[cfg(test)]
@@ -1019,7 +1418,6 @@ mod tests {
                 .await?;
             ids.push(target);
         }
-        let projects = store.portfolio_projects(Some(&ids)).await?;
         let cache = TechnologyProjections::default();
         let aggregate = overview_technologies(store, &ids, &cache).await?;
         let pinned: Vec<_> = cache
@@ -1050,22 +1448,16 @@ mod tests {
             .await?;
         assert_eq!(fetched, 2);
         let warm = overview_technologies(store, &ids, &cache).await?;
-        assert!(aggregate.identified.keys().eq(warm.identified.keys()));
+        assert!(aggregate.identified.eq(&warm.identified));
         assert_eq!(aggregate.limited, warm.limited);
-        let dataset = technologies(store, &ids).await?.into_dataset(&projects);
-        assert_eq!(aggregate.limited, dataset.limited);
-        let rows = dataset.rows;
-        for category in ["language", "framework", "technology", "package"] {
-            assert_eq!(aggregate.count(category), count(&rows, category));
-        }
-        assert_eq!(count(&rows, "package"), 2);
-        for (version, expected) in [("1.0.0", &ids[..]), ("2.0.0", &ids[..1])] {
-            let id = format!("package:pkg:nuget/fixture.lib@{version}");
-            assert_eq!(
-                rows.iter().find(|record| record.id == id).unwrap().details["projects"],
-                json!(expected)
-            );
-        }
+        let grouped = technology_detail::read(store, &ids, None, false).await?;
+        assert_eq!(aggregate.counts(), grouped.counts.counts());
+        let package = &grouped.groups["package:pkg:nuget/fixture.lib"];
+        assert_eq!(package.projects.keys().copied().collect::<Vec<_>>(), ids);
+        assert_eq!(
+            package.versions.iter().collect::<Vec<_>>(),
+            &["1.0.0", "2.0.0"]
+        );
         let empty = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}"#;
         backing
             .import_inventory(
@@ -1129,20 +1521,28 @@ mod tests {
             date: 10,
             observation: Some(4),
             refreshed_at: Some(11),
-            enabled: Some(true),
-            next_due_at: Some(13),
-            interval_seconds: Some(300),
-            last_succeeded_at: Some(12),
-            failures: Some(2),
+            component_count: None,
+            schedule: crate::store::schedule::ScheduleFacts {
+                enabled: Some(true),
+                next_due_at: Some(13),
+                interval_seconds: Some(300),
+                last_succeeded_at: Some(12),
+                last_failed_at: Some(14),
+                consecutive_failures: Some(2),
+                ..Default::default()
+            },
         };
 
         let projects = [project];
-        let owner = &project_rows(&projects, 50, false)[0];
+        let owner = &project_rows(&projects, 50, false, &Config::default())[0];
         assert_eq!(owner.details["owner"], "private-owner");
         assert!(owner.filters.contains(&"active"));
         assert!(owner.filters.contains(&"attention"));
+        assert_eq!(owner.details["issues"][0]["code"], "last_run_failed");
+        assert_eq!(owner.details["last_failure"], date(14).unwrap());
+        assert_eq!(owner.details["consecutive_failures"], 2);
 
-        let auditor = &project_rows(&projects, 50, true)[0];
+        let auditor = &project_rows(&projects, 50, true, &Config::default())[0];
         assert_eq!(auditor.title, "catalog");
         assert_eq!(auditor.status, "Inventory available");
         assert_eq!(auditor.details, json!({"observation":4,"attention":null}));

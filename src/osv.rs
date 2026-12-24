@@ -11,7 +11,9 @@ use packageurl::PackageUrl;
 use serde::{Deserialize, Serialize};
 
 use crate::input::is_visible_ascii;
-use crate::providers::{Advisory, AdvisoryProvider, AdvisorySeverity, Finding, ScanReport};
+use crate::providers::{
+    Advisory, AdvisoryProvider, AdvisorySeverity, Finding, ScanReport, advisory_summary,
+};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
 const QUERY_BATCH_URL: &str = "https://api.osv.dev/v1/querybatch";
@@ -26,12 +28,15 @@ const MAX_FINDINGS: usize = 20_000;
 const MAX_ESTIMATED_FINDING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SCAN_DURATION: Duration = Duration::from_secs(300);
 const MAX_ADVISORY_LOOKUPS: usize = 128;
+const MAX_REVIEWED_ADVISORY_LOOKUPS: usize = 512;
+const MAX_REVIEWED_ADVISORY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONCURRENT_LOOKUPS: usize = 8;
 const MAX_ENRICHMENT_DURATION: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 struct AdvisoryDocument {
     id: String,
+    summary: Option<serde_json::Value>,
     modified: String,
     published: Option<String>,
     withdrawn: Option<String>,
@@ -288,34 +293,60 @@ impl AdvisoryProvider for Osv {
     /// The requests send advisory IDs only. Match and metadata revisions are
     /// recorded independently because OSV serves them through separate endpoints.
     async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>> {
-        let ids = findings
-            .iter()
-            .map(|finding| finding.id.as_str())
-            .collect::<BTreeSet<_>>();
-        ensure!(
-            ids.len() <= MAX_ADVISORY_LOOKUPS,
-            "OSV enrichment exceeds {MAX_ADVISORY_LOOKUPS} distinct advisory IDs"
-        );
-        ensure!(
-            ids.iter().all(|id| valid_advisory_id(id)),
-            "OSV enrichment received an invalid advisory ID"
-        );
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let client = client()?;
-        let requests = stream::iter(ids)
-            .map(|id| fetch_advisory(&client, id))
-            .buffer_unordered(MAX_CONCURRENT_LOOKUPS);
-        tokio::time::timeout(MAX_ENRICHMENT_DURATION, async {
-            let mut advisories: Vec<Advisory> = requests.try_collect().await?;
-            advisories.sort_unstable_by(|left, right| left.id.cmp(&right.id));
-            Ok(advisories)
-        })
-        .await
-        .context("OSV advisory enrichment exceeded the two-minute deadline")?
+        enrich_advisories(findings, MAX_ADVISORY_LOOKUPS, None).await
     }
+
+    async fn enrich_reviewed(&self, findings: &[Finding]) -> Result<Vec<Advisory>> {
+        enrich_advisories(
+            findings,
+            MAX_REVIEWED_ADVISORY_LOOKUPS,
+            Some(MAX_REVIEWED_ADVISORY_BYTES),
+        )
+        .await
+    }
+}
+
+async fn enrich_advisories(
+    findings: &[Finding],
+    limit: usize,
+    aggregate_byte_limit: Option<usize>,
+) -> Result<Vec<Advisory>> {
+    let ids: BTreeSet<_> = findings.iter().map(|finding| finding.id.as_str()).collect();
+    ensure!(
+        ids.len() <= limit,
+        "OSV enrichment exceeds {limit} distinct advisory IDs"
+    );
+    ensure!(
+        ids.iter().all(|id| valid_advisory_id(id)),
+        "OSV enrichment received an invalid advisory ID"
+    );
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let client = client()?;
+    let requests = stream::iter(ids)
+        .map(|id| fetch_advisory(&client, id))
+        .buffer_unordered(MAX_CONCURRENT_LOOKUPS);
+    tokio::time::timeout(MAX_ENRICHMENT_DURATION, async {
+        futures_util::pin_mut!(requests);
+        let mut advisories = Vec::new();
+        let mut bytes = 0_usize;
+        while let Some(advisory) = requests.try_next().await? {
+            if let Some(limit) = aggregate_byte_limit {
+                bytes += serde_json::to_vec(&advisory)?.len();
+                ensure!(
+                    bytes <= limit,
+                    "reviewed OSV advisory metadata exceeds {limit} bytes"
+                );
+            }
+            advisories.push(advisory);
+        }
+        advisories.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+        Ok(advisories)
+    })
+    .await
+    .context("OSV advisory enrichment exceeded the two-minute deadline")?
 }
 
 fn client() -> Result<reqwest::Client> {
@@ -625,6 +656,12 @@ fn parse_advisory(requested_id: &str, body: &[u8]) -> Result<(Advisory, Vec<Affe
     Ok((
         Advisory {
             id: document.id,
+            summary: document
+                .summary
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .and_then(advisory_summary)
+                .map(str::to_owned),
             aliases,
             modified: document.modified,
             published: document.published,
@@ -1029,11 +1066,12 @@ mod tests {
     }
 
     #[test]
-    fn extracts_only_top_level_aliases_and_supported_severity() -> Result<()> {
+    fn extracts_advisory_summary_aliases_and_supported_severity() -> Result<()> {
         let vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N";
         let record = serde_json::to_vec(&serde_json::json!({
             "id": "TEST-1",
             "modified": "2026-07-02T00:00:00Z",
+            "summary": "  Publisher advisory for café package  ",
             "withdrawn": "2026-07-01T00:00:00Z",
             "aliases": ["GHSA-1234-abcd-5678", "CVE-2026-1000", "CVE-2026-1000", "TEST-1"],
             "severity": [
@@ -1046,6 +1084,10 @@ mod tests {
             "details": "text that is outside the selected fields"
         }))?;
         let advisory = enriched_advisory("TEST-1", &record)?;
+        assert_eq!(
+            advisory.summary.as_deref(),
+            Some("Publisher advisory for café package")
+        );
         assert!(advisory.published_fixes.is_empty());
         assert_eq!(advisory.modified, "2026-07-02T00:00:00Z");
         assert_eq!(advisory.withdrawn.as_deref(), Some("2026-07-01T00:00:00Z"));
@@ -1055,6 +1097,16 @@ mod tests {
         assert_eq!(advisory.severity[0].score, Some(6.1));
         assert_eq!(advisory.severity[1].score, None);
         assert_eq!(advisory.severity[2].score, None);
+        let mut invalid = serde_json::from_slice::<serde_json::Value>(&record)?;
+        for summary in [
+            serde_json::json!(512),
+            serde_json::json!("Line\nBreak"),
+            serde_json::json!("a".repeat(crate::providers::MAX_ADVISORY_SUMMARY_BYTES + 1)),
+        ] {
+            invalid["summary"] = summary;
+            let advisory = enriched_advisory("TEST-1", &serde_json::to_vec(&invalid)?)?;
+            assert!(advisory.summary.is_none());
+        }
         Ok(())
     }
 

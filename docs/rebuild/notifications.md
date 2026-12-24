@@ -22,11 +22,19 @@ allowed_host = "notifications.example.org"
 
 Use `provider = "teams"` for an approved Teams Workflows webhook that accepts
 an Adaptive Card. Specify its actual workflow hostname in `allowed_host`.
+For Slack and Teams, set `dashboard_base_url` on the destination when its
+audience is approved to receive authenticated record links. Use an HTTPS root
+URL or a loopback HTTP URL for a local test. The dashboard verifies each
+recipient’s access to the linked project.
 Keep each configured destination ID attached to one logical recipient when
 rotating credentials. The worker accepts HTTPS on port 443, matches the
 configured hostname exactly, and disables redirects.
 [Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) ·
 [Teams Workflows webhooks](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)
+
+Set the Slack app avatar in **Basic Information → Display Information** using
+the [Infinri ram](../../dashboard/infinri-ram.png). Incoming webhooks inherit the
+app's icon. [Slack app display settings](https://docs.slack.dev/surfaces/app-home/#using-the-about-tab)
 
 ```sh
 ase --config ase.toml notify enqueue --evaluation 42 --destination security --destination audit

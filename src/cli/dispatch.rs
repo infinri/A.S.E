@@ -75,6 +75,11 @@ fn check_consent(command: &Command) -> Result<()> {
         }
         Command::Scan(ScanArgs {
             provider: ScanProvider::Grype,
+            approved_selectors: Some(_),
+            ..
+        }) => bail!("--approved-selectors applies to OSV matching"),
+        Command::Scan(ScanArgs {
+            provider: ScanProvider::Grype,
             trusted_provider_data: false,
             ..
         }) => {
@@ -110,6 +115,11 @@ fn check_consent(command: &Command) -> Result<()> {
             require_grype_check: true,
             ..
         }) => bail!("--require-grype-check applies to OSV remediation"),
+        Command::Evaluate(EvaluateArgs {
+            provider: ScanProvider::Grype,
+            osv_only: true,
+            ..
+        }) => bail!("--osv-only applies to OSV assessment"),
         Command::Evaluate(EvaluateArgs {
             provider: ScanProvider::Osv,
             allow_advisory_lookup: false,
@@ -660,8 +670,22 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
             provider: ScanProvider::Grype,
             ..
         }) => print_json(&grype_remediation::evaluate_scan(store, target, None).await?),
-        Command::Evaluate(EvaluateArgs { target, .. }) => print_json(
-            &evaluation::evaluate(store, target, &Osv, None, &config.business_risk, None).await?,
+        Command::Evaluate(EvaluateArgs {
+            target,
+            osv_only,
+            scan,
+            ..
+        }) => print_json(
+            &evaluation::evaluate_with_sources(
+                store,
+                target,
+                &Osv,
+                None,
+                &config.business_risk,
+                scan,
+                !osv_only,
+            )
+            .await?,
         ),
         Command::Lifecycle(LifecycleArgs {
             target,
@@ -693,9 +717,14 @@ async fn run_advisory(command: Command, store: AdvisoryStore<'_>, config: &Confi
         Command::Scan(ScanArgs {
             target,
             provider: ScanProvider::Osv,
+            approved_selectors,
             ..
         }) => {
-            let outcome = scan::match_osv(store, target, &Osv, None).await?;
+            let approved = approved_selectors
+                .as_deref()
+                .map(scan::ApprovedSelectors::read)
+                .transpose()?;
+            let outcome = scan::match_osv_selected(store, target, &Osv, None, approved).await?;
             match outcome.scan_id {
                 Some(id) => {
                     print_json(&serde_json::json!({"scan_id": id, "report": outcome.report}))

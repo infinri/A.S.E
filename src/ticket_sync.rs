@@ -182,9 +182,14 @@ impl State {
                 let priority = item["priority"].as_str().context("missing priority")?;
                 let advisory = safe(&row["advisory_id"])?;
                 let purl = safe(&row["purl"])?;
-                let title = format!("[ASE {priority}] {advisory}: {purl}");
+                let title = format!("[A.S.E. {priority}] {advisory} · {purl}");
+                let action = if priority == "P0" {
+                    "Investigate immediately and verify the recorded policy evidence before choosing a remediation."
+                } else {
+                    "Review the recorded policy evidence and plan the appropriate remediation."
+                };
                 let body = format!(
-                    "Advisory {advisory}\nPackage `{purl}`\nASE occurrence {}\nEvaluation {}",
+                    "Advisory {advisory}\nPackage `{purl}`\nAction priority {priority}\nOccurrence {}\nAssessment {}\n\n{action}\n\nA.S.E. by Infinri",
                     row["id"], row["last_match_evaluation_id"]
                 );
                 let claim = sqlx::query("INSERT OR IGNORE INTO tickets(binding) VALUES (?)")
@@ -198,7 +203,7 @@ impl State {
                     tracker
                         .create(
                             http,
-                            &title[..title.len().min(220)],
+                            &title[..title.floor_char_boundary(220)],
                             &body,
                             marker,
                             priority == "P0",

@@ -136,24 +136,21 @@ def capture(binary, output, baseline, dashboard, with_history=True):
         payload, = received
         if not baseline:
             blocks = payload["blocks"]
-            assert [block["type"] for block in blocks] == [
-                "header", "section", "section", "section", "section", "section", "section", "context"
-            ]
-            assert blocks[0]["text"]["text"] == "Security update: Storefront"
-            assert blocks[1]["text"]["text"] == "🔴 *Prompt technical review recommended*"
-            assert "*Security findings (matches)*\n🔴 6 critical · 🟠 3 high · 🟡 1 medium · 🔵 1 low" in blocks[2]["text"]["text"]
-            change = blocks[3]["text"]["text"]
-            assert change.startswith("*What changed*")
+            assert blocks[0]["text"]["text"] == "Vulnerability assessment summary"
+            sections = [block["text"]["text"] for block in blocks if block["type"] == "section"]
+            assert "*Storefront*" in sections
+            assert "*Security findings (matches)*\n6 critical · 3 high · 1 medium · 1 low" in sections
+            change = next(section for section in sections if section.startswith("*What changed*"))
             if with_history:
                 assert "8 newly detected security advisories · 2 previously reported advisories still present" in change
             else:
                 assert "First comparable assessment for this project." in change
-            assert "5 critical security advisories across 4 identified software packages." in blocks[4]["text"]["text"]
-            assert blocks[5]["text"]["text"] == (
+            assert "*What needs attention*\n5 critical security advisories across 4 identified software packages." in sections
+            assert (
                 "*Recommended action*\nConfirm whether the affected software is used in production and have your technology team review applicable updates."
-            )
+            ) in sections
             links = {label: parse_qs(urlsplit(url).query)
-                     for url, label in re.findall(r"<([^<>|]+)\|([^<>|]+)>", blocks[6]["text"]["text"])}
+                     for url, label in re.findall(r"<([^<>|]+)\|([^<>|]+)>", "\n".join(sections))}
             exact = parse_qs(urlsplit(dashboard).query) | {"target": ["1"], "evaluation": [str(evaluation)]}
             assert links == {
                 "Review critical findings": exact | {"critical": ["1"], "review": ["1"]},
@@ -161,6 +158,7 @@ def capture(binary, output, baseline, dashboard, with_history=True):
             }
             fallback = payload["text"]
             assert all(label in fallback for label in links)
+            assert payload["unfurl_links"] is False and payload["unfurl_media"] is False
             assert "Production exposure requires deployment evidence." in fallback
             assert all(label not in json.dumps(payload) for label in ("Evaluation #", "Scan #"))
             for technical_detail in ("vendor/", "composer.lock", "CVE-", "Reported fix"):

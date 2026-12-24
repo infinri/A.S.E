@@ -20,8 +20,8 @@ assert(ASE_API_TOKEN && ASE_FIXTURE_PROJECT && ASE_FIXTURE_OPERATOR_PASSWORD && 
 const monitoring = ["projects", "technologies", "vulnerabilities", "evidence", "remediation", "activity"];
 const system = ["configuration", "integrations", "notifications", "health"];
 const systemHeading = {
-  configuration: "Runtime settings",
-  integrations: "Repository monitoring",
+  configuration: "Configuration readiness",
+  integrations: "Source control",
   notifications: "Delivery queue",
   health: "Service checks",
 };
@@ -60,7 +60,7 @@ async function portfolio(page, action) {
   await action();
   assert.equal((await response).status(), 200);
   await page.locator("#portfolioData").waitFor();
-  await page.locator("#portfolioSearch").waitFor();
+  await page.locator('#portfolioSearch, #portfolioFilters input[name="q"]').waitFor();
 }
 
 async function fitsViewport(page) {
@@ -71,27 +71,114 @@ async function fitsViewport(page) {
 async function verifyMetrics(page, request) {
   const overview = await api(request, "portfolio/overview", ASE_API_TOKEN);
   assert.equal(overview.status(), 200);
-  const { counts } = await overview.json();
-  const cards = await page.locator("#overviewContent [data-stat]").evaluateAll(items => items.map(item => ({
+  const { counts, attention_projects: attention, risk, changes } = await overview.json();
+  const historical = page.locator("#overviewContent details").filter({
+    has: page.locator('[data-stat="historical_critical"]'),
+  });
+  await historical.locator("summary").waitFor();
+  assert.equal(await historical.locator('[data-stat="historical_critical"]').isVisible(), false);
+  await historical.locator("summary").click();
+  const metrics = await page.locator("#overviewContent a[data-stat]").evaluateAll(items => items.map(item => ({
     key: item.dataset.stat,
     value: item.querySelector(".metric-value").textContent,
     href: item.getAttribute("href"),
   })));
-  assert(cards.length >= 20);
+  const keys = metrics.map(metric => metric.key);
+  assert.equal(new Set(keys).size, keys.length, "overview links repeat a metric");
+  for (const key of ["projects", "active_projects", "remediations", "languages", "frameworks", "technologies", "packages"]) {
+    assert(keys.includes(key), `missing overview metric ${key}`);
+  }
   for (const period of ["current", "historical"]) {
     for (const severity of ["critical", "high", "medium", "low", "negligible", "unknown"]) {
-      assert(cards.some(card => card.key === period + "_" + severity));
+      assert(keys.includes(period + "_" + severity));
     }
   }
-  for (const card of cards) {
-    assert(Object.hasOwn(counts, card.key), card.key);
-    assert.equal(Number(card.value.replace(/[^0-9]/g, "")), counts[card.key], card.key);
-    const [view, search] = card.href.slice(1).split("?");
-    assert(monitoring.includes(view), card.href);
+  for (const metric of metrics.filter(item => Object.hasOwn(counts, item.key))) {
+    assert.equal(Number(metric.value.replace(/[^0-9]/g, "")), counts[metric.key], metric.key);
+    const [view, search] = metric.href.slice(1).split("?");
+    assert(monitoring.includes(view), metric.href);
     const result = await api(request, "portfolio/" + view + (search ? "?" + search : ""), ASE_API_TOKEN);
-    assert.equal(result.status(), 200, card.href);
+    assert.equal(result.status(), 200, metric.href);
     const records = (await result.json()).total;
-    assert.equal(records, counts[card.key], `${card.key} links to a different count`);
+    assert.equal(records, counts[metric.key], `${metric.key} links to a different count`);
+  }
+  await historical.locator("summary").click();
+
+  const summary = page.getByRole("region", { name: "Security and monitoring summary", exact: true });
+  for (const [filter, count] of [["active", counts.active_projects], ["attention", counts.attention_projects],
+    ["current-critical", counts.current_critical], ["verified", counts.remediations]]) {
+    assert.equal(await summary.locator(`a[href$="?filter=${filter}"] .metric-value`).innerText(), count.toLocaleString());
+  }
+
+  const projectResponse = await api(request, "portfolio/projects", ASE_API_TOKEN);
+  assert.equal(projectResponse.status(), 200);
+  const projectReport = await projectResponse.json();
+  assert.equal(projectReport.total, counts.projects);
+  const projectRows = projectReport.rows.slice();
+  for (let page = 2; page <= projectReport.pages; page++) {
+    const next = await api(request, "portfolio/projects?page=" + page, ASE_API_TOKEN);
+    assert.equal(next.status(), 200);
+    projectRows.push(...(await next.json()).rows);
+  }
+  const perProject = new Set(projectRows.map(row => row.target_id));
+  assert.equal(perProject.size, counts.projects);
+  assert.equal(projectRows.filter(row => row.details.monitoring_configuration === "scheduled").length, counts.active_projects);
+  for (const [key, total] of [
+    ["critical", counts.current_critical], ["high", counts.current_high],
+    ["p0", risk.p0], ["p1", risk.p1], ["confirmed_deployment", risk.confirmed_deployment],
+  ]) {
+    const recorded = projectRows.reduce((sum, row) => sum + (row.details.assessment[key] ?? 0), 0);
+    assert.equal(recorded, total, key + " project counts differ from the Overview");
+  }
+
+  const affected = await api(request, "portfolio/projects?filter=attention", ASE_API_TOKEN);
+  assert.equal(affected.status(), 200);
+  assert.equal((await affected.json()).total, counts.attention_projects);
+  const attentionPanel = page.locator("#overviewContent .attention-panel");
+  for (const project of attention) {
+    const item = attentionPanel.getByRole("listitem").filter({ hasText: project.title });
+    const text = await item.innerText();
+    const issues = project.issues?.length ? project.issues : [project];
+    for (const issue of issues) {
+      assert(text.includes(issue.reason) && text.includes(issue.action));
+    }
+    const action = item.getByRole("link", { name: "Open project: " + project.title, exact: true });
+    const params = new URLSearchParams({ target: project.target_id });
+    if (issues[0].check) params.set("check", issues[0].check);
+    assert.equal(await action.getAttribute("href"), "#projects?" + params);
+  }
+
+  const riskPanel = page.locator("#overviewContent section").filter({
+    has: page.getByRole("heading", { name: "Risk priorities", exact: true }),
+  });
+  for (const [key, filter, label] of [["p0", "priority-p0", "Highest priority (P0)"],
+    ["p1", "priority-p1", "High priority (P1)"],
+    ["confirmed_deployment", "deployment-confirmed", "Confirmed deployment matches"]]) {
+    const result = await api(request, "portfolio/vulnerabilities?filter=" + filter, ASE_API_TOKEN);
+    assert.equal(result.status(), 200);
+    assert.equal((await result.json()).total, risk[key]);
+    const metric = riskPanel.locator(".overview-stat").filter({ hasText: label });
+    const known = key === "confirmed_deployment" ? risk.deployment_status !== "not_assessed" :
+      risk.priority_assessed > 0;
+    assert.equal(await metric.locator(".metric-value").innerText(), known ? risk[key].toLocaleString() : "Unknown");
+    assert.equal(await metric.getAttribute("href"), known ? "#vulnerabilities?filter=" + filter : null);
+  }
+  const production = riskPanel.locator(".overview-stat").filter({ hasText: "Confirmed production exposure" });
+  assert.equal(await production.locator(".metric-value").innerText(), risk.production_exposure?.toLocaleString() ?? "Unknown");
+
+  const trend = page.getByRole("group", { name: "Security change period", exact: true });
+  for (const range of [30, 90, 7]) {
+    const control = trend.getByRole("button", { name: range + " days", exact: true });
+    await control.click();
+    assert.equal(await control.getAttribute("aria-pressed"), "true");
+    const days = changes.days.slice(-range);
+    for (const key of ["new", "changed", "reopened", "verified_resolved"]) {
+      const values = days.map(day => day[key]);
+      const expected = values.some(value => value === null) ? "Unknown" :
+        values.reduce((sum, value) => sum + value, 0).toLocaleString();
+      assert.equal(await page.locator(`.trend-row[data-series="${key}"] .metric-value`).innerText(), expected);
+    }
+    assert.equal(await page.locator(".trend-values tbody tr").count(), days.length);
   }
 }
 
@@ -141,7 +228,7 @@ async function verifyManagedCredential(page, request) {
 }
 
 async function verifyIntegrationControls(page, request) {
-  const enroll = page.locator("#systemRepositoryForm");
+  const enroll = page.locator("#projectRegistration");
   for (const [provider, repository] of [
     ["github", "ase-fixture/storefront"],
     ["gitlab", "ase-fixture/backend/storefront"],
@@ -149,39 +236,64 @@ async function verifyIntegrationControls(page, request) {
     ["azure", "ase-fixture/apps/storefront"],
   ]) {
     const name = "Acceptance " + provider;
-    await enroll.locator('[name="provider"]').selectOption(provider);
-    await enroll.locator('[name="repository"]').fill(repository);
+    await openPage(page, "integrations");
+    await page.locator('.integration-card[href="#integrations?provider=' + provider + '"]').click();
+    await page.getByRole("link", { name: "Register repository", exact: true }).click();
+    await enroll.waitFor();
+    assert.equal(await enroll.locator('[name="provider"]').inputValue(), provider);
+    await enroll.locator('[name="source"]').fill(repository);
     await enroll.locator('[name="name"]').fill(name);
-    await enroll.getByRole("button", { name: "Register repository" }).click();
-    // The linked project is rendered only after registration has been committed.
-    const link = page.getByRole("link", { name: "Manage monitoring", exact: true });
-    await link.waitFor();
+    await enroll.getByRole("button", { name: "Register project", exact: true }).click();
+    await enroll.waitFor({state:"hidden"});
     const response = await api(request, "targets", ASE_API_TOKEN);
     assert.equal(response.status(), 200);
     const registered = (await response.json()).find(row => row.name === name);
     assert(registered);
-    assert.equal(new URL(await link.getAttribute("href"), origin).hash, "#projects?target=" + registered.id);
+    await page.waitForURL(url => new URLSearchParams(url.hash.split("?")[1]).get("target") === String(registered.id));
   }
   await openPage(page, "notifications");
   const routes = page.locator("#notificationRoutes");
-  await routes.locator("summary").click();
-  await routes.locator('[name="owner"]').fill("commerce");
-  await routes.locator('[name="p1"]').selectOption("fixture-browser-form");
+  const projects = await (await api(request, "targets", ASE_API_TOKEN)).json();
+  const owner = projects.find(row => String(row.id) === target).owner;
+  assert(owner, "the delivery fixture needs an assigned project owner");
+  await routes.getByLabel("Project owner").selectOption(owner);
+  await routes.getByRole("checkbox", {name:"P0 and P1 for fixture-browser-form", exact:true}).check();
   await routes.getByRole("button", { name: "Save route", exact: true }).click();
   await page.getByText("Profile saved.", { exact: false }).waitFor();
   const profile = await (await api(request, "profile", ASE_API_TOKEN)).json();
-  assert(profile.routes.commerce.p1.includes("fixture-browser-form"));
-  await page.locator("#deliveryTarget").selectOption(target);
-  const delivery = page.locator("#deliveryPanel");
+  assert(profile.routes[owner].p1.includes("fixture-browser-form"));
+  const filters = page.locator(".delivery-filters");
+  await filters.locator('[name="target"]').selectOption(target);
+  await filters.locator('[name="destination"]').fill("fixture-browser-form");
+  await filters.locator('[name="delivery_state"]').selectOption("pending");
+  await filters.getByRole("button", {name:"Apply filters"}).click();
+  await page.getByRole("link", {name:/^Queue latest assessment for /}).click();
+  const delivery = page.locator(".panel").filter({has:page.getByRole("heading", {name:"Latest assessment deliveries"})});
   await delivery.getByLabel("Notification destination").selectOption("fixture-browser-form");
+  page.once("dialog", dialog => dialog.accept());
   await delivery.getByRole("button", { name: "Queue notification", exact: true }).click();
-  await delivery.getByRole("cell", { name: "fixture-browser-form", exact: true }).waitFor();
+  await delivery.getByRole("link", { name: "fixture-browser-form", exact: true }).waitFor();
   await page.getByText("Notification queued.", { exact: true }).waitFor();
-  const scopedActivity = await api(request, "portfolio/activity?filter=notification&target=" + target, ASE_API_TOKEN);
+  await page.getByRole("link", {name:"Back to delivery history"}).click();
+  const history = page.getByRole("region", {name:"Delivery history results"});
+  await history.getByRole("link", {name:"fixture-browser-form", exact:true}).first().click();
+  await page.getByRole("heading", {name:"Notification to fixture-browser-form", exact:true}).waitFor();
+  await page.getByRole("link", {name:"Open assessment", exact:true}).waitFor();
+  assert.equal(await history.count(), 0);
+  await page.getByRole("link", {name:"Back to delivery history"}).click();
+  await history.waitFor();
+  assert.equal(await filters.locator('[name="delivery_state"]').inputValue(), "pending");
+  const scopedActivity = await api(request, "portfolio/activity?filter=notification&delivery_state=pending&destination=fixture-browser-form&target=" + target, ASE_API_TOKEN);
   assert.equal(scopedActivity.status(), 200);
   const { rows } = await scopedActivity.json();
   assert(rows.some(row => row.title === "Notification to fixture-browser-form"));
-  assert(rows.every(row => String(row.target_id) === target));
+  assert(rows.every(row => String(row.target_id) === target && row.details.state === "pending"));
+  const detail = await api(request, "portfolio/activity/detail/" + rows[0].id, ASE_API_TOKEN);
+  assert.equal(detail.status(), 200);
+  const record = await detail.json();
+  assert.equal(record.details.attempts, 0);
+  assert(Number.isInteger(record.details.queued_at));
+  assert.equal((await api(request, "portfolio/activity/detail/" + rows[0].id, ASE_FIXTURE_PROJECT)).status(), 403);
   const restrictedActivity = await api(request, "portfolio/activity?filter=notification&target=" + target, ASE_FIXTURE_PROJECT);
   assert.equal(restrictedActivity.status(), 200);
   assert.equal((await restrictedActivity.json()).total, 0);
@@ -205,13 +317,14 @@ async function main() {
 
     await portfolio(page, () => page.locator('#overviewContent a[data-stat="current_critical"]').click());
     assert.match(page.url(), /#vulnerabilities\?.*filter=current-critical/);
-    assert.equal(await page.locator("#portfolioFilter").inputValue(), "current-critical");
+    assert.equal(await page.locator("#portfolioFilter").inputValue(), "current");
+    assert.equal(await page.locator("#vulnerability-severity").inputValue(), "critical");
     await page.goBack();
     await page.locator('#overviewContent a[data-stat="projects"]').waitFor();
 
     for (const [index, section] of monitoring.entries()) {
       await portfolio(page, () => openPage(page, section));
-      await page.locator("#portfolioSearch").waitFor();
+      await page.locator('#portfolioSearch, #portfolioFilters input[name="q"]').waitFor();
       await fitsViewport(page);
       await capture(page, String(index + 2).padStart(2, "0") + "-" + section);
     }
@@ -232,15 +345,24 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#portfolioData .data-row-link") === null);
     await portfolio(page, () => search(title));
     await page.locator("#portfolioData .data-row-link").first().click();
-    await page.locator("#projectDetail #target").waitFor();
+    await page.locator("#projectContext #target").waitFor();
     await portfolio(page, () => page.getByRole("link", { name: "All projects", exact: true }).click());
     await page.locator(`#portfolioData .data-row-link[href="#projects?target=${target}"]`).click();
-    await page.waitForFunction(target =>
-      location.hash === "#projects?target=" + target
-      && document.querySelector("#projectDetail:not([hidden]) #detail h2"), target);
-    await page.locator("#projectDetail #target").waitFor();
+    const projectSummary = await (await api(external, "portfolio/projects?target=" + target, ASE_API_TOKEN)).json();
+    await page.waitForFunction(target => location.hash === "#projects?target=" + target, target);
+    await page.getByRole("heading", { level: 1, name: projectSummary.rows[0].title, exact: true }).waitFor();
+    await page.locator("#projectContext #target").waitFor();
+    await page.getByRole("heading", { name: "Security posture", exact: true }).waitFor();
     await capture(page, "12-project-detail");
-
+    await page.locator("#projectNav").getByRole("link", { name: "Vulnerabilities", exact: true }).click();
+    await page.getByRole("heading", { name: "Tracked findings", exact: true }).waitFor();
+    const viewFinding = page.getByRole("button", { name: /^View finding/ }).first();
+    await viewFinding.click();
+    const investigation = page.getByRole("dialog");
+    await investigation.waitFor();
+    await investigation.getByRole("button", { name: "Close finding", exact: true }).click();
+    await investigation.waitFor({ state: "hidden" });
+    await page.locator("#projectNav").getByRole("link", { name: "Monitoring", exact: true }).click();
     await page.getByText("Configure recurring schedule", { exact: true }).click();
     const scheduleForm = page.locator("#detail .schedule");
     await scheduleForm.getByLabel("Scan inventory with offline Grype").uncheck();
@@ -261,15 +383,24 @@ async function main() {
     await page.getByRole("status").filter({ hasText: "Monitoring schedule paused." }).waitFor();
     const paused = await (await api(external, "targets/" + target + "/schedule", ASE_API_TOKEN)).json();
     assert.equal(paused.enabled, false);
+    const pausedProjects = await api(external, "portfolio/projects?filter=paused", ASE_API_TOKEN);
+    assert.equal(pausedProjects.status(), 200);
+    assert((await pausedProjects.json()).rows.some(row => row.target_id === Number(target)));
     await page.getByText("Configure recurring schedule", { exact: true }).click();
-    await scheduleForm.getByRole("button", { name: "Save and enable schedule" }).click();
-    await page.getByRole("status").filter({ hasText: "Monitoring schedule saved." }).waitFor();
+    await scheduleForm.getByRole("button", { name: "Save and resume schedule" }).click();
+    await page.getByRole("status").filter({ hasText: "Monitoring schedule resumed." }).waitFor();
 
     await portfolio(page, () => openPage(page, "remediation"));
-    await page.locator("#portfolioData .data-row-link").first().click();
-    await page.getByRole("button", { name: "View verification history", exact: true }).click();
-    await page.getByRole("heading", { name: "Verification history", exact: true }).waitFor();
-    await page.getByRole("columnheader", { name: "Verification scan", exact: true }).waitFor();
+    const remediation = await (await api(external, "portfolio/remediation", ASE_API_TOKEN)).json();
+    const verification = remediation.rows.find(row => row.details.remediation);
+    assert(verification, "fixture requires at least one verification record");
+    const tab = verification.details.reopened_evaluation ? "Reopened Findings" : "Verified Resolutions";
+    await portfolio(page, () => page.getByRole("link", { name: tab, exact: true }).click());
+    await page.locator('#portfolioData a[href*="verification=' + verification.details.remediation + '"]').click();
+    const remediationDetail = page.locator(".remediation-detail");
+    await remediationDetail.getByRole("heading", { name: "Verification #" + verification.details.remediation, exact: true }).waitFor();
+    await remediationDetail.getByText("Verification scan", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("region", { name: tab, exact: true }).count(), 0);
 
     for (const [index, section] of system.entries()) {
       await openPage(page, section);
@@ -278,10 +409,14 @@ async function main() {
       await capture(page, String(index + 8).padStart(2, "0") + "-" + section);
     }
     await portfolio(page, () => openPage(page, "evidence"));
-    const archived = page.locator("#portfolioData tbody tr").filter({ hasText: "Historical" })
+    await page.getByRole("link", { name: "Inventories", exact: true }).click();
+    const evidenceResults = page.getByRole("region", { name: "Evidence results", exact: true });
+    const archived = evidenceResults.getByRole("row").filter({ hasText: "Historical inventory" })
       .filter({ hasText: "Inventory observation" }).first();
     await archived.locator(".data-row-link").click();
-    await page.getByRole("button", { name: "View recorded components" }).click();
+    await page.getByRole("link", { name: "Back to Evidence", exact: true }).waitFor();
+    assert.equal(await evidenceResults.count(), 0);
+    await page.locator("summary").filter({ hasText: /^View saved components$/ }).click();
     await page.getByRole("heading", { name: "Saved inventory components" }).waitFor();
     await capture(page, "16-historical-evidence");
     assert.deepEqual(uncaught, []);
@@ -321,14 +456,17 @@ async function main() {
         await mobile.getByRole("heading", { name: systemHeading[section], exact: true }).waitFor();
       }
       await fitsViewport(mobile);
+      await capture(mobile, "mobile-" + section);
     }
 
     if (ASE_AUDITOR_TOKEN) {
       const auditor = await browser.newPage();
       await connect(auditor, origin, "fixture-auditor", ASE_FIXTURE_AUDITOR_PASSWORD);
       await openPage(auditor, "integrations");
-      await auditor.getByRole("heading", { name: "Repository monitoring", exact: true }).waitFor();
-      assert.equal(await auditor.locator("#systemSlackForm, #systemRepositoryForm, #systemProjectCredentialForm").count(), 0);
+      await auditor.getByRole("heading", { name: "Source control", exact: true }).waitFor();
+      await auditor.locator('.integration-card[href="#integrations?provider=slack"]').click();
+      await auditor.getByRole("heading", { name: "Slack", exact: true }).waitFor();
+      assert.equal(await auditor.locator("#systemSlackForm, #systemProjectCredentialForm").count(), 0);
       assert.equal((await api(external, "profile", ASE_AUDITOR_TOKEN, { revision: "invalid", change: {
         action: "worker", trusted: true,
       } })).status(), 403);
@@ -342,7 +480,7 @@ async function main() {
       await connect(unconfigured, emptyOrigin, "fixture-operator", ASE_FIXTURE_OPERATOR_PASSWORD);
       assert.equal(await unconfigured.locator('[data-stat="projects"] .metric-value').innerText(), "0");
       await openPage(unconfigured, "integrations");
-      await unconfigured.getByRole("heading", { name: "Repository monitoring", exact: true }).waitFor();
+      await unconfigured.getByRole("heading", { name: "Source control", exact: true }).waitFor();
       await fitsViewport(unconfigured);
       await capture(unconfigured, "17-without-integrations");
       await unconfigured.close();
@@ -354,6 +492,7 @@ async function main() {
       ASE_FIXTURE_PROJECT)).status(), 403);
 
     await openPage(page, "integrations");
+    await page.locator('.integration-card[href="#integrations?provider=slack"]').click();
     const slackForm = page.locator("#systemSlackForm");
     await slackForm.getByLabel("Destination name").fill("fixture-browser-form");
     await slackForm.getByLabel("Webhook environment variable").fill("ASE_SLACK_WEBHOOK_BROWSER_FORM");
@@ -393,6 +532,15 @@ async function main() {
     await page.getByText("Page 2 of 2", { exact: true }).waitFor();
     const secondPageTitles = await page.locator("#portfolioData .data-row-link").allTextContents();
     assert(secondPageTitles.length > 0 && secondPageTitles.every(title => !firstPageTitles.includes(title)));
+    await page.getByLabel("Sort by").selectOption("name");
+    await portfolio(page, () => page.getByRole("button", { name: "Apply filters" }).click());
+    await page.getByText("Page 1 of 2", { exact: true }).waitFor();
+    const sortedFirst = await page.locator("#portfolioData .data-row-link").allTextContents();
+    await portfolio(page, () => page.getByRole("link", { name: "Next", exact: true }).click());
+    await page.getByText("Page 2 of 2", { exact: true }).waitFor();
+    const sortedTitles = sortedFirst.concat(await page.locator("#portfolioData .data-row-link").allTextContents());
+    const normalizedTitles = sortedTitles.map(title => title.toLowerCase());
+    assert.deepEqual(normalizedTitles, normalizedTitles.slice().sort(), "Project names sort before pagination");
 
     const disposable = await api(external, "targets", ASE_API_TOKEN, {
       source: "github:ase-console-fixture/purge-project", name: "Disposable purge project",
@@ -407,13 +555,26 @@ async function main() {
     assert.equal((await external.delete(purgeEndpoint, {
       headers: operator, data: { confirm: String(purgeId + 1) },
     })).status(), 422);
-    await page.goto(new URL("#projects?target=" + purgeId, origin).href);
-    await page.getByRole("heading", { name: "Disposable purge project", exact: true }).waitFor();
-    await page.locator("#detail summary").filter({ hasText: "Permanently delete project" }).click();
-    const form = page.locator("#detail .purge");
+    await portfolio(page, () => page.goto(new URL("#projects?q=Disposable+purge+project", origin).href));
+    const managementRow = page.locator("#portfolioData tbody tr").filter({ hasText: "Disposable purge project" });
+    await managementRow.getByRole("link", { name: /^Edit/ }).click();
+    await page.getByRole("heading", { level: 1, name: "Disposable purge project", exact: true }).waitFor();
+    const assignment = page.locator("#detail .assignment");
+    await assignment.locator('[name="owner"]').fill("review-qa");
+    await assignment.getByRole("button", { name: "Save owner", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "Project owner saved." }).waitFor();
+    const edited = await (await api(external, "portfolio/projects?target=" + purgeId, ASE_API_TOKEN)).json();
+    assert.equal(edited.rows[0].details.owner, "review-qa");
+    await portfolio(page, () => page.goto(new URL("#projects?q=Disposable+purge+project", origin).href));
+    await managementRow.getByRole("link", { name: /^Delete/ }).click();
+    await page.getByRole("heading", { level: 1, name: "Disposable purge project", exact: true }).waitFor();
+    const confirmation = page.getByRole("dialog", { name: "Permanently delete project", exact: true });
+    const form = confirmation.locator(".purge");
+    await form.waitFor();
+    assert.equal((await api(external, "portfolio/projects?target=" + purgeId, ASE_API_TOKEN)).status(), 200);
     await form.locator('[name="confirm"]').fill(String(purgeId + 1));
     await form.getByRole("button", { name: "Permanently delete project", exact: true }).click();
-    await page.getByRole("status").filter({ hasText: "Enter the exact project ID" }).waitFor();
+    await confirmation.getByRole("status").filter({ hasText: "Enter the exact project ID" }).waitFor();
     await form.locator('[name="confirm"]').fill(String(purgeId));
     const deletion = page.waitForResponse(response => response.url() === purgeEndpoint &&
       response.request().method() === "DELETE");

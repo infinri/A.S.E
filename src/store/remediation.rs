@@ -34,8 +34,11 @@ pub struct Remediation {
     pub id: i64,
     pub occurrence_id: i64,
     provider: String,
+    affected_purl: String,
+    advisory_id: String,
     affected_evaluation_id: i64,
     fixed_scan_id: i64,
+    fixed_observation_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     grype_check_scan_id: Option<i64>,
     advisory_modified: String,
@@ -384,30 +387,44 @@ pub(super) const MYSQL_CANDIDATE_SQL: &str = candidate_sql!(
 );
 
 macro_rules! history_sql {
-    ($projection:literal, $p1:literal, $p2:literal, $p3:literal) => {
+    ($projection:literal, $p1:literal, $p2:literal, $p3:literal, $predicate:literal, $limit:literal) => {
         concat!(
             "SELECT ",
             $projection,
             " FROM advisory_remediations AS history
          JOIN advisory_occurrences AS occurrence ON occurrence.id = history.occurrence_id
+         JOIN provider_scans AS fixed ON fixed.id = history.fixed_scan_id
          WHERE occurrence.target_id = ",
             $p1,
             " AND occurrence.id = ",
             $p2,
-            " AND history.id > ",
+            " AND history.id ",
+            $predicate,
             $p3,
-            "
-         ORDER BY history.id LIMIT 101"
+            " ORDER BY history.id LIMIT ",
+            $limit
         )
     };
 }
-const HISTORY_SQL: &str = history_sql!("history.*, occurrence.provider", "$1", "$2", "$3");
-const MYSQL_HISTORY_SQL: &str = history_sql!(
-    "history.id, history.occurrence_id, CONVERT(occurrence.provider USING utf8mb4) AS provider, history.affected_evaluation_id, history.fixed_scan_id, history.grype_check_scan_id, history.advisory_modified, history.fixed_purls, CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
-    "?",
-    "?",
-    "?"
-);
+macro_rules! remediation_history_sql {
+    (mysql, $predicate:literal, $limit:literal) => {
+        history_sql!(
+            "history.id, history.occurrence_id, CONVERT(occurrence.provider USING utf8mb4) AS provider,
+             CONVERT(occurrence.purl USING utf8mb4) AS affected_purl, CONVERT(occurrence.advisory_id USING utf8mb4) AS advisory_id,
+             history.affected_evaluation_id, history.fixed_scan_id, fixed.observation_id AS fixed_observation_id,
+             history.grype_check_scan_id, history.advisory_modified, history.fixed_purls,
+             CONCAT(LEFT(DATE_FORMAT(history.resolved_at, '%Y-%m-%dT%H:%i:%s.%f'), 23), 'Z') AS resolved_at, history.reopened_evaluation_id",
+            "?", "?", "?", $predicate, $limit
+        )
+    };
+    ($predicate:literal, $limit:literal) => {
+        history_sql!(
+            "history.*, occurrence.provider, occurrence.purl AS affected_purl, occurrence.advisory_id,
+             fixed.observation_id AS fixed_observation_id",
+            "$1", "$2", "$3", $predicate, $limit
+        )
+    };
+}
 
 macro_rules! active_sql {
     ($coordinates:literal, $p1:literal, $p2:literal, $p3:literal) => {
@@ -520,9 +537,32 @@ impl super::advisory::AdvisoryStore<'_> {
         occurrence: i64,
         after: i64,
     ) -> Result<serde_json::Value> {
-        let sql = match self {
-            Self::Mysql(_) => MYSQL_HISTORY_SQL,
-            Self::Sqlite(_) | Self::Postgres(_) => HISTORY_SQL,
+        self.remediation_history_selection(target, occurrence, after, false)
+            .await
+    }
+
+    pub async fn remediation_verification(
+        self,
+        target: i64,
+        occurrence: i64,
+        verification: i64,
+    ) -> Result<serde_json::Value> {
+        self.remediation_history_selection(target, occurrence, verification, true)
+            .await
+    }
+
+    async fn remediation_history_selection(
+        self,
+        target: i64,
+        occurrence: i64,
+        selector: i64,
+        exact: bool,
+    ) -> Result<serde_json::Value> {
+        let sql = match (self, exact) {
+            (Self::Mysql(_), false) => remediation_history_sql!(mysql, "> ", "101"),
+            (Self::Mysql(_), true) => remediation_history_sql!(mysql, "= ", "1"),
+            (Self::Sqlite(_) | Self::Postgres(_), false) => remediation_history_sql!("> ", "101"),
+            (Self::Sqlite(_) | Self::Postgres(_), true) => remediation_history_sql!("= ", "1"),
         };
         let rows = with_store!(
             self,
@@ -530,7 +570,7 @@ impl super::advisory::AdvisoryStore<'_> {
             sqlx::query_as(sql)
                 .bind(target)
                 .bind(occurrence)
-                .bind(after)
+                .bind(selector)
                 .fetch_all(&store.pool)
                 .await?
         );
@@ -683,6 +723,10 @@ macro_rules! exercise_remediation {
             }]).await?;
             let history = advisory.remediation_history(target, occurrence, 0).await?;
             let reopened = &history["remediations"][0]["reopened_evaluation_id"];
+            let portfolio = advisory.portfolio_remediations(&[target]).await?;
+            let episode = portfolio.iter().find(|record| record.id == resolved).unwrap();
+            assert_eq!(episode.reopened_evaluation, should_reopen.then_some(evaluation));
+            assert_eq!(episode.reopened_at.is_some(), should_reopen);
             assert_eq!(history["remediations"][0]["grype_check_scan_id"], checked_grype);
             let watermark: i64 = sqlx::query_scalar(concat!(
                 "SELECT COUNT(*) FROM notification_watermarks WHERE occurrence_id = ", $placeholder,

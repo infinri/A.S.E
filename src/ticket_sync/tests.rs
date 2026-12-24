@@ -67,10 +67,15 @@ async fn verified_episodes_only_apply_once() -> Result<()> {
     http.queue([json!({"number":7}), entry("open")]);
     check!("created");
     check!("unchanged");
-    assert_eq!(
-        http.requests.borrow()[0].1.as_ref().unwrap()["labels"],
-        json!(["priority: high"])
-    );
+    {
+        let requests = http.requests.borrow();
+        let issue = requests[0].1.as_ref().unwrap();
+        assert_eq!(issue["labels"], json!(["priority: high"]));
+        assert_eq!(issue["title"], "[A.S.E. P0] TEST · pkg:npm/test@1");
+        let body = issue["body"].as_str().unwrap();
+        assert!(body.contains("Investigate immediately"));
+        assert!(body.contains("A.S.E. by Infinri\n\nASE binding: binding"));
+    }
     item["occurrence"]["state"] = json!("not_observed");
     check!("unchanged");
     item["occurrence"]["remediation_status"] = json!("resolved");

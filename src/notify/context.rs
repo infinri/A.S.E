@@ -3,15 +3,13 @@ use std::collections::BTreeSet;
 use anyhow::{Context, Result};
 use packageurl::PackageUrl;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::inventory::DependencyScope;
 use crate::store::{
     advisory::AdvisoryStore,
-    notifications::{Change, DeliveryLease, Reason},
+    notifications::{Change, DeliveryLease},
 };
-
-use super::HttpProvider;
 
 const FINDINGS_LIMIT: usize = 5;
 
@@ -263,108 +261,62 @@ fn plain(value: &str) -> String {
         .collect()
 }
 
-impl HttpProvider {
-    pub(super) fn enrich_changes(
-        &self,
-        payload: &mut Value,
-        changes: &std::collections::BTreeMap<Reason, usize>,
-    ) {
-        if matches!(self, Self::Webhook) {
-            payload["finding_changes"] = json!(changes);
-        } else {
-            self.append(
-                payload,
-                &format!("\nFinding changes: {}", super::change_text(changes)),
-            );
+pub(super) fn finding_text(findings: &[FindingContext]) -> String {
+    let mut text = String::new();
+    for finding in findings {
+        let fix = finding.published_fix.as_deref().unwrap_or("unknown");
+        text.push_str(&format!(
+            "\n{} · {} · {} · published fix: {}",
+            finding.advisory, finding.package, finding.dependency_relationship, fix
+        ));
+        if let Some(scope) = finding.dependency_scope.label() {
+            text.push_str(&format!(" · {scope}"));
         }
-    }
-
-    pub(super) fn enrich(&self, payload: &mut Value, findings: &[FindingContext]) {
-        if findings.is_empty() {
-            return;
-        }
-        if matches!(self, Self::Webhook) {
-            payload["finding_sample"] = json!(findings);
-            return;
-        }
-        let mut text = String::from("\n\nFinding sample from the saved scan");
-        for finding in findings {
-            let fix = finding
-                .published_fix
-                .as_deref()
-                .unwrap_or("review advisory");
+        if let Some(decision) = &finding.decision {
             text.push_str(&format!(
-                "\n{} · {} · {} · published fix: {}",
-                finding.advisory, finding.package, finding.dependency_relationship, fix
+                "\n{} · {} · {}",
+                decision.priority.to_ascii_uppercase(),
+                decision.action,
+                decision.reason,
             ));
-            if let Some(scope) = finding.dependency_scope.label() {
-                text.push_str(&format!(" · {scope}"));
+            if let Some(rule) = &decision.matched_rule {
+                text.push_str(&format!(" · Rule: {rule}"));
             }
-            if let Some(decision) = &finding.decision {
+            if let Some(priority) = &decision.possible_higher_priority {
                 text.push_str(&format!(
-                    "\n{} · {} · {}",
-                    decision.priority.to_ascii_uppercase(),
-                    decision.action,
-                    decision.reason,
-                ));
-                if let Some(rule) = &decision.matched_rule {
-                    text.push_str(&format!(" · Rule: {rule}"));
-                }
-                if let Some(priority) = &decision.possible_higher_priority {
-                    text.push_str(&format!(
-                        " · Possible higher priority: {}",
-                        priority.to_ascii_uppercase()
-                    ));
-                }
-                if let Some(id) = decision.reachability_evidence_id {
-                    text.push_str(&format!(
-                        " · Reachability: {} · Evidence #{id}",
-                        decision.reachability_status.replace('_', " ")
-                    ));
-                }
-                if let Some(conflict) = &decision.applicability_conflict {
-                    text.push_str(&format!("\n{conflict}"));
-                }
-            }
-            if finding.provider_conflict.is_some() && finding.decision.is_none() {
-                text.push_str(&format!(
-                    "\n{}",
-                    crate::correlation::REVIEW_PROVIDER_CONFLICT
+                    " · Possible higher priority: {}",
+                    priority.to_ascii_uppercase()
                 ));
             }
-            if let Some(url) = &finding.advisory_url {
-                text.push_str(&format!(" · {url}"));
+            if let Some(id) = decision.reachability_evidence_id {
+                text.push_str(&format!(
+                    " · Reachability: {} · Evidence #{id}",
+                    decision.reachability_status.replace('_', " ")
+                ));
+            }
+            if let Some(conflict) = &decision.applicability_conflict {
+                text.push_str(&format!("\n{conflict}"));
             }
         }
-        self.append(payload, &text);
-    }
-
-    pub(super) fn append(&self, payload: &mut Value, suffix: &str) {
-        let field = match self {
-            Self::Slack => &mut payload["text"],
-            Self::Teams => &mut payload["attachments"][0]["content"]["body"][0]["text"],
-            Self::Webhook => return,
-        };
-        if let Some(base) = field.as_str() {
-            *field = json!(format!("{base}{suffix}"));
+        if finding.provider_conflict.is_some() && finding.decision.is_none() {
+            text.push_str(&format!(
+                "\n{}",
+                crate::correlation::REVIEW_PROVIDER_CONFLICT
+            ));
+        }
+        if let Some(url) = &finding.advisory_url {
+            text.push_str(&format!(" · {url}"));
         }
     }
-}
-
-pub(super) fn report_context_unavailable(provider: &HttpProvider, payload: &mut Value) {
-    if matches!(provider, HttpProvider::Webhook) {
-        payload["finding_context"] = json!("unavailable");
-    } else {
-        provider.append(
-            payload,
-            "\nFinding context unavailable. Review the saved evaluation in A.S.E.",
-        );
-    }
+    text.trim_start().to_owned()
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::store::notifications::Reason;
     use crate::store::{InventoryContext, InventoryOrigin, Store, lifecycle::EvaluationEvidence};
 
     #[tokio::test]

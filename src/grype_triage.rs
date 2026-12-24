@@ -147,6 +147,12 @@ pub(crate) struct Triage {
     pub evaluation: i64,
     pub scan: i64,
     pub observation: i64,
+    #[serde(skip)]
+    pub evaluated_at: i64,
+    #[serde(skip)]
+    pub components: usize,
+    #[serde(skip)]
+    pub ignored_matches: usize,
     pub context: Option<String>,
     pub source: Option<String>,
     pub counts: SeverityCounts,
@@ -375,6 +381,9 @@ pub(crate) async fn load(
         evaluation,
         scan: saved.scan_id,
         observation: saved.observation_id,
+        evaluated_at: saved.evaluated_at,
+        components: report.coverage.inventory_components,
+        ignored_matches: report.coverage.provider_ignored_matches,
         context: matches!(saved.context.as_str(), "declared" | "deployed").then_some(saved.context),
         source,
         counts,

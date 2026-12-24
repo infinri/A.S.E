@@ -54,6 +54,7 @@ struct App {
     customer_gateway: Option<crate::operator_gateway::CustomerGateway>,
     projects: Vec<crate::project_access::Credential>,
     requests: Semaphore,
+    service_runtime: doctor::service::Runtime,
     package_matches: package_behavior::MatchCache,
     technology_projections: portfolio::TechnologyProjections,
 }
@@ -120,6 +121,21 @@ async fn operations_health(
     Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
 ) -> Json<doctor::OperationsReport> {
     Json(doctor::inspect_operations(&config, app.database_path.as_deref()).await)
+}
+
+async fn dashboard_health(
+    State(app): State<Shared>,
+    Extension(RequestConfig { config, .. }): Extension<RequestConfig>,
+) -> Json<doctor::service::DashboardReport> {
+    Json(
+        app.service_runtime
+            .inspect(
+                &config,
+                app.database_path.as_deref(),
+                app.profile.as_deref(),
+            )
+            .await,
+    )
 }
 
 async fn profile(Extension(current): Extension<RequestConfig>) -> Json<Value> {
@@ -220,6 +236,26 @@ async fn targets(State(app): State<Shared>) -> ApiResult<Vec<crate::store::Targe
         .await
         .map(Json)
         .map_err(stored)
+}
+
+#[derive(serde::Serialize)]
+struct ListedTarget {
+    #[serde(flatten)]
+    target: crate::store::Target,
+    display_name: String,
+}
+
+async fn listed_targets(State(app): State<Shared>) -> ApiResult<Vec<ListedTarget>> {
+    let Json(targets) = targets(State(app)).await?;
+    Ok(Json(
+        targets
+            .into_iter()
+            .map(|target| ListedTarget {
+                display_name: crate::grype_triage::project_name(&target.name),
+                target,
+            })
+            .collect(),
+    ))
 }
 
 async fn register(
@@ -462,6 +498,7 @@ struct LifecyclePage {
     #[serde(default)]
     after: i64,
     report: Option<bool>,
+    limit: Option<u16>,
     occurrence: Option<i64>,
 }
 
@@ -565,7 +602,7 @@ async fn lifecycle(
         app.db.advisory(),
         target,
         after,
-        100,
+        page.limit.unwrap_or(100).clamp(1, 100),
         page.report.unwrap_or(true),
     )
     .await
@@ -927,17 +964,35 @@ async fn exceptions(
         .map_err(stored)
 }
 
+#[derive(Deserialize)]
+struct RemediationHistoryQuery {
+    after: Option<i64>,
+    verification: Option<i64>,
+}
+
 async fn history(
     State(app): State<Shared>,
     Path((target, occurrence)): Path<(i64, i64)>,
-    Query(page): Query<Page>,
+    Query(query): Query<RemediationHistoryQuery>,
 ) -> ApiResult {
-    app.db
-        .advisory()
-        .remediation_history(target, occurrence, checked_cursor(page.after)?)
-        .await
-        .map(Json)
-        .map_err(stored)
+    let store = app.db.advisory();
+    let report = if let Some(verification) = query.verification {
+        if verification <= 0 || query.after.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        store
+            .remediation_verification(target, occurrence, verification)
+            .await
+    } else {
+        store
+            .remediation_history(
+                target,
+                occurrence,
+                checked_cursor(query.after.unwrap_or_default())?,
+            )
+            .await
+    };
+    report.map(Json).map_err(stored)
 }
 
 pub async fn serve(
@@ -1029,6 +1084,7 @@ pub async fn serve(
         public_dashboard,
         projects,
         requests: Semaphore::new(8),
+        service_runtime: doctor::service::Runtime::start().await,
         package_matches: Default::default(),
         technology_projections: Default::default(),
     });
@@ -1084,10 +1140,23 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         .route("/access", get(grants))
         .route("/health", get(health))
         .route("/health/operations", get(operations_health))
+        .route("/health/dashboard", get(dashboard_health))
         .route("/portfolio/{page}", get(portfolio::view))
+        .route(
+            "/portfolio/vulnerabilities/detail",
+            get(portfolio::view_vulnerability),
+        )
+        .route(
+            "/portfolio/technologies/detail",
+            get(portfolio::view_technology),
+        )
         .route(
             "/portfolio/evidence/{kind}/{id}",
             get(portfolio::view_evidence),
+        )
+        .route(
+            "/portfolio/activity/detail/{event}",
+            get(portfolio::view_activity_detail),
         )
         .route("/audit", get(audit_events))
         .route("/exposure", get(exposure))
@@ -1116,7 +1185,7 @@ fn router(app: Shared, address: SocketAddr) -> Router {
         )
         .route(
             "/targets",
-            get(targets)
+            get(listed_targets)
                 .post(register)
                 .layer(DefaultBodyLimit::max(8192)),
         )
@@ -1219,6 +1288,42 @@ fn router(app: Shared, address: SocketAddr) -> Router {
                 (
                     [(header::CONTENT_TYPE, "image/svg+xml")],
                     include_str!("../dashboard/infinri-mark.svg"),
+                )
+            }),
+        )
+        .route(
+            "/infinri-logo-champagne.webp",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/webp")],
+                    include_bytes!("../dashboard/infinri-logo-champagne.webp").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/fonts/cinzel-variable.woff2",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "font/woff2")],
+                    include_bytes!("../dashboard/fonts/cinzel-variable.woff2").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/fonts/sourcesans3-variable.woff2",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "font/woff2")],
+                    include_bytes!("../dashboard/fonts/sourcesans3-variable.woff2").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/fonts/jetbrainsmono-variable.woff2",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "font/woff2")],
+                    include_bytes!("../dashboard/fonts/jetbrainsmono-variable.woff2").as_slice(),
                 )
             }),
         );

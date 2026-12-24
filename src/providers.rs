@@ -21,6 +21,8 @@ pub struct Finding {
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Advisory {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub aliases: Vec<String>,
     pub modified: String,
     pub published: Option<String>,
@@ -40,6 +42,15 @@ impl Advisory {
     pub(crate) fn identifies(&self, id: &str) -> bool {
         self.identifiers().any(|identifier| identifier == id)
     }
+}
+
+pub(crate) const MAX_ADVISORY_SUMMARY_BYTES: usize = 512;
+
+pub(crate) fn advisory_summary(value: &str) -> Option<&str> {
+    let value = value.trim();
+    ((1..=MAX_ADVISORY_SUMMARY_BYTES).contains(&value.len())
+        && !value.chars().any(char::is_control))
+    .then_some(value)
 }
 
 pub(crate) fn is_cve(cve: &str) -> bool {
@@ -101,4 +112,8 @@ pub(crate) trait AdvisoryProvider {
     async fn scan(&self, purls: &BTreeSet<String>) -> Result<ScanReport>;
 
     async fn enrich(&self, findings: &[Finding]) -> Result<Vec<Advisory>>;
+
+    async fn enrich_reviewed(&self, findings: &[Finding]) -> Result<Vec<Advisory>> {
+        self.enrich(findings).await
+    }
 }

@@ -5,11 +5,18 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use crate::discovery::{isolated_command, run_bounded, stage_verified_provider};
+use crate::discovery::{
+    bounded_provider_output, isolated_command, run_bounded, stage_verified_provider,
+};
 use crate::inventory::{Inventory, parse_inventory};
+
+mod maintenance;
+
+pub(crate) use maintenance::{initialize_catalog, renew_catalog};
 
 pub const NAME: &str = "grype";
 
@@ -19,6 +26,7 @@ const MAX_EVIDENCE_PER_MATCH: usize = 64;
 const MAX_LABEL: usize = 256;
 const MAX_LOCATION: usize = 4_096;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(120);
+const CATALOG_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CONFIG: &str = r#"
 check-for-app-update: false
@@ -259,7 +267,26 @@ pub async fn scan_sbom(
         .args(["--output", "json", "--quiet", "--config"])
         .arg(working.join("grype.yaml"))
         .env("GRYPE_DB_CACHE_DIR", cache_argument(&cache)?);
-    let output = run_bounded(&mut command, SCAN_TIMEOUT, "grype").await?;
+    let output = match run_bounded(&mut command, SCAN_TIMEOUT, "grype").await {
+        Ok(output) => output,
+        Err(error) => {
+            if let Ok((raw, _, _)) = bounded_provider_output(
+                &mut catalog_status_command(&executable, &working, &cache)?,
+                CATALOG_DIAGNOSTIC_TIMEOUT,
+                "grype db status",
+            )
+            .await
+                && let Ok(status) = serde_json::from_slice::<DatabaseStatus>(&raw)
+                && !status.valid
+            {
+                let diagnosis = require_current_catalog_build(&status.built, Utc::now())
+                    .err()
+                    .unwrap_or_else(|| anyhow!("the Grype database is invalid; restore a verified catalog and scan again"));
+                return Err(error.context(diagnosis));
+            }
+            return Err(error);
+        }
+    };
     parse_report(&output, &cache, inventory_components)
 }
 
@@ -281,11 +308,7 @@ pub(crate) async fn catalog_matches(
         Ok::<_, anyhow::Error>((temp, executable))
     })
     .await??;
-    let mut command = isolated_command(&executable, temp.path());
-    command
-        .args(["db", "status", "-o", "json", "--config"])
-        .arg(temp.path().join("grype.yaml"))
-        .env("GRYPE_DB_CACHE_DIR", cache_argument(&cache)?);
+    let mut command = catalog_status_command(&executable, temp.path(), &cache)?;
     let raw = run_bounded(&mut command, SCAN_TIMEOUT, "grype db status").await?;
     let status: DatabaseStatus =
         serde_json::from_slice(&raw).context("invalid Grype catalog status")?;
@@ -293,6 +316,34 @@ pub(crate) async fn catalog_matches(
         && status.built == expected.built
         && status.schema_version == expected.schema_version
         && status.path.canonicalize()? == cache.join("6/vulnerability.db").canonicalize()?)
+}
+
+fn catalog_status_command(
+    executable: &Path,
+    working: &Path,
+    cache: &Path,
+) -> Result<tokio::process::Command> {
+    let mut command = isolated_command(executable, working);
+    command
+        .args(["db", "status", "-o", "json", "--config"])
+        .arg(working.join("grype.yaml"))
+        .env("GRYPE_DB_CACHE_DIR", cache_argument(cache)?);
+    Ok(command)
+}
+
+pub(crate) fn catalog_expires_at(built: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    built.checked_add_signed(TimeDelta::days(5))
+}
+
+pub(crate) fn require_current_catalog_build(built: &str, now: DateTime<Utc>) -> Result<()> {
+    let built = DateTime::parse_from_rfc3339(built)
+        .context("invalid Grype database build timestamp")?
+        .to_utc();
+    ensure!(
+        now >= built && catalog_expires_at(built).is_some_and(|expires| now <= expires),
+        "the Grype database build is not current; refresh it and scan again"
+    );
+    Ok(())
 }
 
 pub(crate) fn cache_argument(cache: &Path) -> Result<&Path> {
@@ -404,10 +455,13 @@ fn parse_report(raw: &[u8], cache: &Path, inventory_components: usize) -> Result
 
 fn normalize_match(output: OutputMatch) -> Result<Finding> {
     let OutputMatch {
-        vulnerability,
+        mut vulnerability,
         mut artifact,
         match_details,
     } = output;
+    if vulnerability.fix.state.is_empty() {
+        vulnerability.fix.state.push_str("unknown");
+    }
     ensure!(
         label(&vulnerability.id)
             && label(&vulnerability.namespace)
@@ -611,6 +665,23 @@ mod tests {
         assert!(!serialized.contains("unused advisory text"));
         assert!(!serialized.contains("example.com"));
         assert!(!serialized.contains(&path.display().to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn treats_empty_fix_state_as_unknown_without_rejecting_the_scan() -> Result<()> {
+        let cache = tempfile::tempdir()?;
+        let path = cache.path().join("db");
+        fs::write(&path, [])?;
+        let cache = cache.path().canonicalize()?;
+        let mut response = output(&path);
+        response["matches"][0]["vulnerability"]["fix"] = json!({"state": "", "versions": null});
+        let report = parse_report(&serde_json::to_vec(&response)?, &cache, 2)?;
+        assert_eq!(report.coverage.provider_matches, 1);
+        assert_eq!(report.findings[0].vulnerability.fix.state, "unknown");
+        assert!(report.findings[0].vulnerability.fix.versions.is_none());
+        response["matches"][0]["vulnerability"]["fix"]["state"] = json!("invalid\n");
+        assert!(parse_report(&serde_json::to_vec(&response)?, &cache, 2).is_err());
         Ok(())
     }
 

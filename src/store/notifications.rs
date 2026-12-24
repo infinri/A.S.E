@@ -79,6 +79,13 @@ pub(crate) struct RemediationNotice {
     pub fixed_purls: Vec<u8>,
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct NotificationAssessment {
+    pub provider: String,
+    pub evaluated_at: i64,
+    pub osv_report: Option<Vec<u8>>,
+}
+
 // The evaluation lock (or SQLite write transaction) keeps this set stable
 // until commit. Check the cumulative cap before returning IDs in caller order.
 pub(super) fn delivery_ids(
@@ -387,6 +394,55 @@ impl AdvisoryStore<'_> {
             Self::Mysql(db) => read!(
                 db,
                 "CONVERT(o.advisory_id USING utf8mb4) AS advisory, CONVERT(o.purl USING utf8mb4) AS purl"
+            ),
+        })
+    }
+
+    pub(crate) async fn notification_assessment(
+        self,
+        target: i64,
+        evaluation: i64,
+        include_osv_report: bool,
+    ) -> Result<Option<NotificationAssessment>> {
+        macro_rules! read {
+            ($db:expr, $provider:literal, $date:literal) => {
+                sqlx::QueryBuilder::new(concat!(
+                    "SELECT ",
+                    $provider,
+                    " AS provider, ",
+                    $date,
+                    " AS evaluated_at, "
+                ))
+                .push(if include_osv_report {
+                    "CASE WHEN s.provider = 'OSV' THEN e.report END AS osv_report"
+                } else {
+                    "NULL AS osv_report"
+                })
+                .push(
+                    " FROM advisory_evaluations e
+                     JOIN provider_scans s ON s.id = e.scan_id
+                     JOIN inventory_snapshots i ON i.id = s.snapshot_id
+                     WHERE e.id = ",
+                )
+                .push_bind(evaluation)
+                .push(" AND i.target_id = ")
+                .push_bind(target)
+                .build_query_as()
+                .fetch_optional(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match self {
+            Self::Sqlite(db) => read!(db, "s.provider", "unixepoch(e.evaluated_at)"),
+            Self::Postgres(db) => read!(
+                db,
+                "s.provider",
+                "floor(extract(epoch FROM e.evaluated_at::timestamptz))::bigint"
+            ),
+            Self::Mysql(db) => read!(
+                db,
+                "CONVERT(s.provider USING utf8mb4)",
+                "CAST(floor(UNIX_TIMESTAMP(e.evaluated_at)) AS SIGNED)"
             ),
         })
     }

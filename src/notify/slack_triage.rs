@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use packageurl::PackageUrl;
 
+use super::presentation::{Notice, Tone, grype_url};
 use crate::grype_triage::{Severity, SeverityCounts, Triage};
 use crate::inventory::Applicability;
 use crate::store::advisory::AdvisoryStore;
@@ -24,21 +25,6 @@ pub(super) fn dashboard_base(value: &str) -> Option<Url> {
         && matches!(url.query(), None | Some("sso=1"))
         && !value.chars().any(char::is_control))
     .then_some(url)
-}
-
-fn evidence_url(base: &Url, triage: &Triage, critical: bool) -> Url {
-    let mut url = base.clone();
-    let mut query = url.query_pairs_mut();
-    query
-        .append_pair("target", &triage.target.to_string())
-        .append_pair("evaluation", &triage.evaluation.to_string());
-    if critical {
-        query
-            .append_pair("critical", "1")
-            .append_pair("review", "1");
-    }
-    drop(query);
-    url
 }
 
 pub(super) fn literal(text: &str, limit: usize) -> String {
@@ -74,6 +60,40 @@ fn advisory_label(count: usize) -> &'static str {
     if count == 1 { "advisory" } else { "advisories" }
 }
 
+pub(super) fn render(notice: &Notice) -> Value {
+    let mut blocks =
+        vec![json!({"type":"header","text":{"type":"plain_text","text":notice.heading}})];
+    if !notice.scope.is_empty() {
+        blocks.push(section(format!("*{}*", literal(&notice.scope, 180))));
+    }
+    for (label, detail) in &notice.sections {
+        let text = detail
+            .lines()
+            .map(|line| literal(line, 1800))
+            .collect::<Vec<_>>()
+            .join("\n");
+        blocks.push(section(format!("*{label}*\n{text}")));
+    }
+    if !notice.links.is_empty() {
+        blocks.push(section(
+            notice
+                .links
+                .iter()
+                .map(|(label, url)| link(url.as_str(), label))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        ));
+    }
+    let footer = notice.footer();
+    blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":footer}]}));
+    let fallback = notice
+        .plain()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false,"mrkdwn":false})
+}
+
 pub(super) async fn other_payload(
     store: AdvisoryStore<'_>,
     lease: &DeliveryLease,
@@ -81,67 +101,151 @@ pub(super) async fn other_payload(
     base: Option<&Url>,
     changes: Option<&[Change]>,
 ) -> anyhow::Result<Value> {
+    let mut notice = Notice::for_lease(lease, kind, false);
     let projects = store.portfolio_projects(Some(&[lease.target_id])).await?;
-    let project = projects.first().map_or_else(
+    notice.scope = projects.first().map_or_else(
         || "Project".to_owned(),
-        |project| crate::grype_triage::project_name(&project.name),
+        |project| literal(&crate::grype_triage::project_name(&project.name), 180),
     );
-    let title = format!("Security update: {}", literal(&project, 133));
-    let (status, change, action, route, label) = match kind {
+    notice.outcome(kind, lease.urgent_priority);
+    let occurrence = match kind {
         NotificationKind::Advisory => {
-            let status = match lease.urgent_priority {
-                Some(2..) => "Immediate technical review recommended",
-                Some(_) => "Prompt technical review recommended",
-                None => "Security assessment available for review",
-            };
-            let change = match changes {
-                Some(changes) => osv_change(store, lease, changes).await?,
-                None => "A security assessment is ready to review.".to_owned(),
-            };
-            let action = if changes.is_some_and(|changes| changes.iter().any(|change| change.reasons.contains(&Reason::Reopened))) {
-                "Check what changed in the deployment, restore the verified fix where applicable, and verify it again."
-            } else if lease.urgent_priority.is_some() {
-                "Ask your technology team to review the priority findings and their evidence, then apply verified updates where appropriate."
+            let saved = store
+                .notification_assessment(lease.target_id, lease.evaluation_id, true)
+                .await?;
+            let report = saved.as_ref().and_then(|saved| {
+                notice.assessment_provenance(&saved.provider, saved.evaluated_at);
+                saved
+                    .osv_report
+                    .as_deref()
+                    .and_then(|report| serde_json::from_slice::<Value>(report).ok())
+            });
+            if let Some(report) = &report {
+                osv_results(&mut notice, report, lease.urgent_priority, changes);
             } else {
-                "Review the assessment coverage and evidence with your technology team to determine whether action is needed."
-            };
-            (status, change, action, format!("evidence?target={}&evaluation={}", lease.target_id, lease.evaluation_id), "View technical report")
+                notice.add(
+                    "Assessment coverage",
+                    "Saved coverage details are unavailable.",
+                );
+            }
+            if let Some(changes) = changes {
+                let change = if let Some(report) = &report {
+                    osv_change(store, lease, changes, report)
+                        .await
+                        .unwrap_or_else(|_| super::change_text(&super::change_summary(changes)))
+                } else {
+                    super::change_text(&super::change_summary(changes))
+                };
+                notice.add("What changed", change);
+            }
+            None
         }
-        NotificationKind::VerifiedRemediation => {
-            let proof = store.notification_remediation(lease).await?;
-            ("Verified remediation", "A follow-up assessment verified that the previously affected deployment now uses a fixed version.".to_owned(),
-             "Continue monitoring for recurrence.", format!("remediation?target={}&occurrence={}", lease.target_id, proof.occurrence), "View verification evidence")
+        NotificationKind::VerifiedRemediation if base.is_some() => {
+            Some(store.notification_remediation(lease).await?.occurrence)
         }
-        NotificationKind::PackageBehavior => (
-            "Package behavior needs review",
-            "A package associated with this project's deployed inventory showed behavior that warrants investigation.".to_owned(),
-            "Ask your technology team to verify the package origin and behavior before deciding on remediation.",
-            format!("evidence?behavior={}", lease.evaluation_id), "View package behavior evidence"),
+        _ => None,
     };
-    let footer = "Monitored by A.S.E. · Engineered by Infinri";
-    let mut blocks = vec![
-        json!({"type":"header","text":{"type":"plain_text","text":title}}),
-        section(format!("*{status}*")),
-        section(format!("*What changed*\n{change}")),
-        section(format!("*Recommended action*\n{action}")),
-    ];
-    let mut fallback =
-        format!("{title}\n{status}\nWhat changed\n{change}\nRecommended action\n{action}");
-    if let Some(mut url) = base.cloned() {
-        url.set_fragment(Some(&route));
-        let evidence = link(url.as_str(), label);
-        blocks.push(section(evidence.clone()));
-        fallback.push_str(&format!("\n{evidence}"));
+    notice.next_step(kind, lease.urgent_priority, changes);
+    if let Some(base) = base {
+        notice.link_record(base, lease, kind, false, occurrence);
     }
-    blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":footer}]}));
-    fallback.push_str(&format!("\n{footer}"));
-    Ok(json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false}))
+    Ok(render(&notice))
+}
+
+fn osv_results(
+    notice: &mut Notice,
+    report: &Value,
+    priority: Option<i64>,
+    changes: Option<&[Change]>,
+) {
+    let coverage = &report["match_coverage"];
+    let status = match coverage["status"].as_str() {
+        Some("queried") => "Complete for the recorded provider scope",
+        Some("partial") => "Partial",
+        _ => "Unknown",
+    };
+    let mut result = status.to_owned();
+    for (field, label) in [
+        ("package_queries", "package selectors assessed"),
+        ("skipped_components", "components skipped"),
+        ("excluded_selectors", "selectors excluded"),
+    ] {
+        if let Some(count) = coverage[field].as_u64()
+            && (field == "package_queries" || count > 0)
+        {
+            result.push_str(&format!(" · {count} {label}"));
+        }
+    }
+    notice.add("Assessment coverage", result);
+    if let Some(matches) = report["matched_packages_and_advisories"].as_u64() {
+        match matches {
+            0 => notice.add(
+                "Assessment results",
+                "No advisory matches within the recorded assessment scope.",
+            ),
+            _ => notice.add(
+                "Assessment results",
+                format!("{matches} recorded package-advisory matches."),
+            ),
+        }
+    }
+    let Some((priority, changes)) = priority.zip(changes) else {
+        return;
+    };
+    let priority = match priority {
+        2 => "p0",
+        1 => "p1",
+        _ => return,
+    };
+    let advisories = report["advisories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["advisory"]["id"].as_str()?, entry)))
+        .collect::<BTreeMap<_, _>>();
+    let reasons = changes
+        .iter()
+        .filter_map(|change| {
+            let entry = advisories.get(change.advisory.as_str())?;
+            let assessment = crate::priority::saved_assessment(entry, change.purl.as_deref()?)?;
+            if assessment["priority"] != priority {
+                return None;
+            }
+            match assessment["reason"].as_str()? {
+                crate::priority::KEV_REASON => {
+                    Some("Listed in CISA's Known Exploited Vulnerabilities catalog")
+                }
+                "critical severity and high EPSS" => {
+                    Some("Critical severity with a high EPSS probability")
+                }
+                "known ransomware association" => Some("Recorded ransomware association"),
+                "high severity and high EPSS" => Some("High severity with a high EPSS probability"),
+                "high severity on an installed component" => {
+                    Some("High severity on a component recorded as installed")
+                }
+                "matched approved deployment risk policy" => {
+                    Some("Matched an approved deployment risk policy")
+                }
+                "OSV reports malicious package activity for the matched version" => {
+                    Some("OSV reported malicious package activity for the matched release")
+                }
+                _ => None,
+            }
+        })
+        .collect::<BTreeSet<_>>();
+    if !reasons.is_empty() {
+        notice.add(
+            "Recorded qualifying signals",
+            reasons.into_iter().collect::<Vec<_>>().join(" · "),
+        );
+    }
 }
 
 async fn osv_change(
     store: AdvisoryStore<'_>,
     lease: &DeliveryLease,
     changes: &[Change],
+    current: &Value,
 ) -> anyhow::Result<String> {
     let reported: BTreeSet<_> = changes
         .iter()
@@ -155,7 +259,6 @@ async fn osv_change(
         let prior = store
             .previous_comparable_evaluation(lease.target_id, lease.evaluation_id)
             .await?;
-        let current = saved_osv_report(store, lease.target_id, lease.evaluation_id).await?;
         let previous = match prior {
             Some(id) => saved_osv_report(store, lease.target_id, id).await?,
             None => Value::Null,
@@ -235,10 +338,16 @@ async fn saved_osv_report(
     target: i64,
     evaluation: i64,
 ) -> anyhow::Result<Value> {
-    Ok(match store.notification_scan(target, evaluation).await? {
-        Some((_, _, _, Some(report), _)) => serde_json::from_slice(&report)?,
-        _ => Value::Null,
-    })
+    Ok(
+        match store
+            .notification_assessment(target, evaluation, true)
+            .await?
+            .and_then(|saved| saved.osv_report)
+        {
+            Some(report) => serde_json::from_slice(&report)?,
+            None => Value::Null,
+        },
+    )
 }
 
 async fn previous_advisories(
@@ -313,64 +422,44 @@ pub(super) async fn payload(
             *counts.at(row.severity) += 1;
         }
     }
-    let levels = [
-        (Severity::Critical, "🔴", "critical"),
-        (Severity::High, "🟠", "high"),
-        (Severity::Medium, "🟡", "medium"),
-        (Severity::Low, "🔵", "low"),
-        (Severity::Negligible, "⚪", "negligible"),
-        (Severity::Unknown, "⚪", "unknown"),
-    ];
-    let summaries: Vec<_> = levels
+    let counts_text = Severity::LEVELS
         .into_iter()
-        .filter_map(|(severity, indicator, label)| {
+        .filter_map(|severity| {
             let count = counts.count(severity);
-            (count > 0).then(|| (indicator, format!("{count} {label}")))
+            (count > 0).then(|| format!("{count} {}", severity.label().to_ascii_lowercase()))
         })
-        .collect();
-    let has_matches = !summaries.is_empty();
-    let urgent = actionable().any(|row| {
-        (row.severity == Severity::Critical
-            && row.applicability != Applicability::DevelopmentOrBuild)
-            || row
-                .priority
-                .as_ref()
-                .and_then(crate::priority::Priority::urgent_rank)
-                .is_some()
-    });
-    let (indicator, status) = if urgent {
-        ("🔴", "Prompt technical review recommended")
-    } else if let Some((indicator, _)) = summaries.first() {
-        (*indicator, "Technical review recommended")
-    } else if scope[2] > 0 {
-        ("⚪", "Test fixture findings recorded for review")
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let has_matches = !counts_text.is_empty();
+    let tone = if counts.critical > 0 {
+        Tone::Warning
     } else {
-        ("⚪", "No vulnerability matches in this assessment")
+        Tone::Neutral
     };
-
-    let title = format!("Security update: {}", literal(&triage.project, 133));
-    let mut fallback = format!("{title}\n{status}");
-    let mut blocks = vec![
-        json!({"type":"header","text":{"type":"plain_text","text":title}}),
-        section(format!("{indicator} *{status}*")),
-    ];
-    let mut add = |display: String, plain: String| {
-        blocks.push(section(display));
-        fallback.push_str(&format!("\n{plain}"));
+    let mut notice = Notice::new(
+        "Vulnerability assessment summary",
+        tone,
+        literal(&triage.project, 180),
+    );
+    notice.assessment_provenance(crate::grype::NAME, triage.evaluated_at);
+    let findings = if has_matches {
+        counts_text
+    } else if scope[2] > 0 {
+        "Grype recorded matches in test fixture data.".to_owned()
+    } else {
+        "No vulnerability matches within this assessment scope.".to_owned()
     };
+    notice.add("Security findings (matches)", findings);
+    let mut coverage = format!("{} inventory components submitted", triage.components);
+    if triage.ignored_matches > 0 {
+        coverage.push_str(&format!(
+            " · {} matches ignored by Grype",
+            triage.ignored_matches
+        ));
+    }
+    notice.add("Assessment scope", coverage);
     if has_matches || scope[2] > 0 {
-        let coverage = "A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.";
-        let colored = summaries
-            .iter()
-            .map(|(indicator, label)| format!("{indicator} {label}"))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let plain = summaries
-            .iter()
-            .map(|(_, label)| label.as_str())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let scope = [
+        let applicability = [
             "production",
             "development or build",
             "test fixture data",
@@ -382,19 +471,9 @@ pub(super) async fn payload(
         .map(|(label, count)| format!("{count} {label}"))
         .collect::<Vec<_>>()
         .join(" · ");
-        let heading = if colored.is_empty() {
-            String::new()
-        } else {
-            format!("\n\n*Security findings (matches)*\n{colored}")
-        };
-        let plain_heading = if plain.is_empty() {
-            String::new()
-        } else {
-            format!("\nSecurity findings (matches)\n{plain}")
-        };
-        add(
-            format!("{coverage}{heading}\n\n*Evidence by dependency use*\n{scope}"),
-            format!("{coverage}{plain_heading}\nEvidence by dependency use\n{scope}"),
+        notice.add(
+            "Evidence by dependency use",
+            format!("{applicability}\nProduction exposure requires deployment evidence."),
         );
     }
 
@@ -417,10 +496,7 @@ pub(super) async fn payload(
             change.push_str(&super::change_text(&material));
         }
     }
-    add(
-        format!("*What changed*\n{change}"),
-        format!("What changed\n{change}"),
-    );
+    notice.add("What changed", change);
 
     if counts.critical > 0 {
         let critical = actionable().filter(|row| row.severity == Severity::Critical);
@@ -445,10 +521,7 @@ pub(super) async fn payload(
             attention.push_str(&format!(" across {packages} identified software {noun}"));
         }
         attention.push('.');
-        add(
-            format!("*What needs attention*\n{attention}"),
-            format!("What needs attention\n{attention}"),
-        );
+        notice.add("What needs attention", attention);
     }
 
     if has_matches {
@@ -463,29 +536,19 @@ pub(super) async fn payload(
         } else {
             "Ask your developer or technology provider to review the findings and apply applicable updates."
         };
-        add(
-            format!("*Recommended action*\n{action}"),
-            format!("Recommended action\n{action}"),
-        );
+        notice.add("Recommended action", action);
     }
-
     if let Some(base) = base {
-        let mut links = Vec::new();
         if counts.critical > 0 {
-            links.push(link(
-                evidence_url(base, triage, true).as_str(),
+            notice.links.push((
                 "Review critical findings",
+                grype_url(base, triage.target, triage.evaluation, true),
             ));
         }
-        links.push(link(
-            evidence_url(base, triage, false).as_str(),
+        notice.links.push((
             "View technical report",
+            grype_url(base, triage.target, triage.evaluation, false),
         ));
-        let links = links.join(" · ");
-        add(links.clone(), links);
     }
-    let footer = "Monitored by A.S.E. · Engineered by Infinri";
-    blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":footer}]}));
-    fallback.push_str(&format!("\n{footer}"));
-    json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false})
+    render(&notice)
 }

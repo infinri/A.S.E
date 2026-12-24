@@ -46,6 +46,7 @@ impl AdvisoryProvider for ScriptedMatcher {
             .into_iter()
             .map(|finding| Advisory {
                 id: finding.id.clone(),
+                summary: None,
                 aliases: vec!["GO-2025-1000".to_owned()],
                 modified: finding.modified.clone(),
                 published: None,

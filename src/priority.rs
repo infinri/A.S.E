@@ -5,6 +5,8 @@ use serde_json::Value;
 
 use crate::inventory::DependencyScope;
 
+pub(crate) const KEV_REASON: &str = "listed in CISA KEV";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Signals {
@@ -71,6 +73,8 @@ pub(crate) struct SavedDecision {
     pub(crate) reachability_evidence_id: Option<i64>,
     pub(crate) possible_higher_priority: Option<String>,
     pub(crate) applicability_conflict: Option<String>,
+    #[serde(skip)]
+    pub(crate) missing_signals: Option<Vec<&'static str>>,
 }
 
 pub(crate) fn saved_decision(
@@ -123,6 +127,12 @@ pub(crate) fn saved_decision(
             .as_str()
             .map(str::to_owned),
         applicability_conflict,
+        missing_signals: assessment["missing_signals"].as_array().map(|fields| {
+            ["cvss", "epss", "kev", "ransomware", "installed"]
+                .into_iter()
+                .filter(|name| fields.iter().any(|field| field == name))
+                .collect()
+        }),
     })
 }
 
@@ -180,7 +190,7 @@ pub(crate) fn assess_advisory(
     .collect::<Vec<_>>();
 
     let (priority, reason) = if input.in_kev == Some(true) {
-        (Priority::P0, "listed in CISA KEV")
+        (Priority::P0, KEV_REASON)
     } else if critical && likely {
         (Priority::P0, "critical severity and high EPSS")
     } else if malicious_package_report {
@@ -241,6 +251,44 @@ mod tests {
         input.epss = Some(0.09);
         input.installed = Some(true);
         assert_eq!(assess(input).unwrap().priority, Priority::P1);
+    }
+
+    #[test]
+    fn keeps_the_selected_package_decisions_evidence_gaps() {
+        let advisory = serde_json::json!({
+            "assessment": {
+                "priority": "undetermined",
+                "reason": "advisory",
+                "missing_signals": ["cvss"]
+            },
+            "package_policies": {
+                "pkg:npm/example@1.0.0": {
+                    "assessment": {
+                        "priority": "undetermined",
+                        "reason": "supplied signals are insufficient for urgent policy",
+                        "missing_signals": ["epss", "installed"]
+                    }
+                }
+            }
+        });
+        let decision = super::saved_decision(
+            &advisory,
+            "pkg:npm/example@1.0.0",
+            crate::inventory::DependencyScope::DevelopmentOnly,
+        )
+        .unwrap();
+        assert_eq!(decision.priority, "undetermined");
+        assert_eq!(decision.action, "Review build or test exposure");
+        assert_eq!(
+            decision.missing_signals.as_deref(),
+            Some(&["epss", "installed"][..])
+        );
+        assert!(
+            serde_json::to_value(decision)
+                .unwrap()
+                .get("missing_signals")
+                .is_none()
+        );
     }
 
     #[test]

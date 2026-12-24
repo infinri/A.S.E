@@ -161,6 +161,7 @@ p1 = ["security"]
                         return
                     self.reply({
                         "id": ADVISORY, "modified": REVISION, "aliases": [CVE],
+                        "summary": "Fixture publisher advisory for lodash",
                         "severity": [{"type": "CVSS_V3",
                                       "score": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H"}],
                         "affected": [{
@@ -209,6 +210,7 @@ p1 = ["security"]
                     login.get_by_role("button", name="Sign in", exact=True).click()
                 assert reply.value.ok, (reply.value.status, reply.value.text())
                 page.locator("#workspace").wait_for()
+                detail_view = page.locator("#portfolioData .vulnerability-detail, #resultDetail .result-details")
                 for case, (target, observation) in zip(CASES, targets, strict=True):
                     ident, _, purl, _, _, public, scope, priority, status, action, should_alert = case
                     lifecycle = run("lifecycle", "--target", str(target), "--report")
@@ -233,8 +235,11 @@ p1 = ["security"]
                     page.goto(url + f"#vulnerabilities?target={target}&filter=current" +
                               (f"&item={row['id']}" if row else ""))
                     if row:
-                        page.locator("#resultDetail h2").wait_for()
-                        display = page.locator("#resultDetail").inner_text()
+                        detail_view.locator(f'[href="#projects?target={target}"]').first.wait_for()
+                        display = detail_view.inner_text()
+                        if not compare_only:
+                            assert row["details"]["advisory_title"] == "Fixture publisher advisory for lodash"
+                            assert page.locator("#pageHeading").inner_text() == row["details"]["advisory_title"]
                     else:
                         page.get_by_text("No records match these filters.", exact=True).wait_for()
                         display = page.locator("#portfolioData").inner_text()
@@ -254,10 +259,13 @@ p1 = ["security"]
                                         and alert_decision == decision
                                         and alert_decision.get("priority") == priority)
                     )
+                    display_action = ("Review the published fixed version with the project owner"
+                                      if ident == "P05" else action)
                     dashboard_pass = (not expected_match and row is None) or (
-                        row and status in display and action in display and
+                        row and status in display and display_action in display and
                         (priority.upper() if priority.startswith("p") else priority.capitalize()) in display
-                        and "4.17.21" in display and "Reachability evidence" in display
+                        and "4.17.21" in display
+                        and ("Runtime reachability" in display or "Runtime evidence" in display)
                     )
                     if ident == "P01":
                         dashboard_pass = (dashboard_pass and "Dependency scope\nProduction" in display
@@ -275,10 +283,17 @@ p1 = ["security"]
                         "notification_pass": bool(notification_pass),
                     }
                     if ident == "P01" and row:
+                        disclosure = detail_view.get_by_text("Advisory and correlated provider records", exact=True)
+                        if disclosure.count():
+                            disclosure.click()
                         with page.expect_response(lambda reply: f"/portfolio/evidence/evaluation/{eval_id}?" in reply.url) as reply:
-                            page.get_by_role("button", name="View saved evaluation").click()
+                            page.get_by_role("button", name="View exact advisory evidence").click()
                         assert reply.value.ok
-                        source = reply.value.json()["rows"][0]["details"]["matched_packages"][0]
+                        saved, = reply.value.json()["rows"]
+                        assert saved["id"] == ADVISORY
+                        detail_view.get_by_text("Recorded evidence", exact=True).click()
+                        assert purl in detail_view.locator("pre").inner_text()
+                        source = saved["details"]["matched_packages"][0]
                         result["evidence_pass"] = result["evidence_pass"] and (
                             source["purl"] == purl and source.get("decision") == decision)
                         output.joinpath("P01-saved-evaluation.json").write_text(
@@ -309,8 +324,8 @@ p1 = ["security"]
                 if earlier:
                     row, = earlier
                     page.goto(url + f"#vulnerabilities?target={target}&filter=current&item={row['id']}")
-                    page.locator("#resultDetail h2").wait_for()
-                    display = page.locator("#resultDetail").inner_text()
+                    detail_view.locator(f'[href="#projects?target={target}"]').first.wait_for()
+                    display = detail_view.inner_text()
                 else:
                     display = "Earlier finding omitted from the current view."
                 incomplete = {
@@ -318,7 +333,8 @@ p1 = ["security"]
                     "evaluation": stale["evaluation"]["id"], "failed_attempt": failed["attempts"][0],
                     "earlier_evaluation_current": stale["evaluation"]["current"],
                     "new_notifications": len(no_delivery["attempts"]),
-                    "dashboard_pass": "Earlier assessment." in display and EARLIER_EXPECTED["last_priority"] in display
+                    "dashboard_pass": ("Earlier assessment." in display or "assessment is out of date" in display)
+                    and EARLIER_EXPECTED["last_priority"] in display
                     and EARLIER_EXPECTED["dashboard_status"] in display,
                 }
                 output.joinpath("P07-record.json").write_text(json.dumps(incomplete, indent=2) + "\n")

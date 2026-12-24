@@ -12,20 +12,21 @@ let sessionTargets = [], targetRequest, profileRequest, operationsReport = null,
 const dashboardQuery = new URLSearchParams(location.search);
 const positiveId = value => typeof value === "string" && /^[1-9]\d*$/.test(value);
 const pages = {
-  overview: ["Overview", "Portfolio", "Security posture and monitoring activity across your accessible projects."],
-  projects: ["Projects", "Monitoring", "Registered repositories, applications and infrastructure."],
-  technologies: ["Technologies", "Monitoring", "Languages, frameworks and packages identified in selected inventories."],
-  vulnerabilities: ["Vulnerabilities", "Monitoring", "Findings across your projects. Confirmed deployment exposure means a tracked match on the selected inventory marked deployed. Production context and runtime reachability require separate evidence."],
-  evidence: ["Evidence", "Monitoring", "Inventory observations, scanner evaluations and package behavior reviews."],
-  remediation: ["Remediation", "Monitoring", "Review verified changes and findings that reopened."],
-  activity: ["Activity", "Monitoring", "Review security events and monitoring activity in chronological order."],
-  configuration: ["Configuration", "System", "Review effective settings and manage worker permissions."],
-  integrations: ["Integrations", "System", "Connect supported services and review how credentials are provisioned."],
-  notifications: ["Notifications", "System", "Manage destinations, owner routing and evaluation deliveries."],
-  health: ["System Health", "System", "Inspect database, worker, provider and delivery readiness."]
+  overview: ["Security overview", "Portfolio", "Find what needs attention across the projects you can access."],
+  projects: ["Projects", "Monitoring", "Review assessment health, security findings and monitoring settings across your projects."],
+  technologies: ["Technologies", "Monitoring", "Explore the languages, frameworks and software packages recorded for each project."],
+  vulnerabilities: ["Vulnerabilities", "Monitoring", "Review reported severity, saved action priorities and evidence of deployment exposure."],
+  evidence: ["Evidence", "Monitoring", "See what software was recorded, how it was checked and what evidence was saved."],
+  remediation: ["Remediation", "Monitoring", "Review affected software, check available updates, and track verification and reopening."],
+  activity: ["Activity", "Monitoring", "Review recorded security changes, assessments, inventory updates and administrative requests."],
+  configuration: ["Configuration", "System", "Review service settings, access grants, risk policies and worker permissions."],
+  integrations: ["Integrations", "System", "Connect repositories and configure destinations for security notifications."],
+  notifications: ["Notifications", "System", "Review delivery outcomes and choose where each project owner’s alerts go."],
+  health: ["System Health", "System", "Check what is working and what needs attention across the service and its projects."]
 };
 const roleNames = {operator:"Operator", auditor:"Instance auditor", project_auditor:"Project auditor"};
 let linkedTriage = null;
+let technologyRequest, vulnerabilityRequest, evidenceRequest, activityRequest, remediationRequest, systemRequest, evidenceListReturn;
 let publicDashboard = false;
 let emailRecoveryEnabled = false, emailRecoveryCode = "";
 const gatewaySession = dashboardQuery.get("sso") === "1";
@@ -61,14 +62,15 @@ function setStatus(message, tone = "") {
   status.dataset.tone = tone;
 }
 
-let behaviorListRequest = 0, behaviorDetailRequest = 0;
+let behaviorDetailRequest = 0;
 async function api(path, options = {}) {
+  const {responseType, ...requestOptions} = options;
   const requestCsrf = csrfToken;
   const headers = {...options.headers};
   if (requestCsrf && options.method && !["GET", "HEAD"].includes(options.method)) headers["X-ASE-CSRF"] = requestCsrf;
   const redirect = path.startsWith("auth/") && options.method === "POST" ? "error" : options.redirect;
   const prefix = publicDashboard && !path.startsWith("auth/") ? "/view-api/" : "/api/";
-  const request = () => fetch(prefix + path, {...options, headers, redirect, credentials: "same-origin"});
+  const request = () => fetch(prefix + path, {...requestOptions, headers, redirect, credentials: "same-origin"});
   let response = await request();
   if (!publicDashboard && !path.startsWith("auth/") && ["GET", "HEAD"].includes(options.method || "GET")) {
     let remainingDelay = 6000;
@@ -97,7 +99,7 @@ async function api(path, options = {}) {
     throw error;
   }
   if (response.status === 204) return null;
-  return response.json();
+  return responseType === "blob" ? response.blob() : response.json();
 }
 function postJson(path, input) {
   return api(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(input)});
@@ -127,32 +129,83 @@ function onTargetSubmit(form, perform, targetGeneration) {
     await withPending(form.querySelector("button"), () => current === generation, () => perform(form, current));
   });
 }
-function evidence(container, label, value) {
-  const details = document.createElement("details"), summary = document.createElement("summary");
-  summary.textContent = label;
-  details.append(summary);
-  details.addEventListener("toggle", () => {
-    const pre = document.createElement("pre");
-    pre.textContent = JSON.stringify(value, null, 2);
-    details.append(pre);
-  }, {once:true});
+function evidence(container, label, value, render = data => element("pre", JSON.stringify(data, null, 2))) {
+  const details = element("details", null, "technical-evidence");
+  details.append(element("summary", label));
+  const status = element("p", null, "muted");
+  status.setAttribute("role", "status");
+  let pending = false;
+  async function show() {
+    if (!details.open || pending) return;
+    const current = generation;
+    pending = true;
+    if (typeof value === "function") {
+      status.textContent = "Loading evidence…";
+      details.append(status);
+    }
+    try {
+      const data = typeof value === "function" ? await value() : value;
+      if (current !== generation || !details.isConnected) return;
+      const preview = render(data);
+      if (preview.tagName === "PRE") preview.tabIndex = 0;
+      status.remove();
+      details.append(preview);
+      details.removeEventListener("toggle", show);
+    } catch (error) {
+      if (current === generation && details.isConnected) {
+        status.textContent = error.message + " Close and reopen to retry.";
+      }
+    } finally {
+      pending = false;
+    }
+  }
+  details.addEventListener("toggle", show);
   container.append(details);
+  return details;
 }
-function table(container, heading, columns, rows) {
+function table(container, heading, columns, rows, {label, stacked = false, emptyMessage = "No records in this view."} = {}) {
   if (heading) container.append(element("h3", heading));
   if (!rows.length) {
-    const empty = document.createElement("p"); empty.textContent = "No records in this view."; container.append(empty); return;
+    container.append(element("p", emptyMessage, "empty-state")); return;
   }
   const table = document.createElement("table"), header = table.createTHead().insertRow();
   for (const label of columns) { const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = label; header.append(cell); }
   const body = table.createTBody();
-  for (const values of rows) { const row = body.insertRow(); for (const value of values) row.insertCell().append(value ?? "Unknown"); }
+  function append(values) {
+    for (const cells of values) {
+      const row = body.insertRow();
+      if (stacked) row.setAttribute("role", "row");
+      for (const [index, value] of cells.entries()) {
+        const cell = row.insertCell();
+        if (stacked) {
+          cell.setAttribute("role", "cell");
+          const caption = element("span", columns[index], "mobile-column-label");
+          caption.setAttribute("aria-hidden", "true");
+          cell.append(caption, element("div", null, "mobile-column-value"));
+          cell.lastElementChild.append(value ?? "Unknown");
+        } else {
+          cell.append(value ?? "Unknown");
+        }
+      }
+    }
+  }
   const wrap = document.createElement("div");
-  wrap.className = "scroll"; wrap.tabIndex = 0; wrap.setAttribute("role", "region");
-  wrap.setAttribute("aria-label", heading || "Search results");
+  wrap.className = stacked ? "scroll stacked-table" : "scroll";
+  wrap.tabIndex = 0;
+  if (stacked) {
+    table.setAttribute("role", "table");
+    table.tHead.setAttribute("role", "rowgroup");
+    body.setAttribute("role", "rowgroup");
+    header.setAttribute("role", "row");
+    for (const cell of header.cells) cell.setAttribute("role", "columnheader");
+  }
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", heading || label || "Search results");
+  append(rows);
   wrap.append(table); container.append(wrap);
+  return {append, body, wrap};
 }
-function exceptionForm(container, row, target) {
+function exceptionForm(container, row, target, afterChange = detail) {
   if (!row.active_exception_id && row.state !== "observed") return;
   const form = document.createElement("form");
   function field(labelText, name, type) {
@@ -176,90 +229,232 @@ function exceptionForm(container, row, target) {
     const input = {actor:data.get("actor"), reason:data.get("reason")};
     if (!active) input.for_seconds = Number(data.get("hours")) * 3600;
     const path = "targets/" + target + (active ? "/exception-records/" + active + "/revoke" : "/exceptions/" + row.id);
-    await postJson(path, input);
-    if (current === generation) await detail();
+    const receipt = await postJson(path, input);
+    if (current !== generation) return;
+    row.active_exception_id = active ? null : receipt.id;
+    if (form.isConnected) await afterChange();
   });
 }
-function dependencyGraph(container, target, snapshot, current) {
-  const panel = document.createElement("section");
+function projectRecordPages(container, heading, columns, records, row, emptyMessage) {
+  const panel = element("section", null, "project-records");
   container.append(panel);
-  let request = 0;
-  async function draw(parameters) {
-    const sequence = ++request;
-    const data = await api("targets/" + target + "/graph?" + new URLSearchParams(parameters));
-    if (current !== generation || sequence !== request) return;
+  const limit = 25;
+  let offset = 0;
+  function render() {
     panel.replaceChildren();
-    if (data.snapshot.id !== snapshot.id || data.snapshot.provenance.id !== snapshot.provenance.id) {
-      panel.textContent = "The selected inventory changed. Reload this target to inspect its graph.";
-      return;
-    }
-    const graph = data.graph, summary = graph.summary;
-    const heading = document.createElement("h3"); heading.textContent = "Dependency graph"; panel.append(heading);
-    const text = document.createElement("p");
-    text.textContent = summary.references + " references, " + summary.dependency_edges + " declared dependencies, " +
-      summary.cyclic_groups + " cycle groups. Runtime reachability is unknown.";
-    panel.append(text);
-    if (!summary.relationship_data_present || summary.unresolved_references || summary.components_without_reference ||
-        summary.missing_outgoing_declarations || summary.unmapped_dependency_relationships) {
-      const gaps = document.createElement("p");
-      gaps.textContent = (summary.relationship_data_present ? "" : "No normalized dependency records. ") +
-        summary.components_without_reference + " components lack references, " + summary.unresolved_references +
-        " references lack local definitions, " + summary.missing_outgoing_declarations +
-        " references lack outgoing declarations, " + summary.unmapped_dependency_relationships + " relationships could not be mapped.";
-      panel.append(gaps);
-    }
-    const direct = graph.nodes.map(() => []);
-    for (const [from,to] of graph.edges) direct[from].push(graph.nodes[to].reference);
-    const rows = graph.nodes.map((node,index) => {
-      const actions = document.createElement("span");
-      for (const direction of ["dependencies","dependents"]) {
-        button(actions, direction === "dependencies" ? "Dependencies" : "Dependents",
-          () => draw({root:node.reference,direction}));
-      }
-      const route = node.path?.map(index => graph.nodes[index].reference).join(" → ");
-      return [node.reference,node.name ?? node.kind,direct[index].join(", "),route ?? "",node.cycle_group ?? "",actions];
-    });
-    table(panel, parameters.root ? "Paths from " + parameters.root + " (" + parameters.direction + ")" : "References",
-      ["Reference","Component","Dependencies in view","Path","Cycle group","Explore"], rows);
-    if (graph.depth_limited || graph.node_limited || graph.edges_truncated) {
-      const limit = document.createElement("p");
-      limit.textContent = "The display reached a graph limit. Select another reference to continue exploring.";
-      panel.append(limit);
-    }
-    if (parameters.root || parameters.after) button(panel, "Graph overview", () => draw({}));
-    if (graph.next_after) button(panel, "Next references", () => draw({after:graph.next_after}));
+    table(panel, heading, columns, records.slice(offset, offset + limit).map(row), {stacked:true, emptyMessage});
+    if (records.length <= limit) return;
+    const controls = element("div", null, "pagination");
+    const status = element("span", (offset + 1) + "–" + Math.min(offset + limit, records.length) +
+      " of " + records.length.toLocaleString());
+    status.setAttribute("role", "status");
+    const move = amount => {
+      offset += amount;
+      render();
+      panel.querySelector(".scroll")?.focus({preventScroll:true});
+    };
+    const previous = button(controls, "Previous", () => move(-limit));
+    previous.disabled = offset === 0;
+    controls.append(status);
+    const next = button(controls, "Next", () => move(limit));
+    next.disabled = offset + limit >= records.length;
+    panel.append(controls);
   }
-  button(panel, "Explore dependency graph", () => draw({}));
+  render();
 }
-function renderInventory(container, target, inventory, current) {
-  if (inventory) {
-    el("inventoryPolicyControls").hidden = role !== "operator";
-    const components = inventory.inventory.components;
-    const inventoryView = document.createElement("section"); container.append(inventoryView);
-    function inventoryPage(offset) {
-      inventoryView.replaceChildren();
-      const rows = components.slice(offset, offset + 50);
-      table(inventoryView, "Inventory (" + components.length + " components)", ["Component","Version","Coverage"],
-        rows.map(c => [c.name,c.version,c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing")]));
-      if (!offset && inventory.inventory.subject) rows.unshift(inventory.inventory.subject);
-      const identification = rows.filter(c => c.identification_evidence || c.syft_evidence || c.hashes ||
-        (c === inventory.inventory.subject && c.component_type === "file"))
-        .map(c => ({component: c.name, reference: c.bom_ref, identity_evidence: c.identification_evidence,
-          provider_evidence: c.syft_evidence, hashes: c.hashes, version: c.version}));
-      if (identification.length) evidence(inventoryView, "Component identification evidence", identification);
-      if (!offset && inventory.inventory.binary_identification) {
-        evidence(inventoryView, "Binary signature evidence", inventory.inventory.binary_identification);
+
+function dependencyGraph(container, target, snapshot, current, initial, signal) {
+  const panel = element("section", null, "project-records");
+  container.append(panel);
+  const content = element("div"), status = element("p", null, "muted");
+  status.setAttribute("role", "status");
+  panel.append(status, content);
+  let pending = false;
+  async function draw(parameters, previous = []) {
+    if (pending) return;
+    pending = true;
+    content.setAttribute("aria-busy", "true");
+    status.textContent = "Loading dependency references…";
+    try {
+      const data = await api("targets/" + target + "/graph?" + new URLSearchParams(parameters), {signal});
+      if (current !== generation || !panel.isConnected) return;
+      content.replaceChildren();
+      if (data.snapshot.id !== snapshot.id || data.snapshot.provenance.id !== snapshot.provenance.id) {
+        status.textContent = "The selected inventory changed. Reload the project to inspect its dependency graph.";
+        return;
       }
-      if (offset > 0) button(inventoryView, "Previous components", () => inventoryPage(offset - 50));
-      if (offset + 50 < components.length) button(inventoryView, "Next components", () => inventoryPage(offset + 50));
+      status.textContent = "";
+      const graph = data.graph, summary = graph.summary;
+      content.append(element("h3", "Dependency graph"), element("p",
+        summary.references.toLocaleString() + " references, " + summary.dependency_edges.toLocaleString() +
+        " declared dependencies, " + summary.cyclic_groups.toLocaleString() + " cycle groups. Runtime reachability is unknown."));
+      if (!summary.relationship_data_present || summary.unresolved_references || summary.components_without_reference ||
+          summary.missing_outgoing_declarations || summary.unmapped_dependency_relationships) {
+        content.append(facts([
+          ["Dependency data", summary.relationship_data_present ? "Recorded" : "Unavailable"],
+          ["Components without a reference", summary.components_without_reference],
+          ["References without definitions", summary.unresolved_references],
+          ["References without dependency declarations", summary.missing_outgoing_declarations],
+          ["Unmapped relationships", summary.unmapped_dependency_relationships]
+        ]));
+      }
+      const direct = graph.nodes.map(() => []);
+      for (const [from,to] of graph.edges) direct[from].push(graph.nodes[to].reference);
+      const rows = graph.nodes.map((node,index) => {
+        const actions = element("span");
+        for (const direction of ["dependencies","dependents"]) {
+          button(actions, direction === "dependencies" ? "Dependencies" : "Dependents",
+            () => draw({root:node.reference,direction}));
+        }
+        const route = node.path?.map(index => graph.nodes[index].reference).join(" → ");
+        return [node.reference, [node.name ?? node.kind, node.version].filter(Boolean).join(" "),
+          direct[index].join(", "), route ?? "", node.cycle_group ?? "", actions];
+      });
+      table(content, parameters.root ? "Paths from " + parameters.root + " (" + parameters.direction + ")" : "References",
+        ["Reference","Component","Dependencies in view","Path","Cycle group","Explore"], rows, {stacked:true});
+      if (graph.depth_limited || graph.node_limited || graph.edges_truncated) {
+        content.append(element("p", "The display reached a graph limit. Select another reference to continue exploring.", "muted"));
+      }
+      if (parameters.root) button(content, "Graph overview", () => draw({}));
+      if (previous.length) button(content, "Previous references", () => draw(previous.at(-1), previous.slice(0, -1)));
+      if (graph.next_after) button(content, "Next references", () => draw({after:graph.next_after}, [...previous, parameters]));
+    } catch (error) {
+      if (current === generation && panel.isConnected) status.textContent = error.message;
+    } finally {
+      content.removeAttribute("aria-busy");
+      pending = false;
     }
-    inventoryPage(0);
-    dependencyGraph(container, target, inventory.snapshot, current);
-  } else { const note = document.createElement("p"); note.textContent = "This target has no saved inventory."; container.append(note); }
+  }
+  if (initial) return draw(initial);
+  button(content, "Explore dependency graph", () => draw({}));
 }
-function reachabilityReport(target, advisory, purl) {
+
+function componentEvidence(component) {
+  const details = element("details"), summary = element("summary", "Component details");
+  details.append(summary);
+  details.addEventListener("toggle", () => {
+    const methods = component.identification_evidence || [];
+    details.append(facts([
+      ["Package identity", component.purl],
+      ["Component reference", component.bom_ref],
+      ["Parent reference", component.parent_ref],
+      ["Dependency scope", component.lockfile?.scope || component.scope],
+      ["Lockfile", component.lockfile?.path],
+      ["Installed at", component.lockfile?.installed_path],
+      ["Recorded locations", component.syft_evidence?.filter(property =>
+        /^syft:location:.*:(path|virtualPath)$/.test(property.name)).map(property => property.value).join(", ")],
+      ["Identification", methods.map(item =>
+        [readable(item.field), item.concluded_value, item.methods?.map(method => readable(method.technique)).join(", ")]
+          .filter(Boolean).join(" · ")).join("; ")],
+      ["Coverage", component.coverage_warning]
+    ]));
+    evidence(details, "Advanced component evidence", component);
+  }, {once:true});
+  return details;
+}
+
+function renderInventory(container, target, inventory, current) {
+  if (!inventory) {
+    container.append(element("p", "This project has no saved software inventory.", "muted"));
+    return;
+  }
+  const {components, subject, binary_identification:binary} = inventory.inventory;
+  projectRecordPages(container, "Software inventory (" + components.length.toLocaleString() + " components)",
+    ["Component","Version","Coverage","Evidence"], subject ? [subject, ...components] : components,
+    c => [c.name, c.version, c.coverage_warning || (c.purl ? "Package identified" : "Identifier missing"), componentEvidence(c)],
+    "The selected inventory contains no component records.");
+  if (binary) evidence(container, "Advanced binary signature evidence", binary);
+  dependencyGraph(container, target, inventory.snapshot, current);
+}
+
+function renderProjectEvidence(container, target, current) {
+  const comparison = element("section", null, "panel");
+  comparison.append(element("h3", "Provider comparison"));
+  container.append(comparison);
+  button(comparison, "Compare provider evidence", async control => {
+    const report = await api("targets/" + target + "/correlation");
+    if (current !== generation || !comparison.isConnected) return;
+    control.remove();
+    comparison.append(facts([
+      ["Result", report.status === "compared" ? "Compared scans for the selected inventory" : "Two current provider reports are needed"],
+      ...[["OSV", report.scans.osv], ["Grype", report.scans.grype]].map(([name, scan]) =>
+        [name, scan ? [scan.current ? "Selected inventory" : "Earlier inventory", displayDate(scan.completed_at)].filter(Boolean).join(" · ") : "No saved scan"]),
+      ["OSV coverage", report.coverage?.osv?.status && readable(report.coverage.osv.status)],
+      ["OSV findings without a shared match", report.comparison?.unmatched_finding_indexes.osv.length],
+      ["Grype findings without a shared match", report.comparison?.unmatched_finding_indexes.grype.length]
+    ]));
+    const compared = report.comparison;
+    if (compared) {
+      projectRecordPages(comparison, "Shared advisory matches", ["Software","Advisory","OSV records","Grype records"],
+        compared.correlations, row => [packageLabel(row.purl), row.shared_advisory_id, String(row.finding_indexes.osv.length),
+          String(row.finding_indexes.grype.length)], "No shared advisory matches were recorded.");
+      if (compared.differences?.length) {
+        const display = value => Array.isArray(value) ? value.join(", ") : readable(value);
+        projectRecordPages(comparison, "Differences to review", ["Software","Advisory","Difference","OSV","Grype"],
+          compared.differences, row => [packageLabel(row.purl), row.shared_advisory_id, readable(row.field), display(row.osv), display(row.grype)]);
+      }
+    }
+    evidence(comparison, "Advanced provider records", report);
+  });
+
+  const history = element("section", null, "panel project-records");
+  const policyResults = element("div");
+  history.append(element("h3", "Business policy decisions"), policyResults);
+  container.append(history);
+  let pending = false;
+  async function policyHistory(after, previous = []) {
+    if (pending) return;
+    pending = true;
+    policyResults.setAttribute("aria-busy", "true");
+    try {
+      const report = await api("targets/" + target + "/risk-history?after=" + after);
+      if (current !== generation || !history.isConnected) return;
+      policyResults.replaceChildren();
+      const reviews = element("div");
+      table(policyResults, null, ["Assessment","Recorded","Advisories reviewed","Decisions"],
+        report.evaluations.map(saved => {
+          const action = element("span");
+          if (saved.reviews.length) button(action, "Review decisions", () => {
+            reviews.replaceChildren();
+            projectRecordPages(reviews, "Decisions for assessment " + saved.evaluation,
+              ["Advisory","Scope","Priority","Reason","Evidence"],
+              saved.reviews.flatMap(row => [
+                ...(row.business_policy ? [{advisory:row.advisory, assessment:row.assessment, policy:row.business_policy}] : []),
+                ...Object.entries(row.package_policies || {}).map(([purl, policy]) =>
+                  ({advisory:row.advisory, purl, assessment:policy.assessment, policy:policy.business_policy || policy}))
+              ]),
+              row => {
+                const raw = element("div");
+                evidence(raw, "Technical policy record", row.policy);
+                return [row.advisory, row.purl ? packageLabel(row.purl) : "Project", priorityLabel(row.assessment?.priority),
+                  row.policy.reason || (row.assessment?.reason && priorityReason(row.assessment.reason)), raw];
+              });
+          });
+          return [
+            pageLink("evidence", {target, evaluation:saved.evaluation}, "Assessment " + saved.evaluation),
+            displayDate(saved.observed_at_unix_seconds), String(saved.reviews.length), action
+          ];
+        }), {label:"Business policy history", stacked:true, emptyMessage:"No OSV assessments have been saved."});
+      const controls = element("div", null, "pagination");
+      if (previous.length) button(controls, "Previous assessments", () => policyHistory(previous.at(-1), previous.slice(0, -1)));
+      if (report.next_after) button(controls, "Next assessments", () => policyHistory(report.next_after, [...previous, after]));
+      if (controls.childElementCount) policyResults.append(controls);
+      policyResults.append(reviews);
+      evidence(policyResults, "Advanced business policy records", report);
+    } finally {
+      policyResults.removeAttribute("aria-busy");
+      pending = false;
+    }
+  }
+  button(policyResults, "View business policy history", () => policyHistory(0));
+  evidence(container, "Advanced JSON for the latest evaluation", async () => {
+    const report = await api("targets/" + target + "/lifecycle?limit=1");
+    return report.evaluation;
+  });
+}
+function reachabilityReport(target, advisory, purl, signal) {
   const query = new URLSearchParams({advisory, purl});
-  return api("targets/" + target + "/" + reachabilityRoute(purl) + "?" + query);
+  return api("targets/" + target + "/" + reachabilityRoute(purl) + "?" + query, {signal});
 }
 function renderReachability(container, target, inventory, current) {
   const packages = new Set();
@@ -309,59 +504,102 @@ function triageLink(url, label) {
   anchor.href = url; anchor.textContent = label;
   return anchor;
 }
+
+function assessmentMatchPages(container, initial, load, render, current) {
+  const records = element("section", null, "project-records");
+  const results = element("div"), controls = element("div", null, "pagination");
+  const status = element("p", null, "muted");
+  status.setAttribute("role", "status");
+  const cursors = [0];
+  let page = 0, next, pending = false;
+  const previous = button(controls, "Previous matches", () => open(page - 1, cursors[page - 1]));
+  const more = button(controls, "More matches", () => open(page + 1, next));
+  records.append(status, results, controls);
+  container.append(records);
+  function draw(data, index, cursor) {
+    page = index;
+    cursors[page] = cursor;
+    next = data.next_after > cursor ? data.next_after : null;
+    results.replaceChildren();
+    render(results, data);
+    previous.hidden = page === 0;
+    more.hidden = next == null;
+    controls.hidden = previous.hidden && more.hidden;
+  }
+  async function open(index, cursor) {
+    if (pending || cursor == null) return;
+    pending = true;
+    previous.disabled = more.disabled = true;
+    results.setAttribute("aria-busy", "true");
+    status.textContent = "Loading matches…";
+    try {
+      const data = await load(cursor);
+      if (current !== generation || !records.isConnected) return;
+      draw(data, index, cursor);
+      status.textContent = "";
+      results.querySelector(".scroll")?.focus({preventScroll:true});
+    } catch (error) {
+      if (current === generation && records.isConnected) status.textContent = error.message;
+    } finally {
+      pending = false;
+      previous.disabled = more.disabled = false;
+      results.removeAttribute("aria-busy");
+    }
+  }
+  draw(initial, 0, 0);
+}
+
 // Previously issued Slack URLs use the saved-evaluation grouping contract.
-async function renderLegacyEvidence(container, selected, current) {
+async function renderLegacyEvidence(container, selected, current, signal) {
   const query = new URLSearchParams({evaluation:selected.evaluation});
   if (selected.group) query.set("group", selected.group);
   else if (selected.finding) query.set("finding", selected.finding);
   else if (selected.severity === "critical") query.set("critical", "1");
   const route = "targets/" + selected.target + "/evaluation-evidence";
-  const report = await api(route + "?" + query);
+  const report = await api(route + "?" + query, {signal});
   if (current !== generation) return;
+  projectHeading(report.project, "vulnerabilities");
   const row = report.findings[0];
   container.append(element("h2", selected.finding && row
     ? [row.package, row.version, row.advisory].join(" · ")
-    : report.project + " · Evaluation #" + report.evaluation));
-  async function draw(data) {
-    for (const item of data.findings) {
-      const section = element("section", null, "panel");
-      section.append(element("h3", item.package + " · " + item.version));
-      section.append(element("p", [item.advisory, readable(item.severity), item.source].filter(Boolean).join(" · ")));
-      if (item.advisory_url) section.append(triageLink(item.advisory_url, "Advisory " + item.advisory));
-      if (item.fix) section.append(element("p", "Verified fix " + item.fix));
+    : report.project + " · Saved assessment"));
+  evidence(container, "Assessment reference", {evaluation:report.evaluation});
+  assessmentMatchPages(container, report, after => {
+    const params = new URLSearchParams(query);
+    params.set("after", after);
+    return api(route + "?" + params, {signal});
+  }, (results, data) => table(results, "Saved matches", ["Package", "Advisory", "Severity", "Source", "Fix", "Evidence"],
+    data.findings.map(item => {
+      const advisory = item.advisory_url ? triageLink(item.advisory_url, "Advisory " + item.advisory) : item.advisory;
+      const proof = element("div");
       const reported = item.reported?.vulnerability?.fix?.versions;
-      if (reported?.length) section.append(element("p", "Reported fixes " + reported.join(", ")));
-      evidence(section, "Recorded evidence", item);
-      container.append(section);
-    }
-    if (data.next_after != null) button(container, "More matches", async control => {
-      query.set("after", data.next_after);
-      const next = await api(route + "?" + query);
-      if (current === generation) { control.remove(); await draw(next); }
-    });
-  }
-  await draw(report);
+      if (reported?.length) proof.append(element("p", "Reported fixes " + reported.join(", ")));
+      evidence(proof, "Recorded evidence", item);
+      return [[item.package, item.version].filter(Boolean).join(" "), advisory, badge(item.severity),
+        item.source, item.fix ? "Verified fix " + item.fix : "Unverified", proof];
+    }), {stacked:true}), current);
 }
 
-async function renderTriage(container, selected, current) {
-  if (selected.legacy) return renderLegacyEvidence(container, selected, current);
+async function renderTriage(container, selected, current, signal) {
+  if (selected.legacy) return renderLegacyEvidence(container, selected, current, signal);
   const query = new URLSearchParams({evaluation:selected.evaluation});
   if (selected.severity === "all") query.set("all", "true");
   else query.set("severity", selected.severity);
   if (selected.finding) query.set("finding", selected.finding);
   if (selected.review) query.set("review", "true");
   const route = "targets/" + selected.target + "/grype-triage";
-  const report = await api(route + "?" + query, {allowMissing:true});
+  const report = await api(route + "?" + query, {allowMissing:true, signal});
   if (current !== generation) return;
-  if (!report) return renderLegacyEvidence(container, selected, current);
+  if (!report) return renderLegacyEvidence(container, selected, current, signal);
+  projectHeading(report.project, "vulnerabilities");
   const title = document.createElement("h2");
-  title.textContent = report.project + " · Grype evaluation #" + report.evaluation;
+  title.textContent = report.project + " · Grype assessment";
   const readout = document.createElement("p");
   const level = report.severity;
   const count = selected.review ? report.match_count :
     level ? report.counts[level] : Object.values(report.counts).reduce((sum, value) => sum + value, 0);
-  readout.textContent = "Project #" + report.target + " · Scan #" + report.scan + " · " + count +
-    (level ? " " + level : "") + " matches" + (report.context ? " · " + report.context + " inventory" : "");
+  readout.textContent = count.toLocaleString() + (level ? " " + level : "") + " recorded " +
+    (count === 1 ? "match" : "matches") + (report.context ? " · " + readable(report.context) + " inventory" : "");
   container.append(title, readout);
   const stack = document.createElement("p");
   stack.textContent = [
@@ -372,13 +610,16 @@ async function renderTriage(container, selected, current) {
   const actions = element("div", null, "detail-actions");
   if (selected.finding) {
     const review = {target:selected.target, evaluation:selected.evaluation, severity:selected.severity};
-    actions.append(pageLink("vulnerabilities", review, "Review all " + count + " " + level + " matches", "control-link"));
+    actions.append(pageLink("vulnerabilities", review, level ? "View all " + level + " matches" : "View all matches", "control-link"));
   }
   actions.append(pageLink("projects", {target:selected.target}, "Open project overview", "control-link"));
   container.append(actions);
-  const reports = document.createElement("section");
-  container.append(reports);
-  function page(data) {
+  evidence(container, "Assessment references", {target:report.target, evaluation:report.evaluation, scan:report.scan, observation:report.observation});
+  assessmentMatchPages(container, report, after => {
+    const params = new URLSearchParams(query);
+    params.set("after", after);
+    return api(route + "?" + params, {signal});
+  }, (results, data) => {
     const rows = data.matches.map(row => {
       const advisory = row.advisory_url ? triageLink(row.advisory_url, row.advisory) : row.advisory;
       const where = document.createElement("span");
@@ -388,36 +629,269 @@ async function renderTriage(container, selected, current) {
       const exact = routeHref("vulnerabilities", {
         target:selected.target, evaluation:selected.evaluation, severity:row.severity, finding:row.id
       });
-      if (!selected.finding) proof.append(triageLink(exact, "Finding #" + row.id));
+      if (!selected.finding) {
+        const link = triageLink(exact, "Open exact match");
+        link.setAttribute("aria-label", "Open exact match for " + row.advisory + " in " + row.package + " " + row.installed_version);
+        proof.append(link);
+      }
       evidence(proof, "Recorded evidence", row);
       const fix = row.provider_conflict ? "Conflicting provider evidence. Verify the fixed version with the publisher."
         : row.fixed_version || "No verified fix in this scan.";
-      return [advisory, row.package, row.ecosystem, row.installed_version, fix,
-        readable(row.applicability || "unknown"), where, proof];
+      return [advisory, row.package + " " + row.installed_version, badge(row.severity), priorityLabel(row.priority),
+        fix, readable(row.applicability), where, proof];
     });
-    table(reports, selected.finding ? "Individual matches for this finding" : level ? readable(level) + " matches" : "All matches",
-      ["Advisory", "Package", "Ecosystem", "Installed", "Verified fix", "Dependency use", "Found in", "Evidence"], rows);
-    if (data.next_after !== null) button(reports, "More matches", async control => {
-      query.set("after", data.next_after);
-      const next = await api(route + "?" + query);
-      if (current === generation) { control.remove(); page(next); }
-    });
-  }
-  page(report);
+    table(results, selected.finding ? "Individual matches for this finding" : level ? readable(level) + " matches" : "All matches",
+      ["Advisory", "Package", "Severity", "Action priority", "Verified fix", "Dependency use", "Found in", "Evidence"],
+      rows, {stacked:true});
+  }, current);
 }
 
-function configureSchedule(form, target, project, schedule, inventory, current) {
+async function showFindingPlan(panel, target, row, active, signal) {
+  const query = new URLSearchParams({advisory:row.advisory_id, purl:row.purl});
+  const plan = await api("targets/" + target + "/remediation-plan?" + query, {signal});
+  if (!active()) return;
+  panel.replaceChildren();
+  renderFindingPlan(panel, plan);
+}
+
+function renderFindingPlan(panel, plan, review = false) {
+  const reasons = {
+    no_stored_grype_scan:"This project has no saved Grype scan.",
+    inventory_selection_changed:"The latest Grype scan covers an earlier inventory.",
+    catalog_date_unconfirmed:"A current Grype catalog could not be confirmed.",
+    package_not_in_snapshot:"The selected inventory does not contain this exact package release.",
+    conflicting_provider_evidence:"The saved providers disagree about this fix.",
+    no_unambiguous_supported_fix:"The saved finding does not identify a single supported repository update."
+  };
+  panel.append(facts([
+    ["Plan status", review ? plan.status === "candidate_for_review" ? "Recommended update, pending review" :
+      "Plan unavailable" : readable(plan.status)], ["Suggested version", plan.fixed_version],
+    ["Compatibility", readable(plan.repository_compatibility)],
+    ["Reason", plan.reason && (review ? reasons[plan.reason] : readable(plan.reason))], ["Next step", plan.action]
+  ]));
+  if (plan.conflict?.differences?.length) {
+    const providerValue = value => Array.isArray(value) ? value.join(", ") : readable(value);
+    table(panel, "Conflicting provider evidence", ["Evidence", "OSV", "Grype"], plan.conflict.differences.map(difference => [
+      readable(difference.field), providerValue(difference.osv), providerValue(difference.grype),
+    ]), {stacked:true});
+  }
+  evidence(panel, "Advanced update plan", plan);
+}
+
+async function showFindingReachability(panel, target, row, active, signal) {
+  const report = await reachabilityReport(target, row.advisory_id, row.purl, signal);
+  if (!active()) return;
+  const finding = report.report?.function_reachability || report.function_reachability;
+  panel.replaceChildren(facts([
+    ["Result", readable(finding?.status)], ["Analysis scope", finding?.scope && readable(finding.scope)],
+    ["Reason", finding?.reason && readable(finding.reason)]
+  ]));
+  evidence(panel, "Advanced reachability evidence", report);
+}
+
+function findingInvestigation(container, target, current) {
+  const dialog = element("dialog", null, "investigation-dialog");
+  const heading = element("h2");
+  heading.id = "findingInvestigationHeading";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const header = element("div", null, "section-heading");
+  header.append(heading);
+  button(header, "Close finding", () => dialog.close());
+  const summary = element("section");
+  const controls = element("div", null, "detail-actions");
+  const result = element("section");
+  result.setAttribute("aria-live", "polite");
+  dialog.append(header, summary, controls, result);
+  container.append(dialog);
+  let selection = 0;
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) {
+      selection++;
+      result.replaceChildren();
+    }
+  });
+  return row => {
+    heading.textContent = row.advisory_id;
+    summary.replaceChildren(facts([
+      ["Affected software", packageLabel(row.purl)],
+      ["Provider", row.provider === "grype" ? "Grype" : row.provider],
+      ["Tracking state", readable(row.state)],
+      ["Verification", row.remediation_status && readable(row.remediation_status)]
+    ]));
+    if (!publicDashboard) summary.append(pageLink("vulnerabilities",
+      {target, q:row.advisory_id}, "Review severity, priority and deployment evidence", "control-link"));
+    evidence(summary, "Advanced finding record", row);
+    controls.replaceChildren();
+    result.replaceChildren();
+    function tool(label, render) {
+      button(controls, label, async control => {
+        const request = ++selection;
+        const active = () => current === generation && dialog.open && selection === request;
+        for (const item of controls.children) item.setAttribute("aria-pressed", String(item === control));
+        const panel = element("div");
+        result.replaceChildren(panel);
+        message(panel, "Loading " + label.toLowerCase() + "…");
+        try { await render(panel, active); }
+        catch (error) { if (active()) message(panel, error.message); }
+      }).setAttribute("aria-pressed", "false");
+    }
+    function records(panel, active, load, key, label, columns, cells) {
+      const cursors = [0];
+      let pending = false;
+      async function read(page = 0, after = 0) {
+        if (pending) return;
+        pending = true;
+        panel.setAttribute("aria-busy", "true");
+        try {
+          const report = await load(after);
+          if (!active()) return;
+          cursors[page] = after;
+          panel.replaceChildren();
+          table(panel, label, columns, report[key].map(cells), {stacked:true});
+          evidence(panel, "Advanced " + label.toLowerCase() + " record", report);
+          if (page) button(panel, "Previous " + label.toLowerCase() + " records", () => read(page - 1, cursors[page - 1]));
+          if (report.next_after > after) button(panel, "More " + label.toLowerCase() + " records", () => read(page + 1, report.next_after));
+        } catch (error) {
+          if (active()) message(panel, error.message);
+        } finally {
+          pending = false;
+          panel.removeAttribute("aria-busy");
+        }
+      }
+      return read();
+    }
+    tool("Finding history", async panel => {
+      panel.replaceChildren();
+      await showOccurrenceHistory(panel, target, row.id, true);
+      if (panel.isConnected && role !== "project_auditor" && !publicDashboard) {
+        showVerificationHistory(panel, target, row.id);
+      }
+    });
+    if (role !== "project_auditor" && !publicDashboard) tool("Exposure across projects", (panel, active) =>
+      records(panel, active, after => api("exposure?" + new URLSearchParams({advisory:row.advisory_id, after})),
+        "findings", "Project exposure", ["Project", "Package", "Evidence", "Review due"], record => {
+          const match = record.occurrence;
+          const project = sessionTargets.find(item => item.id === match.target_id);
+          return [pageLink("projects", {target:match.target_id}, project?.name || "Project " + match.target_id),
+            packageLabel(match.purl), badge(match.evidence), displayDate(record.due_at)];
+        }));
+    if (row.purl) tool("Plan update", (panel, active) => showFindingPlan(panel, target, row, active));
+    const route = reachabilityRoute(row.purl);
+    if (route) tool(route === "java-reachability" ? "Java reachability" : "Function reachability",
+      (panel, active) => showFindingReachability(panel, target, row, active));
+    if (role !== "project_auditor") tool("Exceptions", panel => {
+      panel.replaceChildren();
+      return showExceptionHistory(panel, target, row, true);
+    });
+    dialog.showModal();
+  };
+}
+
+async function renderTrackedFindings(container, target, current) {
+  const section = element("section");
+  section.append(element("h2", "Tracked findings"));
+  const list = element("div");
+  const controls = element("div", null, "pagination");
+  const status = element("p", null, "muted");
+  status.setAttribute("role", "status");
+  const inspect = findingInvestigation(section, target, current);
+  section.append(list, controls, status);
+  container.append(section);
+  const cursors = [0];
+  const sizes = [];
+  const retainedRows = new Set();
+  const retainedPages = 3;
+  let view, loading = false, first = 0, last = -1;
+  const previous = button(controls, "Previous findings", () => load(first - 1, true));
+  const more = button(controls, "More findings", () => load(last + 1));
+  previous.hidden = more.hidden = true;
+  async function load(index, replace = false) {
+    const after = cursors[index];
+    if (loading || after == null) return;
+    loading = true;
+    previous.disabled = more.disabled = true;
+    list.setAttribute("aria-busy", "true");
+    status.textContent = "Loading findings…";
+    try {
+      const report = await api("targets/" + target + "/lifecycle?report=false&after=" + after);
+      if (current !== generation || !section.isConnected) return;
+      if (replace) {
+        view?.body.replaceChildren();
+        retainedRows.clear();
+        sizes.length = 0;
+        first = index;
+      }
+      const fresh = report.occurrences.filter(row => {
+        if (row.id <= after || retainedRows.has(row.id)) return false;
+        retainedRows.add(row.id);
+        return true;
+      });
+      const rows = fresh.map(row => {
+        const action = element("div");
+        button(action, "View finding", () => inspect(row));
+        return [row.advisory_id, packageLabel(row.purl), row.provider === "grype" ? "Grype" : row.provider,
+          badge(row.state), action];
+      });
+      const oldCount = view?.body.rows.length || 0;
+      if (view) view.append(rows);
+      else {
+        list.replaceChildren();
+        view = table(list, null, ["Advisory", "Package", "Provider", "State", "Details"], rows,
+          {label:"Tracked findings", stacked:true, emptyMessage:"No tracked findings have been recorded for this project."});
+        view?.wrap.classList.add("tracked-findings-scroll");
+      }
+      if (view) {
+        fresh.forEach((row, offset) => { view.body.rows[oldCount + offset].dataset.findingId = row.id; });
+        sizes.push(rows.length);
+        if (sizes.length > retainedPages) {
+          const scrollTop = view.wrap.scrollTop, height = view.wrap.scrollHeight;
+          for (let count = sizes.shift(); count > 0; count--) {
+            retainedRows.delete(Number(view.body.rows[0].dataset.findingId));
+            view.body.deleteRow(0);
+          }
+          view.wrap.scrollTop = Math.max(0, scrollTop - (height - view.wrap.scrollHeight));
+          first++;
+        }
+        if (replace) view.wrap.scrollTop = 0;
+      }
+      last = index;
+      const next = report.next_after > after ? report.next_after : null;
+      if (cursors[index + 1] !== next) cursors.splice(index + 1, cursors.length, next);
+      const focused = document.activeElement;
+      previous.hidden = first === 0;
+      more.hidden = next == null;
+      more.textContent = "More findings";
+      status.textContent = view ? "Page " + (first + 1) + (last > first ? "–" + (last + 1) : "") +
+        " · " + view.body.rows.length.toLocaleString() + " findings shown" : "";
+      if ((focused === previous || focused === more) && focused.hidden) view?.wrap.focus({preventScroll:true});
+    } catch (error) {
+      if (current !== generation || !section.isConnected) return;
+      status.textContent = error.message;
+      if (last < 0) {
+        more.textContent = "Retry findings";
+        more.hidden = false;
+      }
+    } finally {
+      loading = false;
+      previous.disabled = more.disabled = false;
+      list.setAttribute("aria-busy", "false");
+    }
+  }
+  await load(0);
+}
+
+function configureSchedule(form, target, project, schedule, savedObservation, current) {
   const fields = form.elements;
   const {refresh_inventory:refreshInventory, allow_source_lookup:sourceLookup,
     allow_advisory_lookup:advisories, rematch, scan_grype:grype} = fields;
   const remote = /^(github:|container:|git\+)/.test(project?.source || "");
-  const savedObservation = inventory?.snapshot?.provenance?.id;
   fields.every_seconds.value = schedule?.interval_seconds ?? 3600;
   refreshInventory.checked = Boolean(schedule?.refresh_inventory);
   grype.checked = Boolean(schedule?.scan_grype);
   sourceLookup.checked = remote && refreshInventory.checked;
   advisories.checked = Boolean(schedule?.evaluate_osv);
   rematch.checked = Boolean(savedObservation && schedule?.rematch_observation_id === savedObservation);
+  if (schedule?.enabled === false) form.querySelector("button").textContent = "Save and resume schedule";
   const explanation = element("p", null, "muted schedule-status");
   form.after(explanation);
   function updateAvailableTasks() {
@@ -438,7 +912,7 @@ function configureSchedule(form, target, project, schedule, inventory, current) 
     if (remote && refreshInventory.checked && !sourceLookup.checked) {
       throw new Error("Allow recurring access to refresh this remote source.");
     }
-    if (!inventory && (!refreshInventory.checked || advisories.checked)) {
+    if (!savedObservation && (!refreshInventory.checked || advisories.checked)) {
       throw new Error("Import an inventory first, or schedule a source refresh before adding advisory checks.");
     }
     try {
@@ -453,205 +927,278 @@ function configureSchedule(form, target, project, schedule, inventory, current) 
       }
       throw error;
     }
-    if (current === generation) await refresh(target, "Monitoring schedule saved.");
+    if (current === generation) await refresh(target,
+      schedule?.enabled === false ? "Monitoring schedule resumed." : "Monitoring schedule saved.");
   }, current);
 }
 
-async function detail(confirmation) {
-  el("inventoryPolicyResult").textContent = "";
-  const current = ++generation, target = el("target").value, container = el("detail");
-  container.replaceChildren();
-  el("inventoryPolicyControls").hidden = true;
-  el("importForm").hidden = el("importNote").hidden = !target || role !== "operator";
-  el("sbom").value = "";
-  if (!target) return;
-  setStatus("Loading target…");
-  try {
-    if (linkedTriage?.target === target) {
-      el("importForm").hidden = el("importNote").hidden = true;
-      await renderTriage(container, linkedTriage, current);
-      if (current === generation) setStatus("");
-      return;
-    }
-    const scoped = role === "project_auditor" || publicDashboard;
-    const project = sessionTargets.find(row => String(row.id) === target);
-    const [life, schedule, inventory, summary] = await Promise.all([
-      api("targets/" + target + "/lifecycle"),
-      scoped ? null : api("targets/" + target + "/schedule"),
-      api("targets/" + target + "/inventory", {allowMissing:true}),
-      scoped && !project?.resolved ? api("portfolio/projects?target=" + target).catch(() => null) : null
-    ]);
-    if (current !== generation) return;
-    if (summary?.rows[0]) {
-      cacheScopedProject(summary.rows[0]);
-      el("target").selectedOptions[0].textContent = project.name;
-    }
-    const overview = element("section", null, "panel");
-    overview.append(element("h2", project?.name || "Project " + target));
-    const provenance = inventory?.snapshot?.provenance;
-    overview.append(facts([
-      ["Source", project?.source], ["Owner", project?.owner],
-      ["Inventory", inventory ? inventory.inventory.components.length.toLocaleString() + " components" : "No saved inventory"],
-      ["Inventory context", provenance && readable(provenance.context)],
-      ["Inventory origin", provenance && readable(provenance.origin)],
-      ["Latest evaluation", displayDate(life.evaluation?.evaluated_at) || "No saved evaluation"],
-      ["Monitoring", scoped ? null : schedule?.enabled ? "Scheduled" : schedule ? "Paused" : "Unscheduled"]
-    ]));
-    const projectLinks = element("div", null, "detail-actions");
-    for (const page of ["technologies", "vulnerabilities", "evidence", "remediation"]) {
-      projectLinks.append(pageLink(page, {target}, pages[page][0], "control-link"));
-    }
-    if (!publicDashboard) overview.append(projectLinks);
-    container.append(overview);
-    renderInventory(container, target, inventory, current);
-    renderReachability(container, target, inventory, current);
-    const findings = document.createElement("section"); container.append(findings);
-    const history = document.createElement("section"); container.append(history);
-    const updatePlan = element("section");
-    let historyRequest = 0;
-    let planRequest = 0;
-    async function showHistory(row, after = 0) {
-      const request = ++historyRequest;
-      const data = await api("targets/" + target + "/remediations/" + row.id + "?after=" + after);
-      if (current !== generation || request !== historyRequest) return;
-      if (!after) history.replaceChildren();
-      evidence(history, "Remediation history for " + row.advisory_id, data.remediations);
-      if (data.next_after) button(history, "More remediation history", async control => {
-        await showHistory(row, data.next_after); control.remove();
-      });
-    }
-    function findingsPage(page) {
-      const rows = page.occurrences.map(row => {
-        const action = document.createElement("span");
-        if (role !== "project_auditor" && !publicDashboard) button(action, row.remediation_status || "View history", () => showHistory(row));
-        if (role !== "project_auditor" && !publicDashboard) button(action, "Exposure across targets", async () => {
-          async function page(after) {
-            const query = new URLSearchParams({advisory: row.advisory_id, after});
-            const report = await api("exposure?" + query);
-            if (current !== generation) return;
-            evidence(history, "Exposure for " + row.advisory_id, report);
-            if (report.next_after) button(history, "More exposure", async control => {
-              await page(report.next_after); control.remove();
-            });
-          }
-          await page(0);
-        });
-        if (row.purl) button(action, "Plan update", async () => {
-          const request = ++planRequest;
-          const query = new URLSearchParams({advisory: row.advisory_id, purl: row.purl});
-          const plan = await api("targets/" + target + "/remediation-plan?" + query);
-          if (current !== generation || request !== planRequest) return;
-          if (!updatePlan.isConnected) history.after(updatePlan);
-          updatePlan.replaceChildren();
-          if (plan.reason === "conflicting_provider_evidence") {
-            updatePlan.append(element("h3", "Conflicting provider evidence"), element("p", plan.action));
-            const providerValue = value => Array.isArray(value) ? value.join(", ") : readable(value);
-            table(updatePlan, null, ["Evidence", "OSV", "Grype"], plan.conflict.differences.map(difference => [
-              readable(difference.field), providerValue(difference.osv), providerValue(difference.grype),
-            ]));
-          }
-          evidence(updatePlan, "Dependency update plan", plan);
-        });
-        const route = reachabilityRoute(row.purl);
-        if (route) button(action, route === "java-reachability" ? "Java reachability" : "Function reachability", async () => {
-          const report = await reachabilityReport(target, row.advisory_id, row.purl);
-          if (current === generation) evidence(history, "Function reachability for " + row.advisory_id, report);
-        });
-        const exceptions = document.createElement("span");
-        async function showExceptions(after = 0) {
-          const data = await api("targets/" + target + "/exceptions/" + row.id + "?after=" + after);
-          if (current !== generation) return;
-          evidence(exceptions, "Exception records for " + row.advisory_id, data.exceptions);
-          if (data.next_after) button(exceptions, "More exceptions", async control => {
-            await showExceptions(data.next_after); control.remove();
-          });
-        }
-        if (role !== "project_auditor") button(exceptions, row.active_exception_id ? "Active exception" : "Exception history", async control => {
-          await showExceptions(); control.remove();
-          if (current === generation && role === "operator") exceptionForm(exceptions, row, target);
-        });
-        return [row.advisory_id,row.purl,row.provider,row.state,action,exceptions];
-      });
-      table(findings, "Findings", ["Advisory","Package","Provider","State","Remediation","Exceptions"], rows);
-      if (page.next_after) button(findings, "More findings", async control => {
-        const next = await api("targets/" + target + "/lifecycle?report=false&after=" + page.next_after);
-        if (current === generation) { control.remove(); findingsPage(next); }
-      });
-    }
-    findingsPage(life);
-    button(container, "Compare provider evidence", async control => {
-      const report = await api("targets/" + target + "/correlation");
-      if (current !== generation) return;
-      evidence(container, "Provider correlation: " + report.status, report);
-      control.remove();
-    });
-    const assessed = life.evaluation?.report?.advisories;
-    if (Array.isArray(assessed)) table(container, "Evaluated risk", ["Advisory","Scope","Priority","Reason"],
-      assessed.flatMap(row => [
-        [row.display_id, "Target", row.assessment?.priority, row.assessment?.reason],
-        ...Object.entries(row.package_policies || {}).map(([purl, policy]) =>
-          [row.display_id, purl, policy.assessment.priority, policy.assessment.reason])
-      ]));
-    evidence(container, "Latest evaluation and risk evidence", life.evaluation);
-    async function policyHistory(after, control) {
-      const report = await api("targets/" + target + "/risk-history?after=" + after);
-      if (current !== generation) return;
-      evidence(history, "Business policy decisions", report.evaluations);
-      control.remove();
-      if (report.next_after) button(history, "More policy decisions", next => policyHistory(report.next_after, next));
-    }
-    button(container, "View business policy history", control => policyHistory(0, control));
-    if (role !== "project_auditor") evidence(container, "Schedule", schedule);
-    if (role === "operator") {
-      const controls = el("targetControls").content.cloneNode(true);
-      const assignment = controls.querySelector(".assignment"), settings = controls.querySelector(".schedule");
-      assignment.elements.owner.value = el("target").selectedOptions[0].dataset.owner;
-      onTargetSubmit(assignment, async form => {
-        await postJson("targets/" + target + "/owner", {owner:form.elements.owner.value});
-        if (current === generation) await refresh(target, "Project owner saved.");
-      }, current);
-      configureSchedule(settings, target, project, schedule, inventory, current);
-      const purge = controls.querySelector(".purge");
-      purge.querySelector("[data-project-id]").textContent = target;
-      onTargetSubmit(purge, async form => {
-        if (form.elements.confirm.value !== target) throw new Error("Enter the exact project ID to confirm deletion.");
-        try {
-          await api("targets/" + target, {method:"DELETE", headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({confirm:target})});
-        } catch (error) {
-          if (error.status === 409) throw new Error("This project has active work. Stop workers and wait for active work to finish or expire.");
-          throw error;
-        }
-        if (current !== generation) return;
-        globalThis.history.replaceState(null, "", routeHref("projects"));
-        await refresh(null, "Project permanently deleted.");
-      }, current);
-      container.append(controls);
-    }
-    if (schedule?.enabled && role === "operator") {
-      button(container, "Pause schedule", async () => {
-        await api("targets/" + target + "/schedule/pause", {method:"POST"});
-      if (current === generation) await detail("Monitoring schedule paused.");
-      });
-    }
-    if (life.evaluation && role !== "project_auditor") {
-      const deliveryPanel = element("section");
-      container.append(deliveryPanel);
-      await evaluationDeliveries(deliveryPanel, life.evaluation.id, () => current === generation);
-    }
-    if (current === generation) setStatus(confirmation || "Target loaded.", "success");
-  } catch (error) { if (current === generation) setStatus(error.message, "error"); }
+const projectSections = {
+  overview:"Overview", vulnerabilities:"Vulnerabilities", technologies:"Technologies",
+  evidence:"Evidence", monitoring:"Monitoring", settings:"Settings"
+};
+const projectPortfolioSections = {
+  vulnerabilities:"vulnerabilities", technologies:"technologies", evidence:"evidence",
+  remediation:"vulnerabilities", activity:"monitoring"
+};
+
+function projectSection(route) {
+  if (route.page !== "projects") return projectPortfolioSections[route.page];
+  const section = route.params.get("section");
+  if (Object.hasOwn(projectSections, section)) return section;
+  return ({inventory:"technologies", schedule:"monitoring", configuration:"settings", delete:"settings"})[
+    route.params.get("check")] || "overview";
 }
 
-async function evaluationDeliveries(container, evaluation, isCurrent) {
+function projectLink(target, section, label, extra = {}) {
+  return pageLink("projects", {target, ...(section === "overview" ? {} : {section}), ...extra}, label, "control-link");
+}
+
+function projectHeading(name, section) {
+  el("pageHeading").textContent = name;
+  el("breadcrumb").textContent = name + " / " + projectSections[section];
+  document.title = name + " | " + projectSections[section] + " | A.S.E.";
+}
+
+function renderProjectContext(target, section, triage) {
+  const toolbar = el("projectContext").querySelector(".detail-toolbar");
+  const back = toolbar.querySelector("a");
+  back.textContent = triage ? "All vulnerabilities" : "All projects";
+  back.href = routeHref(triage ? "vulnerabilities" : "projects");
+  toolbar.querySelector("label").hidden = Boolean(triage);
+  el("target").value = target;
+  const project = sessionTargets.find(row => String(row.id) === target);
+  projectHeading(project?.name || "Project " + target, section);
+  el("pageDescription").textContent = project?.owner ? "Owner · " + project.owner : "";
+  el("pageDescription").hidden = !el("pageDescription").textContent;
+  const nav = el("projectNav");
+  nav.hidden = Boolean(triage);
+  nav.replaceChildren();
+  if (triage) return;
+  for (const [key, label] of Object.entries(projectSections)) {
+    if (publicDashboard && ["monitoring", "settings"].includes(key)) continue;
+    const link = projectLink(target, key, label);
+    if (key === section) link.setAttribute("aria-current", "page");
+    nav.append(link);
+  }
+}
+
+function registrationNextStep(container, project, record, target) {
+  const source = project?.source || "";
+  const canRefresh = /^(github:|git\+|ase-directory:)/.test(source) ||
+    (source.startsWith("container:") && source.includes("@"));
+  const inventory = record?.observation;
+  const panel = element("section", null, "panel");
+  const actions = element("div", null, "detail-actions");
+  panel.append(element("h2", "Next step"), element("p", inventory ?
+    "The software inventory is saved. Set up a scan and have an authorized worker run it to get assessment results." :
+    canRefresh ?
+      "Set up monitoring to collect software inventory and scan it with an authorized worker, or import an inventory you already have." :
+      "Import a software inventory file (SBOM) before setting up vulnerability scans."), actions);
+  if (inventory || canRefresh) actions.append(projectLink(target, "monitoring", "Set up monitoring", {check:"schedule"}));
+  if (!inventory) actions.append(projectLink(target, "settings", "Import software inventory", {check:"import"}));
+  container.prepend(panel);
+}
+
+function renderProjectOverview(container, target, record) {
+  const assessment = record.assessment;
+  const security = overviewPanel("Security posture");
+  const metrics = element("div", null, "overview-stats project-overview-stats");
+  metrics.append(
+    overviewStat(null, "Recorded components", record.component_count),
+    overviewStat(null, "Critical findings", assessment?.critical, "vulnerabilities", {target, filter:"current-critical"}),
+    overviewStat(null, "High findings", assessment?.high, "vulnerabilities", {target, filter:"current-high"}),
+    overviewStat(null, "Urgent priorities", assessment?.p0, "vulnerabilities", {target, filter:"priority-p0"}),
+    overviewStat(null, "High priorities", assessment?.p1, "vulnerabilities", {target, filter:"priority-p1"})
+  );
+  security.append(metrics);
+  if (assessment?.partial) security.append(element("p", "Coverage is incomplete. Counts reflect the available evidence.", "muted"));
+  if (assessment) {
+    security.append(facts([["Deployment", assessment.confirmed_deployment != null
+      ? assessment.confirmed_deployment.toLocaleString() + " confirmed findings"
+      : assessment.deployment_assessed ? "Unknown exposure" : "Deployment not assessed"]]));
+  }
+  const monitoring = overviewPanel("Assessment health");
+  monitoring.append(projectAssessmentStatus(assessment), facts([
+    ["Inventory refreshed", displayDate(record.inventory_updated)],
+    ["Schedule", record.monitoring_configuration && monitoringLabel(record.monitoring_configuration)],
+    ["Next run", record.enabled ? displayDate(record.next_due) : null]
+  ]));
+  if (!publicDashboard) monitoring.append(projectLink(target, "evidence", "Review evidence"));
+  container.append(security, monitoring);
+  const issues = record.issues || [];
+  if (issues.length || assessment?.reason) {
+    const attention = overviewPanel("Recommended actions");
+    if (assessment?.reason && !issues.some(issue => issue.reason === assessment.reason)) {
+      attention.append(element("p", assessment.reason));
+    }
+    const assessmentActions = [...new Set(Object.values(assessment?.providers || {})
+      .map(check => check.action).filter(Boolean))];
+    for (const action of assessmentActions) attention.append(element("p", action, "muted"));
+    for (const issue of issues) {
+      attention.append(element("p", issue.reason + ". " + issue.action));
+    }
+    container.append(attention);
+  }
+}
+
+function renderProjectMonitoring(container, target, project, record, schedule, current, check) {
+  const panel = overviewPanel("Monitoring schedule");
+  panel.append(facts([
+    ["Schedule", record.monitoring_configuration && monitoringLabel(record.monitoring_configuration)],
+    ["Status", record.schedule_status && monitoringLabel(record.schedule_status)],
+    ["Tasks", record.configured_tasks?.join(", ")],
+    ["Last successful run", role === "project_auditor" ? null :
+      displayDate(schedule?.last_succeeded_at) || "No successful run recorded"],
+    ["Last failed run", displayDate(schedule?.last_failed_at)],
+    ["Consecutive failed runs", schedule?.consecutive_failures || null],
+    ["Next run", schedule?.enabled ? displayDate(schedule.next_due_at) : null]
+  ]));
+  const issue = record.issues?.find(item => item.check === "schedule");
+  if (issue) panel.append(element("p", issue.reason + ". " + issue.action));
+  if (schedule) evidence(panel, "Technical schedule record", schedule);
+  if (role === "operator") {
+    const form = el("targetControls").content.querySelector(".schedule").closest("details").cloneNode(true);
+    configureSchedule(form.querySelector("form"), target, project, schedule, record.observation, current);
+    panel.append(form);
+    if (check === "schedule" && !schedule) form.open = true;
+    if (schedule?.enabled) button(panel, "Pause schedule", async () => {
+      await api("targets/" + target + "/schedule/pause", {method:"POST"});
+      if (current === generation) await renderRoute("Monitoring schedule paused.");
+    });
+  }
+  container.append(panel);
+  const history = overviewPanel("Monitoring history", pageLink("activity", {target, filter:"evaluation"}, "View assessment history"));
+  if (role !== "project_auditor") {
+    const deliveries = element("div");
+    button(history, "View assessment deliveries", async control => {
+      const life = await api("targets/" + target + "/lifecycle?report=false&limit=1");
+      if (current !== generation) return;
+      if (life.evaluation) await evaluationDeliveries(deliveries, life.evaluation.id, () => current === generation);
+      else message(deliveries, "This project has no saved assessment to send.");
+      if (current === generation) control.remove();
+    });
+    history.append(deliveries);
+  }
+  container.append(history);
+}
+
+function renderProjectSettings(container, target, project, record, current, check) {
+  const settings = overviewPanel("Project settings");
+  settings.append(facts([["Source", project?.source], ["Owner", project?.owner || record.owner],
+    ["Source category", record.source_category]]));
+  container.append(settings);
+  if (role !== "operator") return;
+  const controls = el("targetControls").content;
+  const assignment = controls.querySelector(".assignment").cloneNode(true);
+  assignment.elements.owner.value = project?.owner ?? "";
+  onTargetSubmit(assignment, async form => {
+    await postJson("targets/" + target + "/owner", {owner:form.elements.owner.value});
+    if (current === generation) await refresh(target, "Project owner saved.");
+  }, current);
+  settings.append(assignment);
+  el("importForm").hidden = el("importNote").hidden = false;
+  el("inventoryPolicyControls").hidden = !record.observation;
+  const deletion = controls.querySelector("dialog").cloneNode(true);
+  const purge = deletion.querySelector(".purge");
+  purge.querySelector("[data-project-id]").textContent = target;
+  deletion.querySelector("[data-close]").addEventListener("click", () => deletion.close());
+  const feedback = deletion.querySelector("[role=status]");
+  deletion.addEventListener("close", () => { purge.reset(); feedback.textContent = ""; });
+  onTargetSubmit(purge, async form => {
+    if (form.elements.confirm.value !== target) {
+      feedback.textContent = "Enter the exact project ID to confirm deletion.";
+      return;
+    }
+    feedback.textContent = "";
+    try {
+      await api("targets/" + target, {method:"DELETE", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({confirm:target})});
+    } catch (error) {
+      feedback.textContent = error.status === 409
+        ? "This project has active work. Stop workers and wait for active work to finish or expire." : error.message;
+      return;
+    }
+    if (current !== generation) return;
+    deletion.close();
+    globalThis.history.replaceState(null, "", routeHref("projects"));
+    await refresh(null, "Project permanently deleted.");
+  }, current);
+  button(settings, "Delete project", () => deletion.showModal());
+  container.append(deletion);
+  if (check === "delete") deletion.showModal();
+  if (check === "import") {
+    el("sbom").scrollIntoView({block:"center"});
+    el("sbom").focus({preventScroll:true});
+  }
+}
+
+async function detail(route, current, confirmation, signal) {
+  const {target, triage} = route, container = el("detail");
+  const section = projectSection(route), check = route.params.get("check");
+  const project = sessionTargets.find(row => String(row.id) === target);
+  setStatus("Loading project…");
+  if (triage) {
+    await renderTriage(container, triage, current, signal);
+    if (current === generation) setStatus("");
+    return;
+  }
+  const needsSummary = ["overview", "monitoring", "settings"].includes(section) ||
+    (role === "project_auditor" && !project?.resolved);
+  const [summary, schedule, inventory, publicLifecycle] = await Promise.all([
+    !publicDashboard && needsSummary ? api("portfolio/projects?target=" + target +
+      (section === "overview" ? "" : "&assessment=false")) : null,
+    section === "monitoring" && role !== "project_auditor" && !publicDashboard ? api("targets/" + target + "/schedule") : null,
+    section === "technologies" ? api("targets/" + target + "/inventory", {allowMissing:true}) : null,
+    publicDashboard && section === "overview" ? api("targets/" + target + "/lifecycle?report=false&limit=1") : null
+  ]);
+  if (current !== generation) return;
+  const projectRow = summary?.rows[0];
+  if (projectRow) {
+    if (role === "project_auditor") cacheScopedProject(projectRow);
+    projectHeading(projectRow.title, section);
+    el("target").selectedOptions[0].textContent = projectRow.title;
+  }
+  const record = projectRow?.details || (publicLifecycle ? {
+    assessment:{last_success:publicLifecycle.evaluation?.evaluated_at}
+  } : {});
+  if (section === "overview") {
+    renderProjectOverview(container, target, record);
+    if (confirmation?.registration && role === "operator") registrationNextStep(container, project, record, target);
+  } else if (section === "vulnerabilities") {
+    if (!publicDashboard) {
+      const links = element("div", null, "detail-actions");
+      links.append(pageLink("vulnerabilities", {target, filter:"current"}, "Browse vulnerability evidence", "control-link"),
+        pageLink("remediation", {target}, "Remediation", "control-link"));
+      container.append(links);
+    }
+    await renderTrackedFindings(container, target, current);
+  } else if (section === "technologies") {
+    if (!publicDashboard) container.append(pageLink("technologies", {target}, "Browse project technologies", "control-link"));
+    renderInventory(container, target, inventory, current);
+    renderReachability(container, target, inventory, current);
+  } else if (section === "evidence") {
+    if (!publicDashboard) container.append(pageLink("evidence", {target}, "Browse saved evidence", "control-link"));
+    renderProjectEvidence(container, target, current);
+  } else if (section === "monitoring" && !publicDashboard) {
+    renderProjectMonitoring(container, target, project, record, schedule, current, check);
+  } else if (section === "settings" && !publicDashboard) {
+    renderProjectSettings(container, target, project, record, current, check);
+  }
+  if (current === generation) setStatus(confirmation?.registration ? "Project registered successfully." : confirmation || "", confirmation ? "success" : "");
+}
+
+async function evaluationDeliveries(container, evaluation, isCurrent, signal) {
   const path = "evaluations/" + evaluation + "/deliveries";
   const records = element("div");
-  const [response] = await Promise.all([api(path), loadProfile(generation)]);
+  const [response] = await Promise.all([api(path, {signal}), loadProfile(generation)]);
   if (!isCurrent()) return;
   const render = deliveries => {
     records.replaceChildren();
-    table(records, "Notification delivery", ["Destination", "State", "Attempts", "Last outcome"],
-      deliveries.map(row => [row.destination, badge(row.state), String(row.attempts), row.last_outcome || "—"]));
+    table(records, "Notification delivery", ["Destination", "Status", "Attempts", "Last outcome"],
+      deliveries.map(row => [pageLink("notifications", {delivery:"delivery-" + row.id}, row.destination, "data-row-link"),
+        badge(deliveryLabel(row.state)), String(row.attempts),
+        row.last_outcome ? readable(row.last_outcome) : "No outcome recorded"]),
+      {stacked:true, emptyMessage:"No deliveries are recorded for this assessment."});
   };
   container.replaceChildren(records);
   render(response);
@@ -664,8 +1211,12 @@ async function evaluationDeliveries(container, evaluation, isCurrent) {
   form.append(label, submit);
   container.append(form);
   onTargetSubmit(form, async () => {
-    await postJson(path, {destinations:[select.value]});
-    const updated = await api(path);
+    const destination = select.value;
+    if (!window.confirm("Queue assessment #" + evaluation + " for " + destination +
+        "? The destination can receive assessment details according to its configuration.")) return;
+    await postJson(path, {destinations:[destination]});
+    operationsReport = null;
+    const updated = await api(path, {signal});
     if (isCurrent()) {
       render(updated);
       setStatus("Notification queued.", "success");
@@ -673,30 +1224,23 @@ async function evaluationDeliveries(container, evaluation, isCurrent) {
   });
 }
 
-function showRoute() {
-  const form = el("routeForm"), owner = form.elements.owner.value;
-  const route = profileSettings && Object.hasOwn(profileSettings.routes, owner) ? profileSettings.routes[owner] : null;
-  for (const name of ["p0","p1","grype_summary","verified_remediation"]) {
-    for (const option of form.elements[name].options) option.selected = Boolean(route?.[name]?.includes(option.value));
-  }
-  form.elements.remove.disabled = !route;
-}
 function showProfile(settings) {
   profileSettings = settings;
-  el("profileControls").hidden = el("notificationRoutes").hidden = !settings;
+  const worker = el("workerForm");
+  worker.hidden = !settings || role !== "operator";
+  worker.elements.trusted.checked = Boolean(settings?.trusted);
+  const providers = Object.entries(settings?.providers || {}).filter(([, configured]) => configured).map(([name]) => name);
+  el("providerStatus").textContent = settings ? (providers.length ? "Configured providers: " + providers.join(", ") :
+    "No pinned providers are configured.") : role === "operator" ?
+    "Dashboard changes require an operator-editable deployment profile. Use the host configuration if browser editing is unavailable." :
+    "An operator or host administrator can change worker permissions.";
   if (!settings) return;
-  const providers = Object.entries(settings.providers).filter(([, configured]) => configured).map(([name]) => name);
-  el("providerStatus").textContent = "Configured providers: " + (providers.join(", ") || "none");
-  el("workerForm").elements.trusted.checked = settings.trusted;
-  el("routeOwners").replaceChildren(...Object.keys(settings.routes).map(owner => new Option(owner, owner)));
-  for (const name of ["p0","p1","grype_summary","verified_remediation"]) {
-    const destinations = name === "grype_summary" ? (settings.slack_destinations || []) : settings.destinations;
-    el("routeForm").elements[name].replaceChildren(...destinations.map(dest => new Option(dest, dest)));
-    el("routeForm").elements[name].disabled = !destinations.length;
+  const readiness = el("workerPermissionReadiness");
+  if (readiness) {
+    readiness.textContent = settings.trusted ? "Enabled" : "Disabled";
+    if (settings.trusted) readiness.dataset.tone = "healthy";
+    else delete readiness.dataset.tone;
   }
-  el("routeForm").hidden = !settings.destinations.length;
-  el("noRouteDestinations").hidden = settings.destinations.length > 0;
-  showRoute();
 }
 async function loadProfile(current) {
   if (role !== "operator" || profileSettings !== undefined) return;
@@ -705,28 +1249,24 @@ async function loadProfile(current) {
   if (current === generation && profileSettings === undefined) showProfile(settings);
 }
 
-async function saveProfile(change) {
-  const request = generation;
+onTargetSubmit(el("workerForm"), async (form, current) => {
+  const status = el("workerStatus");
+  status.textContent = "Saving permission…";
+  delete status.dataset.tone;
   try {
-    const saved = await postJson("profile", {revision:profileSettings.revision, change});
-    if (request === generation) { showProfile(saved); setStatus("Profile saved.", "success"); }
+    const saved = await postJson("profile", {revision:profileSettings.revision,
+      change:{action:"worker", trusted:form.elements.trusted.checked}});
+    if (current !== generation) return;
+    showProfile(saved);
+    status.textContent = "Worker permission saved.";
+    status.dataset.tone = "success";
   } catch (error) {
-    if (request === generation) setStatus(error.message + " Refresh to reload the current profile.", "error");
+    if (current !== generation) return;
+    status.textContent = error.status === 422 ?
+      "Permission could not be saved. Check that the profile is writable and its pinned providers can be verified." :
+      error.status === 409 ? "The profile changed. Refresh before retrying." : error.message;
+    status.dataset.tone = "error";
   }
-}
-el("workerForm").addEventListener("submit", event => {
-  event.preventDefault(); saveProfile({action:"worker", trusted:event.currentTarget.elements.trusted.checked});
-});
-el("routeForm").elements.owner.addEventListener("input", showRoute);
-el("routeForm").addEventListener("submit", event => {
-  event.preventDefault(); const form = event.currentTarget;
-  const selected = name => Array.from(form.elements[name].selectedOptions, option => option.value);
-  const p0 = selected("p0"), p1 = selected("p1"), grype_summary = selected("grype_summary"), verified_remediation = selected("verified_remediation");
-  if (!p0.length && !p1.length && !grype_summary.length && !verified_remediation.length) { el("status").textContent = "Select a destination to save a route."; return; }
-  saveProfile({action:"route", owner:form.elements.owner.value, p0, p1, grype_summary, verified_remediation});
-});
-el("routeForm").elements.remove.addEventListener("click", () => {
-  if (el("routeForm").reportValidity()) saveProfile({action:"route", owner:el("routeForm").elements.owner.value, p0:[], p1:[], grype_summary:[], verified_remediation:[]});
 });
 
 onTargetSubmit(el("inventoryPolicyForm"), async (form, current) => {
@@ -740,10 +1280,13 @@ onTargetSubmit(el("inventoryPolicyForm"), async (form, current) => {
 });
 async function refresh(selected, confirmation, restoredSession) {
   globalThis.ASESystem?.clearProjectToken();
+  technologyRequest?.abort();
+  vulnerabilityRequest?.abort();
+  evidenceRequest?.abort();
+  systemRequest?.abort();
   const current = ++generation;
   setStatus("Loading monitoring data…");
-  for (const id of ["detail", "health", "target", "behaviorList", "behaviorDetail"]) el(id).replaceChildren();
-  el("behaviorControls").hidden = true;
+  for (const id of ["detail", "target"]) el(id).replaceChildren();
   try {
     const session = restoredSession ?? await api("session");
     if (current !== generation) return;
@@ -763,14 +1306,14 @@ async function refresh(selected, confirmation, restoredSession) {
     el("sessionRole").textContent = session.username ? session.username + " · " + roleName : roleName;
     el("accountButton").hidden = authMethod !== "password";
     el("systemNav").hidden = limited;
-    el("behaviorImport").hidden = role !== "operator";
-    el("riskForm").closest("details").hidden = role !== "operator";
+    el("riskTools").hidden = role !== "operator";
     showProfile(null);
     profileSettings = undefined;
     el("target").replaceChildren(...targetOptions());
-    el("deliveryTarget").replaceChildren();
     if (selected != null) {
-      const href = routeHref("projects", {target:selected});
+      const route = readRoute();
+      const section = route.page === "projects" && route.target === String(selected) ? projectSection(route) : "overview";
+      const href = projectLink(selected, section).hash;
       if (location.hash !== href) history.pushState(null, "", href);
     }
     await renderRoute(confirmation);
@@ -796,9 +1339,9 @@ async function loadTargets(current) {
   try {
     const targets = await request;
     if (current !== generation || targets === sessionTargets) return;
+    for (const target of targets) target.name = target.display_name || target.name;
     sessionTargets = targets;
     el("target").replaceChildren(...targetOptions());
-    el("deliveryTarget").replaceChildren(...targetOptions());
   } catch (error) {
     if (targetRequest === request) targetRequest = undefined;
     throw error;
@@ -815,11 +1358,20 @@ function openProject(target) {
 
 function endSession() {
   globalThis.ASESystem?.clearProjectToken();
+  technologyRequest?.abort();
+  vulnerabilityRequest?.abort();
+  evidenceRequest?.abort();
+  activityRequest?.abort();
+  remediationRequest?.abort();
+  systemRequest?.abort();
+  listReturns.clear();
+  vulnerabilityListReturn = null;
+  evidenceListReturn = null;
   generation++;
   connected = false;
   closeAccount();
   closeRecovery();
-  el("behaviorImport").reset();
+  if (el("projectRegistration").open) el("projectRegistration").close();
   el("inventoryPolicyForm").reset();
   el("inventoryPolicyResult").textContent = "";
   authMethod = "";
@@ -831,14 +1383,17 @@ function endSession() {
   operationsReport = null;
   showProfile(null);
   resetCredentialForm(el("login"));
-  for (const id of ["routeForm","registerForm","riskForm","workerForm"]) el(id).reset();
-  el("riskResult").textContent = "";
+  for (const id of ["registerForm","riskForm","workerForm"]) el(id).reset();
+  showRiskInputMode();
+  el("riskResult").replaceChildren();
+  el("riskStatus").textContent = "";
+  el("workerStatus").textContent = "";
   el("workspace").hidden = true;
   el("authentication").hidden = false;
   el("login").hidden = true;
   el("authentication").querySelector(".sign-in").append(el("status"));
-  for (const id of ["detail","target","health","behaviorList","behaviorDetail","overviewContent",
-    "portfolioData","portfolioFilters","resultDetail","systemPage","deliveryTarget","deliveryPanel"]) el(id).replaceChildren();
+  for (const id of ["detail","target","overviewContent",
+    "portfolioData","portfolioFilters","resultDetail","systemPage"]) el(id).replaceChildren();
 }
 
 function setPasswordVisibility(form, visible) {
@@ -1092,7 +1647,10 @@ el("refresh").addEventListener("click", () => {
   if (publicDashboard) return renderRoute();
   return refresh();
 });
-el("target").addEventListener("change", event => openProject(event.currentTarget.value));
+el("target").addEventListener("change", event => {
+  const target = event.currentTarget.value;
+  if (target) location.hash = projectLink(target, projectSection(readRoute()) || "overview").hash;
+});
 el("disconnect").addEventListener("click", async event => {
   const control = event.currentTarget;
   if (authMethod === "gateway") {
@@ -1160,42 +1718,192 @@ onTargetSubmit(el("importForm"), async (form, current) => {
   if (!file || !target) return;
   if (file.size > 16 * 1024 * 1024) { el("status").textContent = "Inventory exceeds the 16 MiB limit."; return; }
   await api("targets/" + target + "/inventory", {method:"POST", body:file});
-  if (generation === current) await detail();
+  if (generation === current) await renderRoute("Software inventory imported.");
 });
 
-el("registerForm").addEventListener("submit", async event => {
+const registerForm = el("registerForm");
+const registerFields = registerForm.elements;
+const repositoryProviders = {
+  ...window.ASESystem.repositories,
+  https: ["Other HTTPS Git", "https://git.example.com/team/repository.git"]
+};
+for (const [key, [label]] of Object.entries(repositoryProviders)) {
+  registerFields.provider.add(new Option(label, key));
+}
+
+function showProjectSource() {
+  const type = registerFields.sourceType.value;
+  const isRepository = type === "repository", isTechnology = type === "technology";
+  el("repositoryProvider").hidden = registerFields.provider.disabled = !isRepository;
+  el("projectVersion").hidden = registerFields.version.disabled = !isTechnology;
+  registerFields.version.required = isTechnology;
+  const https = registerFields.provider.value === "https";
+  const provider = repositoryProviders[registerFields.provider.value];
+  const [label, example, help] = {
+    repository: [https ? "Repository URL" : "Repository URL or path", provider[1],
+      (https ? "Example: https://git.example.com/team/repository.git." :
+        "Paste the complete HTTPS URL or use the path shown for the selected provider.") +
+      " Private repositories require authorized worker access."],
+    local: ["Worker path", "/srv/projects/customer-portal",
+      "Use an absolute path on the A.S.E. worker. Register a directory for source refresh, or import software inventory for an artifact after registration."],
+    container: ["Container image", "registry.example.com/team/portal:2.4",
+      "Use an image tag or digest. Recurring source refresh requires a digest and authorized registry access."],
+    technology: ["Product name", "OpenSSL",
+      "Declare the exact installed product and version. The declaration creates an inventory record."]
+  }[type];
+  el("projectSourceLabel").textContent = label;
+  registerFields.source.placeholder = example;
+  registerFields.source.maxLength = isTechnology ? 255 : 1024;
+  el("projectSourceHelp").textContent = help;
+}
+
+function changeProjectSource() {
+  registerFields.source.value = "";
+  registerFields.source.setCustomValidity("");
+  el("projectRegistrationStatus").textContent = "";
+  showProjectSource();
+}
+for (const select of [registerFields.sourceType, registerFields.provider]) {
+  select.addEventListener("change", changeProjectSource);
+}
+registerFields.source.addEventListener("input", () => registerFields.source.setCustomValidity(""));
+el("addProject").addEventListener("click", () => {
+  showProjectSource();
+  el("projectRegistration").showModal();
+});
+el("closeProjectRegistration").addEventListener("click", () => el("projectRegistration").close());
+
+function registrationSource(type, provider, value) {
+  if (!value) throw new Error("Enter a source for this project.");
+  if (type === "repository") return window.ASESystem.repositorySource(provider, value);
+  if (type === "local" && !/^(\/|[a-z]:[\\/]|\\\\)/i.test(value)) {
+    throw new Error("Enter an absolute path on the A.S.E. worker.");
+  }
+  if (type === "container") {
+    if (value.includes("://") || /\s/.test(value)) throw new Error("Enter a container image such as registry.example.com/team/portal:2.4.");
+    return "container:" + value;
+  }
+  return value;
+}
+
+registerForm.addEventListener("submit", async event => {
   event.preventDefault();
-  const form = event.currentTarget, current = generation, control = form.querySelector("button");
-  const input = Object.fromEntries([...new FormData(form)].filter(([, value]) => value.trim()));
-  const isCurrent = () => current === generation;
-  await withPending(control, isCurrent, async () => {
-    const target = await postJson("targets", input);
-    if (isCurrent()) { form.reset(); await refresh(target.id, "Project registered."); }
-  });
+  const current = generation;
+  const modal = el("projectRegistration"), result = el("projectRegistrationStatus");
+  const control = registerForm.querySelector("button");
+  const {sourceType, provider, source, name, owner, version} = registerFields;
+  const type = sourceType.value;
+  let normalized;
+  try {
+    normalized = registrationSource(type, provider.value, source.value.trim());
+  } catch (error) {
+    source.setCustomValidity(error.message);
+    source.reportValidity();
+    return;
+  }
+  if (type === "technology" && !version.value.trim()) {
+    result.dataset.tone = "error";
+    result.textContent = "Enter the installed version.";
+    version.focus();
+    return;
+  }
+  control.disabled = true;
+  result.dataset.tone = "";
+  result.textContent = "Registering project…";
+  try {
+    const target = await postJson("targets", {
+      source:normalized, name:name.value.trim() || null, owner:owner.value.trim() || null,
+      version:type === "technology" ? version.value.trim() : null
+    });
+    if (current === generation) {
+      if (modal.open) modal.close();
+      registerForm.reset();
+      showProjectSource();
+      result.textContent = "";
+      await refresh(target.id, {registration:true});
+    }
+  } catch (error) {
+    if (current === generation) {
+      result.dataset.tone = "error";
+      result.textContent = error.status === 422 ? "Registration was rejected. Check the source format and project details, then try again." : error.message;
+      if (!modal.open) setStatus(result.textContent, "error");
+    }
+  } finally { control.disabled = false; }
 });
 
+function showRiskInputMode() {
+  const guided = el("riskForm").elements.mode.value === "guided";
+  el("riskSignals").hidden = el("riskSignals").disabled = !guided;
+  el("riskContext").hidden = el("riskContext").disabled = !guided;
+  el("riskAdvanced").hidden = el("riskAdvanced").disabled = guided;
+}
+
+function guidedRiskValues(group) {
+  const values = {};
+  for (const control of group.elements) {
+    const value = control.value.trim();
+    if (!value) continue;
+    values[control.name] = control.type === "number" ? control.valueAsNumber :
+      value === "true" || value === "false" ? value === "true" : value;
+  }
+  return values;
+}
+
+el("riskForm").elements.mode.addEventListener("change", showRiskInputMode);
 onTargetSubmit(el("riskForm"), async (form, current) => {
-  const result = el("riskResult");
-  result.textContent = "";
-  const fields = {signals: form.elements.signals.value};
-  for (const name of ["policy", "context", "ssvc_record", "govulncheck"]) {
-    const file = form.elements[name].files[0];
-    if (file) {
-      if (file.size > 512 * 1024) throw new Error("Simulation exceeds the 512 KiB request limit.");
+  const result = el("riskResult"), status = el("riskStatus"), controls = form.elements;
+  const signal = systemRequest?.signal;
+  const limit = 512 * 1024;
+  result.replaceChildren();
+  status.textContent = "Simulating priority…";
+  delete status.dataset.tone;
+  try {
+    const advanced = controls.mode.value === "advanced";
+    const fields = {};
+    if (advanced) fields.signals = controls.signals.value;
+    else {
+      const signals = guidedRiskValues(el("riskSignals"));
+      if (signals.cvss != null && signals.vector) throw new Error("Enter either a CVSS score or a vector.");
+      fields.signals = JSON.stringify(signals);
+      fields.context = JSON.stringify(guidedRiskValues(el("riskContext")));
+    }
+    const inputs = {signals:"Priority signals", policy:"Business risk policy", context:"Deployment context",
+      ssvc_record:"CISA CVE record", govulncheck:"govulncheck stream"};
+    for (const name of advanced ? ["policy", "context", "ssvc_record", "govulncheck"] : ["policy"]) {
+      const file = controls[name].files[0];
+      if (!file) continue;
+      if (file.size > limit) throw new Error(inputs[name] + " exceeds the 512 KiB simulation request limit.");
       const raw = await file.text();
       fields[name] = name === "govulncheck" ? JSON.stringify(raw) : raw;
     }
+    const parts = Object.entries(fields).map(([name, raw]) => {
+      try { JSON.parse(raw); }
+      catch { throw new Error(inputs[name] + " must contain valid JSON."); }
+      return JSON.stringify(name) + ":" + raw.trim();
+    });
+    const body = "{" + parts.join(",") + "}";
+    if (new TextEncoder().encode(body).length > limit) throw new Error("The combined inputs exceed the 512 KiB simulation request limit.");
+    if (current !== generation) return;
+    const report = await api("risk/simulate", {method:"POST", headers:{"Content-Type":"application/json"}, body, signal});
+    if (current !== generation) return;
+    const priority = value => /^(p0|p1)$/.test(value) ? value.toUpperCase() : readable(value);
+    result.append(facts([
+      ["Effective priority", priority(report.priority)], ["Baseline priority", priority(report.baseline.priority)],
+      ["Baseline reason", report.baseline.reason], ["Policy version", report.policy_version],
+      ["Matched rules", report.rules.filter(rule => rule.status === "matched").map(rule => rule.name).join(", ") || "None"],
+      ["Possible higher priority", report.possible_higher_policy_priority && priority(report.possible_higher_policy_priority)]
+    ]));
+    evidence(result, "Technical simulation report", report);
+    status.textContent = "Simulation complete.";
+  } catch (error) {
+    if (current !== generation) return;
+    status.textContent = error.status === 422 ?
+      "The evaluator rejected these inputs. Check CVSS formatting, the policy rules and the evidence required by each attached record." : error.message;
+    status.dataset.tone = "error";
   }
-  const body = Object.entries(fields).map(([name, raw]) => {
-    JSON.parse(raw);
-    return JSON.stringify(name) + ":" + raw.trim();
-  });
-  if (current !== generation) return;
-  const report = await api("risk/simulate", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{" + body.join(",") + "}"});
-  if (current === generation) result.textContent = JSON.stringify(report, null, 2);
 });
 
-function behaviorReview(panel, id) {
+function behaviorReview(panel, id, reload) {
   const form = document.createElement("form");
   const label = document.createElement("label"), action = document.createElement("select");
   label.textContent = "Decision";
@@ -1232,100 +1940,201 @@ function behaviorReview(panel, id) {
       const input = {action:action.value, reason:reason.value};
       if (!duration.disabled) input.for_seconds = Number(duration.value) * 3600;
       await postJson("package-behavior/" + id + "/review", input);
-      if (isCurrent()) await showBehavior(id);
+      if (isCurrent()) await reload();
     });
   });
   panel.append(form);
 }
-async function showBehavior(id, afterTarget = 0, afterEvent = 0) {
-  const current = generation, request = ++behaviorDetailRequest;
-  const isCurrent = () => current === generation && request === behaviorDetailRequest;
-  const report = await api("package-behavior/" + id + "?" +
-    new URLSearchParams({after_target:afterTarget, after_event:afterEvent})).catch(error => {
-      if (isCurrent()) el("status").textContent = error.message;
-      return null;
-    });
-  if (!report || !isCurrent()) return;
-  const panel = el("behaviorDetail");
-  panel.replaceChildren();
-  table(panel, report.receipt.purl, ["Provider", "Review priority", "Maliciousness", "Matching targets", "Deployed targets", "Eligible deployed targets"], [[
-    report.receipt.provider, report.policy.priority, report.policy.maliciousness,
-    report.correlation.matched_targets, report.correlation.matched_deployed_targets,
-    report.correlation.eligible_deployed_targets
-  ]]);
-  table(panel, "Current inventory matches", ["Target", "Owner", "Context", "Dependency use", "Observation", "Eligible destinations"],
-    report.correlation.targets.map((target, index) => [
-      target.target_id, target.owner, target.context, readable(target.applicability || target.dependency_scope || "unknown"), target.observation_id,
-      report.policy.route_preview[index].eligible_destinations.join(", ") || "None"
+function behaviorPageControls(panel, label, cursors, next, load) {
+  if (cursors.length === 1 && next == null) return;
+  const controls = element("nav", null, "pagination");
+  controls.setAttribute("aria-label", label + " pages");
+  if (cursors.length > 1) button(controls, "Previous " + label, () => load(cursors.slice(0, -1)));
+  controls.append(element("span", "Page " + cursors.length));
+  if (next != null) button(controls, "Next " + label, () => load([...cursors, next]));
+  panel.append(controls);
+}
+
+function renderBehaviorResults(panel, report, id, listParams, reload, afterTargets, afterEvents) {
+  const {receipt, policy, correlation, evidence:source} = report;
+  const status = ({
+    heuristic_signals:"Heuristic signals reported",
+    no_signals_in_reported_rules:"No signals in reported rules",
+    dynamic_observations:"Dynamic observations reported",
+    unknown:"Provider result unavailable"
+  })[policy.provider_status] || "Provider result unavailable";
+  const overview = overviewPanel("Review summary");
+  const badges = element("div", null, "detail-actions");
+  const priority = policy.priority === "unknown" ? "Review priority undetermined" : policy.priority;
+  badges.append(badge(status), badge(priority));
+  const result = element("p", "Provider observations are review inputs. Maliciousness and artifact identity remain unconfirmed.", "muted");
+  overview.append(badges, result, facts([
+    ["Receipt", "#" + id, "technical-id"], ["Provider", evidenceProviderLabel(receipt.provider)],
+    ["Imported", displayDate(receipt.recorded_at)], ["Imported by", receipt.principal],
+    ["Package identity", source.subject_scope === "operator_asserted_package_release"
+      ? "Release supplied by the operator" : "Provider-reported release identifier"],
+    ["Original receipt SHA-256", source.report_sha256, "technical-id"],
+    ["Last decision", policy.review && readable(policy.review.action)],
+    ["Notification exception expires", displayDate(policy.active_exception?.expires_at)]
+  ]));
+  if (source.signals) {
+    overview.append(facts([
+      ["GuardDog rules reported", source.rules_reported], ["Failed rules", source.failed_rules?.length]
     ]));
-  if (report.correlation.next_after_target !== null) {
-    button(panel, "More inventory matches", () => showBehavior(id, report.correlation.next_after_target, afterEvent));
+    if (source.failed_rules?.length) {
+      overview.append(element("p", "Rule failures leave coverage incomplete.", "muted"));
+    }
+    if (source.signals.length) projectRecordPages(overview, "Heuristic signals", ["Rule", "Type", "Matches"],
+      source.signals, signal => [signal.rule, readable(signal.kind), signal.matches]);
   }
-  table(panel, "Review history", ["Time", "Decision", "Actor", "Reason", "Expires"],
-    report.events.map(event => [new Date(event.recorded_at * 1000).toISOString(),
-      event.action, event.principal, event.reason,
-      event.expires_at === null ? "—" : new Date(event.expires_at * 1000).toISOString()]));
-  if (report.next_after_event !== null) {
-    button(panel, "More review history", () => showBehavior(id, afterTarget, report.next_after_event));
-  }
-  evidence(panel, "Provider receipt", report.evidence);
-  if (report.related_receipts.length) {
-    table(panel, "Other receipts for this release", ["Provider", "Receipt"], report.related_receipts.map(row => {
-      const control = button(document.createDocumentFragment(), "Open receipt " + row.id, () => showBehavior(row.id));
-      return [row.provider, control];
-    }));
-  }
-  evidence(panel, "Policy decision", report.policy);
-  table(panel, "Notification deliveries", ["Target", "Destination", "State", "Attempts"],
-    report.deliveries.map(item => [item.target_id, item.destination, item.state, item.attempts]));
+  if (source.phases) table(overview, "Observed analysis phases",
+    ["Phase", "Provider status", "Files", "Sockets", "Commands", "DNS records"],
+    Object.entries(source.phases).map(([phase, result]) => [
+      readable(phase), result ? readable(result.status) : "Unavailable",
+      result?.file_records, result?.socket_records, result?.command_records, result?.dns_records
+    ]), {stacked:true});
+  const correlationPanel = overviewPanel("Inventory relationships");
+  const metrics = element("div", null, "overview-stats project-overview-stats");
+  metrics.append(overviewStat(null, "Inventories checked", correlation.selected_inventories),
+    overviewStat(null, "Projects with matching releases", correlation.matched_targets),
+    overviewStat(null, "Matches in deployed inventories", correlation.matched_deployed_targets));
+  correlationPanel.append(metrics, element("p",
+    "Matches use the exact registry release in currently selected inventories. The receipt does not establish a match to the deployed artifact.", "muted"));
+  const routeDestinations = new Map(policy.route_preview.map(route => [route.target_id, route.eligible_destinations]));
+  const projectNames = new Map(sessionTargets.map(project => [project.id, project.name]));
+  table(correlationPanel, null, ["Project", "Owner", "Inventory context", "Dependency use", "Inventory", "Eligible destinations"],
+    correlation.targets.map(target => [
+      pageLink("projects", {target:target.target_id}, projectNames.get(target.target_id) || "Project #" + target.target_id),
+      target.owner, readable(target.context), readable(target.applicability || target.dependency_scope),
+      pageLink("evidence", {target:target.target_id, inventory:target.observation_id}, "Inventory #" + target.observation_id),
+      routeDestinations.get(target.target_id)?.join(", ") || "None"
+    ]), {stacked:true, label:"Current inventory matches", emptyMessage:"No selected inventory matches this release."});
+  behaviorPageControls(correlationPanel, "inventory matches", afterTargets, correlation.next_after_target,
+    cursors => reload(cursors, afterEvents));
+  const history = overviewPanel("Review history");
+  table(history, null, ["Recorded", "Decision", "Actor", "Reason", "Expires"],
+    report.events.map(event => [displayDate(event.recorded_at), readable(event.action), event.principal, event.reason,
+      displayDate(event.expires_at)]), {stacked:true, label:"Review decisions", emptyMessage:"No review decision is recorded."});
+  behaviorPageControls(history, "review decisions", afterEvents, report.next_after_event,
+    cursors => reload(afterTargets, cursors));
   if (role === "operator") {
-    behaviorReview(panel, id);
-    if (report.policy.route_preview.some(route => route.eligible_destinations.length)) {
-      button(panel, "Queue notifications for these targets", async control => {
+    behaviorReview(history, id, reload);
+    if (policy.route_preview.some(route => route.eligible_destinations.length)) {
+      button(correlationPanel, "Queue notifications for these projects", async control => {
+        if (!window.confirm("Queue package review #" + id +
+            " for the eligible projects and destinations shown on this page?")) return;
         const current = generation, request = behaviorDetailRequest;
-        await api("package-behavior/" + id + "/notifications?after_target=" + afterTarget, {method:"POST"});
+        await api("package-behavior/" + id + "/notifications?after_target=" + afterTargets.at(-1), {method:"POST"});
+        operationsReport = null;
         if (control.isConnected && current === generation && request === behaviorDetailRequest) {
-          await showBehavior(id, afterTarget, afterEvent);
+          await reload(afterTargets, afterEvents);
         }
       });
     }
   }
+  const technical = overviewPanel("Receipt and notifications");
+  evidence(technical, "Saved provider receipt", source);
+  evidence(technical, "Policy decision", policy);
+  technical.append(element("p", "A.S.E. stores a minimized receipt and the digest of the original file. The original stays with its custodian.", "muted"));
+  if (report.related_receipts.length) {
+    projectRecordPages(technical, "Other receipts for this release", ["Provider", "Receipt", "Imported"],
+      report.related_receipts, row => {
+        const params = new URLSearchParams(listParams);
+        params.set("behavior", row.id);
+        params.set("from_list", "1");
+        if (params.has("target")) params.set("list_target", params.get("target"));
+        return [evidenceProviderLabel(row.provider), pageLink("evidence", params, "Receipt #" + row.id),
+          displayDate(row.recorded_at)];
+      });
+  }
+  table(technical, "Notification deliveries", ["Project", "Destination", "State", "Attempts"],
+    report.deliveries.map(item => [
+      pageLink("projects", {target:item.target_id}, projectNames.get(item.target_id) || "Project #" + item.target_id),
+      role === "project_auditor" ? item.destination :
+        pageLink("notifications", {delivery:"package-delivery-" + item.id}, item.destination, "data-row-link"),
+      badge(deliveryLabel(item.state)), item.attempts
+    ]), {stacked:true, emptyMessage:"No notifications are recorded for this receipt."});
+  panel.replaceChildren(overview, correlationPanel, history, technical);
 }
-async function listBehavior(after = 0) {
-  const current = generation, request = ++behaviorListRequest;
-  const isCurrent = () => current === generation && request === behaviorListRequest;
-  const page = await api("package-behavior?after=" + after).catch(error => {
-    if (isCurrent()) el("status").textContent = error.message;
-    return null;
+
+async function showBehavior(panel, id, listParams, signal, afterTargets = [0], afterEvents = [0]) {
+  const current = generation, request = ++behaviorDetailRequest;
+  const query = new URLSearchParams({after_target:afterTargets.at(-1), after_event:afterEvents.at(-1)});
+  const report = await api("package-behavior/" + id + "?" + query, {signal});
+  if (signal.aborted || current !== generation || request !== behaviorDetailRequest || !panel.isConnected) return;
+  if (afterTargets.length === 1 && afterEvents.length === 1) {
+    evidenceHeading(report.receipt.purl, "Package review #" + id);
+  }
+  renderBehaviorResults(panel, report, id, listParams,
+    (targets, events) => showBehavior(panel, id, listParams, signal, targets, events), afterTargets, afterEvents);
+}
+
+function renderBehaviorImport(panel, listParams, signal) {
+  const title = "Import Evidence";
+  evidenceHeading(title, "Package behavior reviews");
+  if (role !== "operator") {
+    message(panel, "Importing a provider receipt requires operator access.");
+    return;
+  }
+  const form = element("form", null, "evidence-import");
+  const provider = element("select");
+  provider.name = "provider";
+  provider.append(new Option("GuardDog", "guarddog"), new Option("OpenSSF Package Analysis", "openssf"));
+  const purl = element("input");
+  purl.name = "purl";
+  purl.maxLength = 2048;
+  purl.required = true;
+  purl.placeholder = "pkg:npm/example@1.2.3";
+  purl.setAttribute("aria-describedby", "behavior-purl-help");
+  const receipt = element("input");
+  receipt.name = "receipt";
+  receipt.type = "file";
+  receipt.accept = ".json,application/json";
+  receipt.required = true;
+  receipt.setAttribute("aria-describedby", "behavior-receipt-help");
+  const providerLabel = element("label", "Provider");
+  const purlLabel = element("label", "Exact package URL");
+  const receiptLabel = element("label", "Provider JSON receipt");
+  const purlHelp = element("small", "Include the ecosystem, package name and exact version. Leave out qualifiers and subpaths.", "cell-description");
+  purlHelp.id = "behavior-purl-help";
+  const receiptHelp = element("small", null, "cell-description");
+  receiptHelp.id = "behavior-receipt-help";
+  const describeProvider = () => {
+    receiptHelp.textContent = provider.value === "guarddog"
+      ? "Use single-package GuardDog JSON for PyPI, npm, Go, Cargo or RubyGems."
+      : "Use an OpenSSF Package Analysis strace JSON report for Cargo, npm, Packagist, PyPI or RubyGems.";
+  };
+  provider.addEventListener("change", describeProvider);
+  describeProvider();
+  providerLabel.append(provider);
+  purlLabel.append(purl, purlHelp);
+  receiptLabel.append(receipt, receiptHelp);
+  const status = element("p", null, "status");
+  status.setAttribute("role", "alert");
+  status.dataset.tone = "error";
+  form.append(providerLabel, purlLabel, receiptLabel, element("button", title), status);
+  panel.append(element("p", "Upload an existing provider report up to 16 MiB. Import validates the receipt and saves its digest and a minimized record.", "muted"), form);
+  onTargetSubmit(form, async () => {
+    status.textContent = "";
+    try {
+      const selected = purl.value.trim();
+      if (receipt.files[0].size > 16 * 1024 * 1024) throw new Error("The provider report exceeds 16 MiB.");
+      const query = new URLSearchParams({purl:selected, provider:provider.value});
+      const saved = await api("package-behavior?" + query, {method:"POST", body:receipt.files[0]});
+      if (signal.aborted || !form.isConnected) return;
+      const params = new URLSearchParams(listParams);
+      params.set("behavior", saved.id);
+      params.set("from_list", "1");
+      if (params.has("target")) params.set("list_target", params.get("target"));
+      location.hash = routeHref("evidence", params);
+    } catch (error) {
+      if (signal.aborted || !form.isConnected) return;
+      status.textContent = error.status === 422
+        ? "The receipt failed validation. Use a versioned package URL without qualifiers or a subpath, and confirm that the selected provider, JSON format, package name and version match the report."
+        : error.message;
+    }
   });
-  if (!page || !isCurrent()) return false;
-  const panel = el("behaviorList");
-  if (!after) panel.replaceChildren();
-  table(panel, "Saved receipts", ["Package release", "Provider"], page.evidence.map(row => {
-    const control = button(document.createDocumentFragment(), row.purl, () => showBehavior(row.id));
-    return [control, row.provider];
-  }));
-  if (page.next_after !== null) {
-    button(panel, "More saved receipts", async control => {
-      if (await listBehavior(page.next_after)) control.remove();
-    });
-  }
-  return true;
 }
-el("behaviorLoad").addEventListener("click", () => {
-  const current = generation;
-  listBehavior().catch(error => { if (current === generation) el("status").textContent = error.message; });
-});
-onTargetSubmit(el("behaviorImport"), async (form, current) => {
-  const detailRequest = behaviorDetailRequest;
-  const {purl, provider, receipt} = form.elements;
-  const evidence = await api("package-behavior?" + new URLSearchParams({purl:purl.value, provider:provider.value}),
-    {method:"POST", body:receipt.files[0]});
-  if (current === generation) {
-    await listBehavior();
-    if (current === generation && detailRequest === behaviorDetailRequest) await showBehavior(evidence.id);
-  }
-});
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -1337,6 +2146,16 @@ function element(tag, text, className) {
 function readable(value) {
   if (!value) return "Unknown";
   return String(value).replaceAll("_", " ").replace(/^./, first => first.toUpperCase());
+}
+
+function monitoringLabel(value) {
+  return ({
+    current:"Current", stale:"Out of date", missing:"No record", unknown:"Unknown",
+    invalid_timestamp:"Invalid timestamp", unconfigured:"Unscheduled",
+    provider_unconfigured:"Required provider is unconfigured",
+    consent_outdated:"Upload approval needs renewal", failing:"Last run failed",
+    expired_lease:"Previous run expired"
+  })[value] || readable(value);
 }
 
 function displayDate(value) {
@@ -1351,8 +2170,8 @@ function badge(value) {
   const key = String(value || "").toLowerCase();
   const tone = {
     critical:"critical", failed:"critical", failing:"critical", "confirmed deployment exposure":"critical",
-    high:"high", degraded:"high", overdue:"high", "needs attention":"high",
-    medium:"medium", due:"medium", pending:"medium", retry_wait:"medium",
+    high:"high", degraded:"high", overdue:"high", "needs attention":"high", "checks need attention":"high",
+    medium:"medium", low:"low", negligible:"negligible", due:"medium", pending:"medium", retry_wait:"medium",
     scheduled:"healthy", active:"healthy", verified:"healthy", idle:"healthy",
     delivered:"healthy", current:"healthy", ready:"healthy", "verified remediation":"healthy"
   }[key];
@@ -1363,10 +2182,10 @@ function badge(value) {
 
 function facts(entries) {
   const list = element("dl", null, "fact-list");
-  for (const [label, value] of entries) {
+  for (const [label, value, className] of entries) {
     if (value == null || value === "") continue;
     const pair = element("div");
-    pair.append(element("dt", label), element("dd", String(value)));
+    pair.append(element("dt", label), element("dd", String(value), className));
     list.append(pair);
   }
   return list;
@@ -1382,44 +2201,26 @@ function message(panel, text) {
   panel.replaceChildren(element("p", text, "empty-state"));
 }
 
-const metricGroups = [
-  ["Project coverage", [
-    ["projects", "Registered projects", "projects"], ["active_projects", "Actively monitored", "projects", "active"],
-    ["monitored_repositories", "Monitored repositories", "projects", "active-repositories"],
-    ["monitored_applications", "Monitored applications", "projects", "active-applications"],
-    ["monitored_infrastructure", "Monitored infrastructure", "projects", "active-infrastructure"],
-    ["attention_projects", "Requiring attention", "projects", "attention", "high"]
-  ], "Monitoring is active when a project has an enabled schedule."],
-  ["Technology inventory", [
-    ["languages", "Languages", "technologies", "language"], ["frameworks", "Frameworks", "technologies", "framework"],
-    ["technologies", "Technologies", "technologies", "technology"], ["packages", "Software packages", "technologies", "package"]
-  ]],
-  ["Security outcomes", [
-    ["new_vulnerabilities", "New in the last 7 days", "vulnerabilities", "new", "high"],
-    ["distinct_advisories", "Distinct advisories", "vulnerabilities", "advisory"],
-    ["provider_matches", "Saved Grype match records", "vulnerabilities", "provider-match"],
-    ["remediations", "Verified remediations", "remediation", "verified", "healthy"]
-  ]]
-];
+const severityLevels = ["critical", "high", "medium", "low", "negligible", "unknown"];
+const overviewNumber = value => typeof value === "number" ? value.toLocaleString() : "Unknown";
 
-function metricSection(title, specs, counts, note) {
-  const section = element("section", null, "overview-section");
-  section.append(element("h2", title));
-  if (note) section.append(element("p", note));
-  const grid = element("div", null, "metric-grid");
-  for (const [key, label, page, filter, tone] of specs) {
-    const count = counts[key];
-    const card = count == null ? element("div", null, "metric") :
-      pageLink(page, filter ? {filter} : {}, null, "metric");
-    card.dataset.stat = key;
-    if (tone) card.dataset.tone = tone;
-    card.append(element("span", label, "metric-label"));
-    if (count == null) card.append(element("span", "Unavailable", "muted"));
-    else card.append(element("strong", count.toLocaleString(), "metric-value"));
-    grid.append(card);
-  }
-  section.append(grid);
-  return section;
+function overviewPanel(title, link) {
+  const panel = element("section", null, "panel");
+  const heading = element("div", null, "section-heading");
+  heading.append(element("h2", title));
+  if (link) heading.append(link);
+  panel.append(heading);
+  return panel;
+}
+
+function overviewStat(key, label, value, page, params = {}) {
+  const stat = page && value != null ? pageLink(page, params, null, "overview-stat") :
+    element("div", null, "overview-stat");
+  if (key) stat.dataset.stat = key;
+  const number = element("strong", overviewNumber(value), "metric-value");
+  if (value == null) number.classList.add("unknown-value");
+  stat.append(element("span", label), number);
+  return stat;
 }
 
 function operationsHealth() {
@@ -1433,66 +2234,392 @@ function operationsHealth() {
   return operationsReport;
 }
 
-function renderOverviewHealth(strip, health) {
+function renderOverviewHealth(holder, health) {
   const operations = health?.operations;
-  const fallback = health === undefined ? "Loading" : "Unavailable";
-  strip.replaceChildren(...[
-    ["health", "Monitoring health", operations?.monitoring_status || fallback],
-    ["notifications", "Notification health", operations?.notifications?.status || fallback]
-  ].map(([page, label, value]) => {
-    const link = pageLink(page, {}, label);
-    link.append(badge(value));
-    return link;
-  }));
+  const status = operations?.monitoring_status;
+  const labels = {
+    degraded:"Checks need attention", no_targets:"No projects", manual_only:"Manual checks only",
+    partially_scheduled:"Some projects scheduled", scheduled:"Scheduled"
+  };
+  const summary = element("p", null, "overview-health");
+  summary.append(element("span", "Monitoring health"), badge(labels[status] ||
+    (health === undefined ? "Loading" : "Unavailable")));
+  holder.replaceChildren(summary);
+  if (!operations) {
+    if (health !== undefined) holder.append(element("p", "The health check could not be loaded. Refresh to try again.", "muted"));
+    return;
+  }
+
+  const excluded = (operations.targets || []).reduce((count, target) =>
+    count + (target.providers?.grype?.tracking_scope?.excluded_matches ?? 0), 0);
+  if (excluded > 0) {
+    const note = element("p", overviewNumber(excluded) +
+      " saved Grype matches are outside supported lifecycle tracking. ", "muted");
+    note.append(pageLink("health", {check:"assessment"}, "Review assessment scope"));
+    holder.append(note);
+  }
+
+  if (status === "degraded") {
+    const assessmentReasons = [...new Set((operations.targets || []).flatMap(target =>
+      Object.values(target.providers || {}).filter(check => check.part_of_health !== false)
+        .map(check => check.reason).filter(Boolean)))];
+    const reasons = {
+      inventory:"Software inventory needs review",
+      schedule:"Scheduled checks need review",
+      assessment:assessmentReasons.length === 1 ? assessmentReasons[0] : "Assessment coverage or freshness needs review",
+      notification:"Notification delivery needs review"
+    };
+    const list = element("ul", null, "overview-health-reasons");
+    for (const issue of operations.issues || []) {
+      if (!reasons[issue]) continue;
+      const link = issue === "notification" ? pageLink("notifications", {}, reasons[issue]) :
+        pageLink("health", {check:issue}, reasons[issue]);
+      const item = element("li");
+      item.append(link);
+      list.append(item);
+    }
+    if (list.childElementCount) holder.append(list);
+  }
+}
+
+const overviewFindingLimits = new Set([
+  "project_limit", "finding_row_limit", "evaluation_count_limit", "evaluation_size_limit",
+  "unreadable_finding_evidence", "tracked_finding_limit"
+]);
+
+function overviewReportingNotes(report) {
+  const reasons = {
+    project_limit:"The report could review only part of the accessible project list.",
+    technology_evidence:"The report could review only part of the saved software inventory.",
+    activity_project_scope:"Recent activity covers part of the accessible project list.",
+    finding_row_limit:"The report reached its limit for distinct finding groups or saved advisory records.",
+    evaluation_count_limit:"The report could review only part of the saved assessments.",
+    evaluation_size_limit:"Some assessment evidence was too large for the summary to process.",
+    unreadable_finding_evidence:"Some saved assessment evidence could not be read.",
+    tracked_finding_limit:"The report could review only part of the tracked findings.",
+    remediation_limit:"The report could review only part of the saved verification history.",
+    change_history_limit:"The report could review only part of the saved event history."
+  };
+  const notes = (report.partial_reasons || []).map(reason => reasons[reason]).filter(Boolean);
+  if (!notes.length && !report.limited) return null;
+  const details = element("details", null, "overview-reporting");
+  const list = element("ul");
+  details.append(element("summary", "Some reported counts are incomplete"));
+  for (const note of notes) list.append(element("li", note));
+  if (notes.length) details.append(list);
+  details.append(pageLink("evidence", {filter:"evaluation"}, "Review saved assessments"));
+  return details;
+}
+
+function renderOverviewSummary(report) {
+  const counts = report.counts;
+  const summary = element("section", null, "overview-summary");
+  summary.setAttribute("aria-label", "Security and monitoring summary");
+  const stats = element("div", null, "overview-stats");
+  const scheduled = overviewStat("active_projects", "Scheduled projects", counts.active_projects,
+    "projects", {filter:"active"});
+  if (counts.active_projects != null) scheduled.append(element("small", "of " + overviewNumber(counts.projects) + " registered"));
+  const issueLabel = counts.active_projects == null ? "Inventory issues" : "Schedule and inventory issues";
+  const attention = overviewStat(null, issueLabel, counts.attention_projects, "projects", {filter:"attention"});
+  attention.append(element("small", counts.attention_projects === 1 ? "Project to review" : "Projects to review"));
+  const critical = overviewStat(null, "Recorded critical findings", counts.current_critical,
+    "vulnerabilities", {filter:"current-critical"});
+  critical.dataset.severity = "critical";
+  critical.append(element("small", (report.partial_reasons || []).some(reason => overviewFindingLimits.has(reason)) ? "Coverage may be incomplete" : "Recorded severity"));
+  const resolved = overviewStat("remediations", "Verified fixes", counts.remediations, "remediation", {filter:"verified"});
+  resolved.append(element("small", "Recorded verification"));
+  stats.append(scheduled, attention, critical, resolved);
+  summary.append(stats);
+  return summary;
+}
+
+function renderAttention(report) {
+  const count = report.counts.attention_projects;
+  const scoped = report.counts.active_projects == null;
+  const panel = overviewPanel(scoped ? "Inventory issues" : "Schedule and inventory issues",
+    count > 0 ? pageLink("projects", {filter:"attention"}, "View affected projects") : null);
+  panel.classList.add("attention-panel");
+  if (count > 0) panel.dataset.attention = "true";
+  const projects = report.attention_projects || [];
+  if (!projects.length) {
+    panel.append(element("p", count === 0 ?
+      (scoped ? "No inventory issues were reported for the accessible projects." :
+        "No schedule or inventory issues were recorded.") :
+      "Open the affected projects to review the recorded issues.", "muted"));
+    return panel;
+  }
+  const list = element("ul", null, "attention-list");
+  for (const project of projects) {
+    const item = element("li");
+    const copy = element("div");
+    copy.append(element("strong", project.title));
+    const issues = project.issues?.length ? project.issues : [{reason:project.reason, action:project.action}];
+    for (const issue of issues) {
+      if (issue.reason) copy.append(element("p", issue.reason, "muted"));
+      if (issue.action) {
+        const next = element("p", issue.action);
+        if (issues.length > 1 && issue.check) next.append(" ", pageLink("projects",
+          {target:project.target_id, check:issue.check}, "Open " + issue.check + " details"));
+        copy.append(next);
+      }
+    }
+    if (project.consecutive_failures > 0 && issues.some(issue => issue.code === "last_run_failed")) {
+      const failed = displayDate(project.last_failure);
+      const count = overviewNumber(project.consecutive_failures) +
+        (project.consecutive_failures === 1 ? " failed run" : " consecutive failed runs");
+      copy.append(element("p", failed ? count + " · Last failure " + failed : count, "muted"));
+    }
+    const params = {target:project.target_id};
+    if (issues[0].check) params.check = issues[0].check;
+    const action = pageLink("projects", params, "Open project", "control-link");
+    action.setAttribute("aria-label", "Open project: " + project.title);
+    item.append(copy, action);
+    list.append(item);
+  }
+  panel.append(list);
+  return panel;
+}
+
+function renderSeverity(counts, prefix, includeBars = true) {
+  const max = Math.max(1, ...severityLevels.map(level => counts[prefix + "_" + level] ?? 0));
+  const list = element("ul", null, "severity-list");
+  for (const level of severityLevels) {
+    const key = prefix + "_" + level;
+    const item = element("li");
+    const link = overviewStat(key, readable(level), counts[key], "vulnerabilities", {filter:prefix + "-" + level});
+    link.dataset.severity = level;
+    if (includeBars) {
+      const track = element("span", null, "severity-track"), bar = element("span", null, "severity-bar");
+      track.setAttribute("aria-hidden", "true");
+      bar.style.width = (100 * (counts[key] ?? 0) / max) + "%";
+      track.append(bar);
+      link.insertBefore(track, link.lastElementChild);
+    }
+    item.append(link);
+    list.append(item);
+  }
+  return list;
+}
+
+function renderOverviewRisk(panel, report) {
+  const risk = report.risk || {};
+  const stats = element("div", null, "overview-stats risk-stats");
+  const priorityCount = key => risk.priority_assessed > 0 ? risk[key] : null;
+  stats.append(
+    overviewStat(null, "Highest priority (P0)", priorityCount("p0"), "vulnerabilities", {filter:"priority-p0"}),
+    overviewStat(null, "High priority (P1)", priorityCount("p1"), "vulnerabilities", {filter:"priority-p1"})
+  );
+  panel.append(stats);
+  if (risk.priority_assessed != null) {
+    const coverage = risk.priority_assessed > 0 ?
+      overviewNumber(risk.priority_assessed) + " current findings have a saved action priority." : ({
+        not_assessed:"The current assessments contain no saved policy decisions.",
+        no_policy_assessment:"No saved OSV policy assessment covers the selected inventories. A.S.E. uses this evidence to assign action priority.",
+        undetermined:"Saved policy decisions need more evidence to determine action priority.",
+        partial:"Some current evidence could not be reviewed for policy priority.",
+        assessed:"The recorded policy decisions yielded no determinate action priority."
+      })[risk.priority_status] || "No saved action priority was found in the current assessment records.";
+    const note = element("p", coverage + " ", "muted");
+    note.append(pageLink("vulnerabilities", {filter:"current"}, "Review current findings"));
+    panel.append(note);
+  }
+  const exposure = element("div", null, "overview-exposure");
+  exposure.append(
+    overviewStat(null, "Confirmed production exposure", risk.production_exposure, null),
+    overviewStat(null, "Confirmed deployment matches", risk.deployment_status === "not_assessed" ?
+      null : risk.confirmed_deployment, "vulnerabilities", {filter:"deployment-confirmed"})
+  );
+  const explanation = risk.deployment_status === "not_assessed" ?
+    "No saved assessment covers a selected inventory marked as deployed. Confirming production exposure requires evidence of where the affected software runs. " :
+    "Confirming production exposure requires evidence of where the affected software is deployed. ";
+  const evidenceNote = element("p", explanation, "muted");
+  evidenceNote.append(pageLink("vulnerabilities", {filter:"deployment-potential"}, "Review potential exposure"));
+  panel.append(exposure, evidenceNote);
+  if (risk.limited) panel.append(element("p", "The records reviewed may not cover all saved priority or exposure evidence.", "muted"));
+  if (!risk.priorities?.length) return;
+  const list = element("ul", null, "attention-list");
+  for (const finding of risk.priorities) {
+    const item = element("li"), content = element("div");
+    const params = {target:finding.target_id, filter:"priority-" + finding.priority, item:finding.id};
+    content.append(badge(finding.priority.toUpperCase()), " ", element("strong", finding.title));
+    const context = [finding.target_name, finding.action].filter(Boolean).join(" · ");
+    if (context) content.append(element("p", context, "muted"));
+    if (finding.reason) content.append(element("p", priorityReason(finding.reason), "muted"));
+    item.append(content, pageLink("vulnerabilities", params, "Review finding", "control-link"));
+    list.append(item);
+  }
+  panel.append(list);
+}
+
+const changeSeries = [
+  ["new", "Newly tracked", "new"],
+  ["changed", "State changed", "changed"],
+  ["reopened", "Reopened after resolution", "reopened"],
+  ["verified_resolved", "Verified resolved", "resolved"]
+];
+
+function renderOverviewChanges(panel, report) {
+  const days = report.changes?.days || [];
+  if (!days.length) {
+    panel.append(element("p", "Change history is unavailable.", "muted"));
+    return;
+  }
+  panel.append(element("p", "Recorded events for tracked findings by day (UTC).", "muted"));
+  const controls = element("div", null, "trend-controls");
+  controls.setAttribute("role", "group");
+  controls.setAttribute("aria-label", "Security change period");
+  const plot = element("div", null, "trend-plot");
+  const announcement = element("p", null, "visually-hidden");
+  announcement.setAttribute("role", "status");
+  panel.append(controls, plot, announcement);
+  const dateLabel = new Intl.DateTimeFormat(undefined, {month:"short", day:"numeric", timeZone:"UTC"});
+
+  function selectRange(size, announce = false) {
+    const window = days.slice(-size);
+    const dates = window.map(day => dateLabel.format(new Date(day.date)));
+    const scale = Math.max(1, ...window.flatMap(day => changeSeries.map(([key]) => day[key] ?? 0)));
+    const details = element("details", null, "trend-values");
+    const tableNode = element("table");
+    tableNode.className = "trend-table";
+    const head = element("thead"), headRow = element("tr");
+    const body = element("tbody");
+    for (const label of ["Date (UTC)", ...changeSeries.map(([, label]) => label)]) {
+      const cell = element("th", label);
+      cell.scope = "col";
+      headRow.append(cell);
+    }
+    head.append(headRow);
+    tableNode.append(head, body);
+    details.append(element("summary", "Daily counts"), tableNode);
+    plot.replaceChildren();
+    const totals = [];
+    for (const [key, label, tone] of changeSeries) {
+      const values = window.map(day => day[key]);
+      const count = values.some(value => value == null) ? null : values.reduce((sum, value) => sum + value, 0);
+      const row = element("div", null, "trend-row");
+      row.dataset.series = key;
+      row.dataset.tone = tone;
+      row.append(element("span", label), element("strong", overviewNumber(count), "metric-value"));
+      totals.push(label + " " + overviewNumber(count));
+      if (count != null) {
+        const bars = element("div", null, "trend-bars");
+        bars.setAttribute("aria-hidden", "true");
+        for (const value of values) {
+          const bar = element("span");
+          bar.style.height = (100 * value / scale) + "%";
+          bars.append(bar);
+        }
+        row.append(bars);
+      }
+      plot.append(row);
+    }
+    for (const [index, day] of window.entries()) {
+      const tr = element("tr");
+      const cell = element("th", dates[index]);
+      cell.scope = "row";
+      tr.append(cell);
+      for (const [key] of changeSeries) tr.append(element("td", overviewNumber(day[key])));
+      body.append(tr);
+    }
+    const axis = element("p", null, "trend-axis");
+    axis.append(element("span", dates[0]), element("span", dates.at(-1)));
+    plot.append(axis, details);
+    if (announce) announcement.textContent = totals.join(", ");
+    for (const control of controls.children) control.setAttribute("aria-pressed", String(Number(control.dataset.days) === size));
+  }
+
+  for (const size of [7, 30, 90]) {
+    const control = element("button", size + " days", "secondary");
+    control.type = "button";
+    control.dataset.days = size;
+    control.addEventListener("click", () => selectRange(size, true));
+    controls.append(control);
+  }
+  selectRange(7);
+  const previous = element("p", "The earlier Overview counted distinct advisory IDs first recorded in seven days. ", "muted");
+  previous.append(pageLink("vulnerabilities", {filter:"new"},
+    "New advisory IDs in 7 days: " + overviewNumber(report.counts.new_vulnerabilities)));
+  const guide = element("details", null, "trend-values");
+  guide.append(element("summary", "How events are counted"), previous,
+    element("p", "The chart covers dated events for individual tracked findings. One advisory can affect several packages or projects.", "muted"));
+  const links = element("div", null, "detail-actions");
+  links.append(pageLink("vulnerabilities", {filter:"occurrence"}, "Tracked findings"),
+    pageLink("remediation", {}, "Verification and reopening records"));
+  guide.append(links);
+  panel.append(guide);
+  if (role === "project_auditor") panel.append(element("p",
+    "This access level does not include verification and reopening history.", "muted"));
+  if (report.changes.limited) panel.append(element("p", "Some finding events may be missing from the date range.", "muted"));
 }
 
 function renderOverview(panel, report) {
-  panel.replaceChildren();
-  const strip = role === "project_auditor" ? null : element("div", null, "health-strip");
-  if (strip) {
-    renderOverviewHealth(strip);
-    panel.append(strip);
-  }
-  if (report.limited) panel.append(element("p", "Large or incomplete result sets may show partial counts.", "muted"));
   const counts = report.counts;
-  for (const [title, metrics, note] of metricGroups) panel.append(metricSection(title, metrics, counts, note));
-  const severity = element("div", null, "severity-grid");
-  renderUnassessedProjects(panel, report);
-  for (const [prefix, title, note] of [
-    ["current", "Current findings by severity", "Each project, advisory and package is counted once at its highest recorded severity."],
-    ["historical", "Historical findings by severity", "Earlier assessments count once per project, advisory and package at the highest recorded severity. The same finding may also appear under Current."]
-  ]) {
-    const metrics = ["critical", "high", "medium", "low", "negligible", "unknown"].map(level =>
-      [prefix + "_" + level, readable(level), "vulnerabilities", prefix + "-" + level, level]);
-    severity.append(metricSection(title, metrics, counts, note));
+  panel.replaceChildren(renderOverviewSummary(report));
+  const reporting = overviewReportingNotes(report);
+  if (reporting) panel.append(reporting);
+  const grid = element("div", null, "overview-grid");
+  const risk = overviewPanel("Risk priorities");
+  renderOverviewRisk(risk, report);
+  grid.append(renderAttention(report), risk);
+
+  const total = severityLevels.reduce((sum, level) => sum + counts["current_" + level], 0);
+  const severity = overviewPanel("Current findings", pageLink("vulnerabilities", {filter:"current"}, "View findings"));
+  severity.append(element("p", overviewNumber(total) + (total === 1 ? " finding" : " findings") +
+    " by highest recorded severity." +
+    ((report.partial_reasons || []).some(reason => overviewFindingLimits.has(reason)) ? " Counts may be partial." : ""),
+    "muted"), renderSeverity(counts, "current"));
+  grid.append(severity);
+
+  const changes = overviewPanel("Security changes", pageLink("activity", {}, "View activity"));
+  renderOverviewChanges(changes, report);
+  grid.append(changes);
+
+  const monitoring = overviewPanel("Assessment coverage", counts.active_projects == null ?
+    pageLink("projects", {}, "View projects") : pageLink("health", {}, "View health checks"));
+  const coverage = element("div", null, "overview-stats inventory-stats");
+  const unassessed = overviewStat(null, "Without a saved assessment", report.unassessed_projects,
+    "evidence", {filter:"evaluation"});
+  unassessed.append(element("small", "Projects’ selected inventories"));
+  coverage.append(overviewStat("projects", "Registered projects", counts.projects, "projects"),
+    unassessed);
+  const latest = displayDate(report.assessment?.latest_assessment_at);
+  monitoring.append(coverage);
+  const assessmentNote = latest ? (report.assessment?.limited ? "Latest assessment in the available records · " :
+    "Latest saved assessment for a selected inventory · ") + latest + ". " : report.assessment?.limited ?
+    "The available records could not establish the date of the latest assessment. " :
+    "The selected inventories have no saved assessment. ";
+  const assessment = element("p", assessmentNote, "muted");
+  assessment.append(pageLink("evidence", {filter:"evaluation"}, "Review saved assessments"));
+  monitoring.append(assessment);
+  const health = counts.active_projects == null ? null : element("div", null, "overview-health-detail");
+  if (health) {
+    renderOverviewHealth(health);
+    monitoring.append(health);
   }
-  panel.append(severity);
-  const recent = element("section", null, "panel");
-  const heading = element("div", null, "section-heading");
-  heading.append(element("h2", "Recent security activity"), pageLink("activity", {}, "View activity"));
-  recent.append(heading);
-  if (!report.recent_activity?.length) {
-    recent.append(element("p", "No security activity has been recorded.", "muted"));
-  } else {
-    const list = element("ul", null, "recent-list");
-    for (const row of report.recent_activity.slice(0, 6)) {
-      const item = element("li"), content = element("div");
-      const link = pageLink("activity", {item:row.id}, row.title);
-      link.append(" ", badge(row.status));
-      content.append(link);
-      if (row.description) content.append(element("p", row.description));
-      item.append(content);
-      if (row.date) item.append(element("time", displayDate(row.date)));
-      list.append(item);
-    }
-    recent.append(list);
-  }
-  panel.append(recent);
-  return strip;
+  grid.append(monitoring);
+
+  const inventory = overviewPanel("Technology and dependency coverage", pageLink("technologies", {}, "View inventory"));
+  inventory.append(element("p", "Identified in the selected inventories.", "muted"));
+  const technology = element("div", null, "overview-stats inventory-stats");
+  for (const [key, label, filter] of [
+    ["languages", "Languages", "language"], ["frameworks", "Frameworks", "framework"],
+    ["technologies", "Other technologies", "technology"], ["packages", "Software packages", "package"]
+  ]) technology.append(overviewStat(key, label, counts[key], "technologies", {filter}));
+  inventory.append(technology);
+  grid.append(inventory);
+
+  const history = element("details", null, "overview-history");
+  const historicalTotal = severityLevels.reduce((sum, level) => sum + (counts["historical_" + level] ?? 0), 0);
+  history.append(element("summary", "Historical findings · " + overviewNumber(historicalTotal)),
+    element("p", "Findings from earlier assessments. A finding may also appear in the current view.", "muted"),
+    renderSeverity(counts, "historical", false), pageLink("vulnerabilities", {filter:"history"}, "View historical findings"));
+  panel.append(grid, history);
+  return health;
 }
 
 function resultLink(route, row, label) {
   if (route.page === "projects") return pageLink("projects", {target:row.target_id}, label, "data-row-link");
+  if (route.page === "vulnerabilities") return vulnerabilityDetailLink(route, row, label);
   const params = new URLSearchParams(route.params);
   params.set("item", row.id);
   return pageLink(route.page, params, label, "data-row-link");
@@ -1502,10 +2629,315 @@ function triageParams(row) {
   const report = row.details || {};
   if (row.kind !== "Grype provider match" && report.provider !== "grype") return null;
   if (!row.target_id || !report.evaluation) return null;
-  const params = {target:row.target_id, evaluation:report.evaluation};
+  const params = {target:row.target_id, evaluation:report.evaluation, scanner:"1"};
   if (report.severity) params.severity = report.severity;
   if (report.finding) params.finding = report.finding;
   return params;
+}
+
+function priorityLabel(value) {
+  return {
+    p0:"P0 · Highest", p1:"P1 · High", below_threshold:"Below urgent threshold",
+    undetermined:"Undetermined"
+  }[value] || "No saved decision";
+}
+
+function priorityReason(reason) {
+  return ({
+    "listed in CISA KEV":"CISA lists this vulnerability as known to be exploited.",
+    "critical severity and high EPSS":"The assessment recorded critical severity and an elevated likelihood of exploitation.",
+    "high severity and high EPSS":"The assessment recorded high severity and an elevated likelihood of exploitation.",
+    "known ransomware association":"The assessment recorded a known association with ransomware.",
+    "high severity on an installed component":"The assessment recorded high severity on installed software.",
+    "matched approved deployment risk policy":"An approved deployment risk rule matched this finding.",
+    "OSV reports malicious package activity for the matched version":"OSV reports malicious activity for the matched software version.",
+    "supplied signals fall below urgent policy":"The available signals fell below the policy’s urgent threshold.",
+    "supplied signals are insufficient for urgent policy":"The saved assessment lacked enough information to determine urgent priority."
+  })[reason] || reason;
+}
+
+function deliveryLabel(value) {
+  return ({
+    pending:"Queued", leased:"Sending", retry_wait:"Retry scheduled",
+    accepted:"Accepted by destination", delivered:"Accepted by destination"
+  })[String(value).toLowerCase()] || readable(value);
+}
+
+function portfolioRecord(row) {
+  const detail = row.details || {};
+  const status = row.kind === "Notification" ? deliveryLabel(row.status) : row.status;
+  if (row.kind === "Inventory") {
+    return {title:"Inventory observation", description:detail.context ? "Context · " + readable(detail.context) : "", status};
+  }
+  if (row.kind === "Evaluation") {
+    const provider = detail.provider === "grype" ? "Grype" : detail.provider;
+    const description = detail.context ? "Inventory context · " + readable(detail.context) : "";
+    return {title:provider ? provider + " assessment" : "Vulnerability assessment", description, status};
+  }
+  if (row.kind === "Notification") {
+    return {title:row.title, description:detail.remediation != null ? "Verified fix update" : "Assessment update", status};
+  }
+  return {title:row.title, description:row.description, status};
+}
+
+function packageLabel(value) {
+  const label = value?.replace(/^pkg:[^/]+\//, "").split(/[?#]/, 1)[0].replace(/@([^@]+)$/, " $1");
+  if (!label) return label;
+  try { return decodeURIComponent(label); }
+  catch { return label; }
+}
+
+function priorityEvidenceGap(detail) {
+  if (detail.decision?.priority !== "undetermined") return null;
+  const signals = new Set(detail.missing_priority_signals || []);
+  const gaps = [
+    [signals.has("cvss"), "a CVSS severity score"],
+    [signals.has("kev") || signals.has("epss") || signals.has("ransomware"), "complete exploitation intelligence"],
+    [signals.has("installed"), "evidence of installation in the assessed environment"]
+  ].filter(([missing]) => missing).map(([, label]) => label);
+  if (!gaps.length) return null;
+  const list = new Intl.ListFormat(undefined, {style:"long", type:"conjunction"}).format(gaps);
+  return "The saved assessment lacks " + list + ".";
+}
+
+function findingSummary(panel, row, detail) {
+  const decision = detail.decision;
+  const exposure = detail.exposure || row.status;
+  const matters = {
+    "Confirmed deployment exposure":"A tracked finding matched the selected inventory marked as deployed. Production and runtime use require separate evidence.",
+    "Potential deployment exposure":"The affected software was reported, and deployment exposure needs verification.",
+    "Provider match on deployment inventory":"The scanner matched software in an inventory marked as deployed. A tracked deployment match needs separate verification.",
+    "Test fixture location reported":"The scanner reported this software in a test fixture. Check where the software is used before assigning deployment impact.",
+    "Inactive test data":"The saved assessment identified this match as inactive test data.",
+    "Development dependency match":"The saved assessment places the dependency in development or build scope.",
+    "Excluded dependency match":"The saved assessment places the dependency outside the included scope.",
+    "Verified remediation":"A follow-up assessment verified the recorded fix.",
+    "Advisory withdrawn":"The advisory was withdrawn in the saved evidence.",
+    "No longer observed":"A later check stopped reporting the match. Fix verification is a separate recorded outcome.",
+    "Open finding with earlier assessment":"This finding remains open. Its assessment predates the latest check.",
+    "Historical match":"This finding was recorded against earlier evidence.",
+    "Historical evidence":"This finding was recorded against earlier evidence.",
+    "Historical provider match":"This scanner match comes from an earlier inventory."
+  }[exposure];
+  const reason = priorityEvidenceGap(detail) || priorityReason(decision?.reason);
+  let review = decision?.action || "Review the recorded match and verify where the software is used.";
+  if (detail.assessment_current === false) {
+    review = "Review the latest assessment coverage before acting.";
+  } else if (exposure === "Verified remediation") {
+    review = "Review the verification history for the saved evidence.";
+  } else if (!detail.current) {
+    review = "Review the latest project evidence before acting on this record.";
+  } else if (detail.fixed_version && (!decision || decision.action === "Review and plan remediation")) {
+    review = "Review the published fixed version with the project owner and confirm where the dependency is used.";
+  } else if (decision?.priority === "undetermined" && decision.action === "Review and plan remediation") {
+    review = "Confirm where the dependency is used and check the saved advisory for a publisher-reported fix.";
+  }
+  const software = vulnerabilitySoftware(detail);
+  const provider = findingProviderLabel(detail.provider) || "The saved assessment";
+  const summary = element("dl", null, "record-summary");
+  for (const [label, value] of [
+    ["What happened", provider + " recorded this advisory" + (software ? " for " + software : "") +
+      (row.target_name ? " in " + row.target_name : "") + "."],
+    ["Why it matters", [matters, reason].filter(Boolean).join(" ") || "Review the saved evidence for this advisory’s scope."],
+    ["Next step", review]
+  ]) {
+    const pair = element("div");
+    pair.append(element("dt", label), element("dd", value));
+    summary.append(pair);
+  }
+  panel.append(summary);
+}
+
+function vulnerabilityListParams(route) {
+  const params = new URLSearchParams(route.params);
+  for (const key of ["detail", "finding_target", "item", "legacy_source"]) params.delete(key);
+  return params;
+}
+
+function vulnerabilityDetailLink(route, row, label) {
+  const params = vulnerabilityListParams(route);
+  params.set("detail", row.id);
+  if (row.target_id != null) params.set("finding_target", row.target_id);
+  return pageLink("vulnerabilities", params, label, "data-row-link");
+}
+
+function findingProviderLabel(provider) {
+  return {osv:"OSV", grype:"Grype"}[provider?.toLowerCase()] || provider;
+}
+
+function vulnerabilitySoftware(detail) {
+  return packageLabel(detail.purl) || detail.package ||
+    [detail.package_name, detail.version].filter(Boolean).join(" ");
+}
+
+function vulnerabilityDisclosure(panel, label, signal, render) {
+  const disclosure = element("details", null, "vulnerability-disclosure");
+  disclosure.setAttribute("name", "vulnerability-detail-sections");
+  const records = element("div", null, "vulnerability-disclosure-content");
+  disclosure.append(element("summary", label), records);
+  panel.append(disclosure);
+  let pending = false, loaded = false;
+  const active = () => !signal.aborted && disclosure.isConnected;
+  async function load() {
+    if (pending || loaded || !disclosure.open || !active()) return;
+    pending = true;
+    const status = element("p", "Loading " + label.toLowerCase() + "…", "muted");
+    status.setAttribute("role", "status");
+    records.replaceChildren(status);
+    records.setAttribute("aria-busy", "true");
+    try {
+      const content = element("div");
+      records.append(content);
+      await render(content, active);
+      loaded = active();
+    } catch (error) {
+      if (!active()) return;
+      message(records, error.message);
+      button(records, "Retry", load);
+    } finally {
+      pending = false;
+      records.removeAttribute("aria-busy");
+      status.remove();
+    }
+  }
+  disclosure.addEventListener("toggle", load);
+  return disclosure;
+}
+
+function findingSavedEvidenceLink(target, reference) {
+  if (!target || !reference.evaluation) return "Reference unavailable";
+  const triage = triageParams({target_id:target, details:reference});
+  if (triage) return pageLink("vulnerabilities", triage, "Open scanner evidence");
+  return pageLink("evidence", {target, evaluation:reference.evaluation,
+    ...(reference.advisory ? {advisory:reference.advisory} : {})}, "Open saved advisory");
+}
+
+function renderVulnerabilityDetail(panel, route, report, signal) {
+  const {row} = report, detail = row.details || {};
+  const target = row.target_id, occurrence = detail.occurrence;
+  const advisory = detail.advisory || row.title;
+  const software = vulnerabilitySoftware(detail);
+  const title = detail.advisory_title || (row.title !== advisory ? row.title : software || advisory);
+  const decision = detail.decision;
+  const priority = decision?.priority || detail.priority || "undetermined";
+  const earlier = detail.assessment_current === false || detail.assessment_status === "outdated";
+  const lifecycle = detail.lifecycle || detail.state;
+  const exposure = detail.exposure || row.status;
+  const locations = detail.locations || [];
+  const shownLocations = locations.slice(0, 10).join(" · ") || "Location not recorded in this summary";
+  const investigation = {id:occurrence, advisory_id:advisory, purl:detail.purl, state:detail.state};
+  if (Object.hasOwn(detail, "active_exception_id")) investigation.active_exception_id = detail.active_exception_id;
+  const heading = el("pageHeading");
+  heading.textContent = title;
+  el("breadcrumb").textContent = "Vulnerabilities / " + advisory;
+  const meta = [advisory !== title ? advisory : "", software !== title ? software : ""].filter(Boolean).join(" · ");
+  el("pageDescription").textContent = meta;
+  el("pageDescription").hidden = !meta;
+  document.title = title + " | Vulnerabilities | A.S.E.";
+  const article = element("article", null, "panel vulnerability-detail");
+  const badges = element("div", null, "detail-actions");
+  const severity = badge(detail.severity && detail.severity !== "unknown" ? detail.severity : "Severity unknown");
+  if (detail.severity && detail.severity !== "unknown") severity.append(" severity");
+  const action = badge(priority === "undetermined" ? "Priority undetermined" : priorityLabel(priority));
+  if (priority === "p0") action.dataset.tone = "critical";
+  if (priority === "p1") action.dataset.tone = "high";
+  if (earlier && decision) action.append(" · Earlier decision");
+  badges.append(severity, action, badge(lifecycle || row.kind));
+  article.append(badges);
+  if (report.limited) article.append(element("p", "Only part of the saved reporting evidence could be reviewed.", "muted"));
+  if (earlier) article.append(element("p", "The saved assessment is out of date. Review the latest project evidence before acting.", "muted"));
+  if (detail.assessment_status === "partial") article.append(element("p", "The saved assessment has partial evidence.", "muted"));
+  if (detail.assessment_status === "missing") article.append(element("p", "An assessment is missing for this finding.", "muted"));
+  if (detail.advisory_summary) article.append(element("p", detail.advisory_summary));
+  findingSummary(article, row, detail);
+  article.append(element("h2", "Affected software and project"), facts([
+    ["Software", software || "Package identity unavailable"],
+    ["Version", detail.version, "technical-id"],
+    ["Project", row.target_name || "Project unavailable"],
+    ["Component locations", shownLocations + (locations.length > 10 ? " · More in the advanced finding record" : "")],
+    ["Dependency scope", detail.dependency_scope && readable(detail.dependency_scope)],
+    ["Dependency use", detail.applicability && detail.applicability !== detail.dependency_scope
+      ? readable(detail.applicability) : null]
+  ]));
+  const links = element("div", null, "detail-actions");
+  if (target) links.append(pageLink("projects", {target}, "Open project", "control-link"));
+  if (target && detail.observation) links.append(pageLink("evidence", {target, inventory:detail.observation}, "Open saved inventory", "control-link"));
+  if (links.childElementCount) article.append(links);
+  article.append(element("h2", "Deployment and reachability"), facts([
+    ["Applicability", exposure || "Deployment evidence unavailable"],
+    ["Inventory context", detail.context && readable(detail.context)],
+    ["Runtime reachability", decision?.reachability_status && ({
+      reachable:"A path was found in the checked scope", scoped_negative:"No path found within the checked scope",
+      unsupported:"The current check does not cover this case"
+    }[decision.reachability_status] || readable(decision.reachability_status)) || "Unknown"]
+  ]));
+  if (target && detail.purl && reachabilityRoute(detail.purl)) {
+    vulnerabilityDisclosure(article, "Saved dependency and reachability evidence", signal, async (records, active) => {
+      await showFindingReachability(records, target, investigation, active, signal);
+      if (active()) records.append(pageLink("projects", {target, section:"technologies"}, "Explore the project dependency graph"));
+    });
+  } else if (target) {
+    article.append(pageLink("projects", {target, section:"technologies"}, "Explore the project dependency graph"));
+  }
+  article.append(element("h2", "Remediation"), facts([
+    ["Fix availability", vulnerabilityFix[detail.fix_availability] ||
+      (detail.fixed_version ? vulnerabilityFix.available : vulnerabilityFix.unknown)],
+    [detail.provider === "OSV" ? "Publisher-reported fixed version" : "Provider-reported fixed version", detail.fixed_version],
+    ["Verification", exposure === "Verified remediation" ? exposure : detail.remediation_status && readable(detail.remediation_status)]
+  ]));
+  if (target && detail.purl) vulnerabilityDisclosure(article, "Saved update plan", signal,
+    (records, active) => showFindingPlan(records, target, investigation, active, signal));
+  if (target && occurrence && role !== "project_auditor") vulnerabilityDisclosure(article, "Verification history", signal,
+    records => showVerificationHistory(records, target, occurrence, true, signal));
+  article.append(element("h2", "Finding lifecycle"), facts([
+    ["Lifecycle", lifecycle ? readable(lifecycle) : "No tracked occurrence linked"],
+    ["First detected", displayDate(detail.first_seen || detail.first_recorded)],
+    ["Recorded on", !detail.first_seen && !detail.first_recorded ? displayDate(row.date) : null],
+    ["Last matching scan", displayDate(detail.last_seen)],
+    ["Last matching assessment", displayDate(detail.last_evaluated_at)],
+    ["Recorded assessment", detail.evaluation && "#" + detail.evaluation, "technical-id"],
+    ["State assessment", detail.state_evaluation && "#" + detail.state_evaluation, "technical-id"]
+  ]));
+  if (target && occurrence) vulnerabilityDisclosure(article, "Detection, resolution and reopening history", signal,
+    records => showOccurrenceHistory(records, target, occurrence, true, signal, detail.first_evaluation));
+  article.append(element("h2", "Provider and risk evidence"), facts([
+    ["Providers", detail.providers?.map(findingProviderLabel).join(", ") ||
+      findingProviderLabel(detail.provider) || "Provider unavailable"],
+    [earlier && decision ? "Previous evaluated priority" : "Evaluated priority", priorityLabel(priority)],
+    ["Risk reasoning", decision ? priorityReason(decision.reason) : "No saved policy decision"],
+    ["Known exploitation", ({
+      known:"Listed in saved CISA KEV evidence", not_listed:"No listing in saved CISA KEV evidence",
+      unknown:"Evidence unavailable"
+    })[detail.exploitation]],
+    ["Missing evidence", priorityEvidenceGap(detail)],
+    ["Possible higher policy priority", decision?.possible_higher_priority && priorityLabel(decision.possible_higher_priority)]
+  ]));
+  vulnerabilityDisclosure(article, "Advisory and correlated provider records", signal, records => {
+    const related = detail.correlated_evidence || [];
+    if (related.length) {
+      projectRecordPages(records, "Correlated evidence", ["Provider", "Advisory", "Severity", "Saved record"],
+        related, reference => [findingProviderLabel(reference.provider), reference.advisory, badge(reference.severity),
+          findingSavedEvidenceLink(target, reference)]);
+      if (detail.correlated_evidence_count > related.length) records.append(element("p",
+        related.length.toLocaleString() + " of " + detail.correlated_evidence_count.toLocaleString() +
+        " evidence references are shown here. Open the saved assessments to review original records.", "muted"));
+    } else {
+      records.append(element("p", "No linked provider correlation is recorded for this finding.", "muted"));
+    }
+    if (target) showSavedEvidence(records, row, false, 1, signal);
+  });
+  if (target && occurrence && role !== "project_auditor") vulnerabilityDisclosure(article, "Exception history", signal,
+    records => showExceptionHistory(records, target, investigation, true, signal,
+      Object.hasOwn(investigation, "active_exception_id")));
+  vulnerabilityDisclosure(article, "Advanced technical records", signal, records => {
+    if (target && detail.evaluation) records.append(pageLink("evidence", {target, evaluation:detail.evaluation},
+      "Open full saved assessment", "control-link"));
+    const triage = triageParams(row);
+    if (triage) records.append(pageLink("vulnerabilities", triage, "Review scanner evidence", "control-link"));
+    evidence(records, "Finding record", detail);
+  });
+  panel.replaceChildren(pageLink("vulnerabilities", vulnerabilityListParams(route), "Back to vulnerabilities", "back-link"), article);
+  heading.focus({preventScroll:true});
 }
 
 function showPortfolioDetail(row, route) {
@@ -1514,57 +2946,47 @@ function showPortfolioDetail(row, route) {
   const header = element("div", null, "section-heading");
   const params = new URLSearchParams(route.params);
   params.delete("item");
-  header.append(element("h2", row.title), pageLink(route.page, params, "Close detail"));
+  const record = portfolioRecord(row);
+  header.append(element("h2", record.title), pageLink(route.page, params, "Close detail"));
   panel.append(header);
-  if (row.description) panel.append(element("p", row.description));
   const detail = row.details || {};
-  const decision = detail.decision;
-  if (decision) {
-    panel.append(facts([
-      ["Required action", decision.action],
-      ["Priority", /^p[01]$/.test(decision.priority) ? decision.priority.toUpperCase() : readable(decision.priority)],
-      ["Reason", decision.reason],
-      ["Matched policy rule", decision.matched_rule],
-      ["Possible higher priority", decision.possible_higher_priority?.toUpperCase()],
-      ["Reachability evidence", readable(decision.reachability_status)],
-      ["Reachability record", decision.reachability_evidence_id],
-      ["Applicability conflict", decision.applicability_conflict]
-    ]));
+  if (row.kind === "Remediation") {
+    panel.append(element("p", detail.reopened_evaluation
+      ? "The finding was verified as fixed and matched again in a later assessment. Review the current finding and its verification history."
+      : "A follow-up assessment verified the fix. Open the verification history for the recorded evidence."));
+  } else if (record.description) {
+    panel.append(element("p", record.description));
   }
   if (detail.current && detail.assessment_current === false) {
-    panel.append(element("p", "Earlier assessment. Review the latest scan coverage before changing this finding.", "muted"));
+    panel.append(element("p", "Earlier assessment. The priority below reflects the last recorded decision.", "muted"));
   }
   panel.append(facts([
-    ["Type", readable(row.kind)], ["Status", readable(row.status)],
-    ["Project", row.target_name], ["Recorded", displayDate(row.date)],
+    ["Status", record.status], ["Project", row.target_name],
+    [row.kind === "Remediation" ? "Verified on" : "Recorded", displayDate(row.date)],
     ["First matching scan", detail.first_seen && displayDate(detail.first_seen)],
     ["Last matching scan", detail.last_seen && displayDate(detail.last_seen)],
     ["Last matching assessment", detail.last_evaluated_at && displayDate(detail.last_evaluated_at)],
-    ["Provider", detail.provider], ["Package", detail.purl || detail.package], ["Version", detail.version],
-    ["Severity", detail.severity && readable(detail.severity)],
-    ["Provider state", detail.state && readable(detail.state)],
-    ["Period", typeof detail.current === "boolean" ? (detail.current ? "Current" : "Historical") : null],
+    ["Provider", detail.provider === "grype" ? "Grype" : detail.provider], ["Version", detail.version],
     ["Inventory context", detail.context && readable(detail.context)],
     ["Dependency scope", detail.dependency_scope && readable(detail.dependency_scope)],
     ["Dependency use", detail.applicability && detail.applicability !== detail.dependency_scope
       ? readable(detail.applicability) : null],
-    ["Exposure", detail.exposure && detail.exposure !== row.status ? readable(detail.exposure) : null],
-    ["Advisory", detail.advisory || detail.advisory_id],
-    [row.kind === "Tracked occurrence" ? "Provider-reported fixed version" : "Fixed version",
-      detail.fixed_version], ["Evaluation", detail.evaluation]
+    ["Runtime evidence", detail.decision?.reachability_status && ({
+      reachable:"A path was found in the checked scope", scoped_negative:"No path found within the checked scope",
+      unsupported:"The current check does not cover this case"
+    }[detail.decision.reachability_status] || readable(detail.decision.reachability_status))],
+    ["Provider-reported fixed version", detail.fixed_version]
   ]));
   const actions = element("div", null, "detail-actions");
   if (row.target_id) actions.append(pageLink("projects", {target:row.target_id}, "Open project", "control-link"));
-  const triage = ["vulnerabilities", "evidence"].includes(route.page) ? triageParams(row) : null;
-  if (triage) actions.append(pageLink("vulnerabilities", triage, "Review scanner evidence", "control-link"));
-  if (route.page === "evidence" && row.target_id) {
-    actions.append(pageLink("vulnerabilities", {target:row.target_id}, "Project vulnerabilities", "control-link"));
+  if (row.kind === "Remediation" && detail.reopened_evaluation) {
+    actions.append(pageLink("vulnerabilities", {target:row.target_id, q:row.title}, "Review current finding", "control-link"));
+  }
+  if (route.page === "activity" && row.kind === "Notification" && row.target_id) {
+    actions.append(pageLink("notifications", {target:row.target_id}, "Review project deliveries", "control-link"));
   }
   if (actions.childElementCount) panel.append(actions);
-  if (["vulnerabilities", "evidence"].includes(route.page) && row.target_id) showSavedEvidence(panel, row);
-  if (route.page === "vulnerabilities" && row.target_id && detail.occurrence) {
-    showOccurrenceHistory(panel, row.target_id, detail.occurrence);
-  }
+  if (route.page === "activity" && row.target_id) showSavedEvidence(panel, row);
   if (row.kind === "Remediation" && role !== "project_auditor" && row.target_id && detail.occurrence) {
     showVerificationHistory(panel, row.target_id, detail.occurrence);
   }
@@ -1575,87 +2997,686 @@ function showPortfolioDetail(row, route) {
   holder.scrollIntoView({block:"start"});
 }
 
-function showOccurrenceHistory(panel, target, occurrence) {
-  const records = element("section");
+function findingHistoryPages(panel, open, label, load, render, signal) {
+  const records = element("section", null, "project-records");
   const current = generation;
+  const cursors = [0];
+  let pending = false, status;
   panel.append(records);
-  async function readPage(after) {
+  async function readPage(page = 0, after = 0) {
+    if (pending || signal?.aborted) return;
+    pending = true;
+    status?.remove();
+    status = element("p", "Loading " + label.toLowerCase() + "…", "muted");
+    status.setAttribute("role", "status");
+    records.prepend(status);
+    try {
+      const report = await load(after);
+      if (signal?.aborted || current !== generation || !records.isConnected) return;
+      cursors[page] = after;
+      records.replaceChildren();
+      render(records, report, readPage);
+      if (page) button(records, "Previous " + label.toLowerCase() + " records", () => readPage(page - 1, cursors[page - 1]));
+      if (report.next_after > after) button(records, "More " + label.toLowerCase() + " records", () => readPage(page + 1, report.next_after));
+    } catch (error) {
+      if (!signal?.aborted && current === generation && records.isConnected) {
+        status.textContent = error.message;
+        status.className = "status";
+        status.dataset.tone = "error";
+        if (open && !records.querySelector("button")) button(records, "Retry", () => readPage(page, after));
+      }
+    } finally {
+      pending = false;
+      if (!status.dataset.tone) status.remove();
+    }
+  }
+  if (open) return readPage();
+  button(records, label === "Verification" ? "View verification history" : "View finding state history", () => readPage());
+}
+
+function showOccurrenceHistory(panel, target, occurrence, open = false, signal, firstEvaluation) {
+  return findingHistoryPages(panel, open, "State", after => {
     const query = new URLSearchParams({occurrence, after});
-    const report = await api("targets/" + target + "/lifecycle?" + query);
-    if (current !== generation) return;
-    records.replaceChildren();
+    return api("targets/" + target + "/lifecycle?" + query, {signal});
+  }, (records, report) => {
     if (report.states.length) {
       table(records, "Finding state history", ["Recorded", "State", "Evaluation", "Record"],
         report.states.map(record => [displayDate(record.evaluated_at), badge(record.state),
-          "#" + record.evaluation_id, record.baseline ? "State at upgrade" : "State change"]));
+          "#" + record.evaluation_id, record.baseline ? "State at upgrade" :
+            record.evaluation_id === firstEvaluation ? "First tracked state" :
+            firstEvaluation && record.state === "observed" ? "Observed after state change" : "State change"]),
+        {stacked:true});
     } else {
       records.append(element("p", "No finding state history has been recorded.", "muted"));
     }
-    if (after) button(records, "First state records", () => readPage(0));
-    if (report.next_after) button(records, "More state records", () => readPage(report.next_after));
-  }
-  button(records, "View finding state history", () => readPage(0));
+    evidence(records, "Advanced finding history", report);
+  }, signal);
 }
 
-function showVerificationHistory(panel, target, occurrence, open = false) {
-  const records = element("section");
-  const current = generation;
-  panel.append(records);
-  async function readPage(after) {
-    const report = await api("targets/" + target + "/remediations/" + occurrence + "?after=" + after);
-    if (current !== generation) return;
-    records.replaceChildren();
-    table(records, "Verification history", ["Verified on", "Fixed packages", "Verification scan", "Status"],
-      report.remediations.map(record => [
-        displayDate(record.resolved_at), record.fixed_purls?.join(", ") || "—",
+async function showVerificationHistory(panel, target, occurrence, open = false, signal, verification) {
+  const path = "targets/" + target + "/remediations/" + occurrence;
+  const load = after => api(path + "?after=" + after, {signal});
+  const render = (records, report) => {
+    const dedicated = panel.classList.contains("remediation-detail");
+    table(records, verification ? "Verification #" + verification : "Verification history",
+      ["Verified on", "Fixed packages", "Verification scan", "Status"], report.remediations.map(record => [
+        dedicated ? pageLink("remediation", {target, occurrence, verification:record.id}, displayDate(record.resolved_at), "data-row-link") :
+          displayDate(record.resolved_at),
+        record.fixed_purls?.join(", ") || "—",
         record.fixed_scan_id ? "#" + record.fixed_scan_id : "—",
         badge(record.reopened_evaluation_id ? "Reopened after verification" : "Verified remediation")
-      ]));
-    if (report.next_after) button(records, "More verification history", () => readPage(report.next_after));
-  }
-  if (open) return readPage(0);
-  button(records, "View verification history", () => readPage(0));
+        ]), {stacked:true, emptyMessage:verification ? "The requested verification record is unavailable." :
+          "No verified remediation is recorded for this occurrence."});
+    evidence(records, "Advanced verification evidence", report);
+  };
+  if (!verification) return findingHistoryPages(panel, open, "Verification", load, render, signal);
+  const current = generation;
+  const report = await api(path + "?verification=" + verification, {signal});
+  if (signal?.aborted || current !== generation) return;
+  const [record] = report.remediations;
+  const records = element("section", null, "project-records");
+  panel.append(pageLink("remediation", {target, occurrence}, "View all verifications for this occurrence", "control-link"), records);
+  if (record) renderVerificationRecord(records, target, occurrence, record);
+  else message(records, "The requested verification record is unavailable.");
 }
 
-function showSavedEvidence(panel, row, open = false) {
+function renderVerificationRecord(panel, target, occurrence, record) {
+  const reopened = record.reopened_evaluation_id;
+  panel.append(element("h3", record.advisory_id || "Verification #" + record.id),
+    badge(reopened ? "Reopened after verification" : "Verified resolution"),
+    facts([
+      ["Affected package", packageLabel(record.affected_purl)],
+      ["Verified on", displayDate(record.resolved_at)],
+      ["Fixed packages", record.fixed_purls?.map(packageLabel).join(", ")],
+      ["Verification provider", findingProviderLabel(record.provider)],
+      ["Verification scan", record.fixed_scan_id ? "#" + record.fixed_scan_id : null],
+      ["Grype cross-check", record.grype_check_scan_id ? "Scan #" + record.grype_check_scan_id : null],
+      ["Advisory revision or catalog", record.advisory_modified]
+    ]));
+  const links = element("div", null, "detail-actions");
+  links.append(pageLink("projects", {target}, "Project", "control-link"),
+    pageLink("vulnerabilities", {detail:"occurrence-" + occurrence, finding_target:target}, "Affected finding", "control-link"));
+  if (record.affected_evaluation_id) links.append(pageLink("evidence", {target, evaluation:record.affected_evaluation_id},
+    "Affected assessment", "control-link"));
+  if (record.fixed_observation_id) links.append(pageLink("evidence", {target, inventory:record.fixed_observation_id},
+    "Fixed inventory observation", "control-link"));
+  if (reopened) links.append(pageLink("evidence", {target, evaluation:reopened}, "Reopening assessment", "control-link"));
+  panel.append(links);
+  evidence(panel, "Advanced verification evidence", record);
+}
+
+function showExceptionHistory(panel, target, row, open = false, signal, allowChanges = true) {
+  return findingHistoryPages(panel, open, "Exception",
+    after => api("targets/" + target + "/exceptions/" + row.id + "?after=" + after, {signal}),
+    (records, report, readPage) => {
+      table(records, "Notification exceptions", ["Status", "Granted", "Expires", "Operator", "Reason", "Revocation"],
+        report.exceptions.map(record => [badge(record.status), displayDate(record.granted_at), displayDate(record.expires_at),
+          record.granted_by, record.reason, [displayDate(record.revoked_at), record.revoked_by, record.revocation_reason]
+            .filter(Boolean).join(" · ") || "—"]), {stacked:true, emptyMessage:"No exceptions are recorded for this occurrence."});
+      if (role === "operator" && allowChanges) {
+        exceptionForm(records, row, target, readPage);
+      }
+      evidence(records, "Advanced exception records", report);
+    }, signal);
+}
+
+function showSavedEvidence(panel, row, open = false, firstPage = 1, signal, dedicated = false) {
   const details = row.details || {};
   const kind = details.evaluation ? "evaluation" : details.observation ? "inventory" : null;
   if (!kind) return;
   const record = kind === "evaluation" ? details.evaluation : details.observation;
-  const records = element("section");
+  const records = element("section", null, "project-records");
   panel.append(records);
   const current = generation;
+  const advisory = kind === "evaluation" ? details.advisory : null;
+  let pending = false;
   async function readPage(page) {
-    const query = new URLSearchParams({target:row.target_id, page});
-    const report = await api("portfolio/evidence/" + kind + "/" + record + "?" + query);
-    if (current !== generation) return;
-    records.replaceChildren();
-    if (report.description) records.append(element("p", report.description, "muted"));
-    if (kind === "evaluation") {
-      if (report.details.coverage) evidence(records, "Matching coverage", report.details.coverage);
-      else records.append(element("p", "This evaluation has no recorded coverage details.", "muted"));
-    }
-    table(records, kind === "inventory" ? "Saved inventory components" : "Saved evaluation records",
-      ["Record", "Type", "Status", "Evidence"], report.rows.map(entry => {
-        const title = element("div", entry.title);
-        if (entry.description) title.append(element("small", entry.description, "cell-description"));
-        const raw = element("div");
-        evidence(raw, "Details", entry.details);
-        return [title, readable(entry.kind), badge(entry.status), raw];
-      }));
-    if (report.pages > 1) {
-      const controls = element("div", null, "pagination");
-      if (report.page > 1) button(controls, "Previous evidence page", () => readPage(report.page - 1));
-      controls.append(element("span", "Page " + report.page + " of " + report.pages));
-      if (report.page < report.pages) button(controls, "Next evidence page", () => readPage(report.page + 1));
-      records.append(controls);
+    if (pending || signal?.aborted) return;
+    pending = true;
+    const status = element("p", "Loading saved evidence…", "muted");
+    status.setAttribute("role", "status");
+    records.append(status);
+    records.setAttribute("aria-busy", "true");
+    try {
+      const query = new URLSearchParams({target:row.target_id, page});
+      if (advisory) query.set("advisory", advisory);
+      const report = await api("portfolio/evidence/" + kind + "/" + record + "?" + query, {signal});
+      if (signal?.aborted || current !== generation || !records.isConnected) return;
+      records.replaceChildren();
+      if (!dedicated) {
+        records.append(facts([
+          ["Provider", findingProviderLabel(report.details.provider)], ["Status", report.status],
+          ["Recorded", displayDate(report.date)],
+          ["Inventory context", report.details.context && readable(report.details.context)]
+        ]));
+        if (kind === "evaluation") renderAssessmentCoverage(records, report.details);
+      }
+      table(records, kind === "inventory" ? "Saved inventory components" : "Saved evaluation records",
+        ["Record", "Type", "Status", "Evidence"], report.rows.map(entry => {
+          const match = entry.details;
+          const title = element("div");
+          if (dedicated && match.finding) {
+            title.append(pageLink("vulnerabilities", {
+              detail:match.vulnerability_id || "grype-" + record + "-" + match.finding,
+              finding_target:row.target_id, legacy_source:"1"
+            }, entry.title, "data-row-link"));
+          } else {
+            title.textContent = entry.title;
+          }
+          if (entry.description) title.append(element("small", entry.description, "cell-description"));
+          const raw = element("div");
+          if (match.matched_packages?.length) {
+            const expands = element("details");
+            expands.append(element("summary", match.matched_packages.length.toLocaleString() + " matching packages"));
+            expands.addEventListener("toggle", () => {
+              projectRecordPages(expands, null, ["Software","Severity","Priority","Dependency use"], match.matched_packages,
+                item => [dedicated && item.vulnerability_id ? pageLink("vulnerabilities",
+                  {detail:item.vulnerability_id, finding_target:row.target_id}, packageLabel(item.purl)) :
+                  packageLabel(item.purl), readable(item.severity), priorityLabel(item.decision?.priority),
+                  readable(item.applicability || item.dependency_scope)]);
+            }, {once:true});
+            raw.append(expands);
+          }
+          if (dedicated && match.advisory) raw.append(pageLink("vulnerabilities",
+            {target:row.target_id, advisory:match.advisory}, "Browse findings for this advisory"));
+          if (match.fix) raw.append(facts([
+            ["Reported fix", match.fix.state && readable(match.fix.state)],
+            ["Reported fixed versions", match.fix.versions?.join(", ")]
+          ]));
+          if (match.ref) raw.append(facts([
+            ["Component reference", match.ref], ["Parent reference", match.parent_ref],
+            ["Declared relationships", match.dependencies?.length]
+          ]));
+          evidence(raw, "Recorded evidence", match);
+          return [title, readable(entry.kind), badge(entry.status), raw];
+        }), {stacked:true, emptyMessage:advisory ? "The saved assessment has no record with this advisory ID." :
+          kind === "inventory" ? "This inventory has no saved component records." : "This assessment has no saved finding records."});
+      if (advisory) records.append(pageLink("evidence", {target:row.target_id, evaluation:record}, "View full assessment", "control-link"));
+      if (report.pages > 1) {
+        const controls = element("div", null, "pagination");
+        if (report.page > 1) button(controls, "Previous evidence page", () => readPage(report.page - 1));
+        controls.append(element("span", "Page " + report.page + " of " + report.pages));
+        if (report.page < report.pages) button(controls, "Next evidence page", () => readPage(report.page + 1));
+        records.append(controls);
+      }
+    } finally {
+      status.remove();
+      records.removeAttribute("aria-busy");
+      pending = false;
     }
   }
-  if (open) return readPage(1);
-  button(records, kind === "inventory" ? "View recorded components" : "View saved evaluation", () => readPage(1));
+  if (open) return readPage(firstPage);
+  button(records, kind === "inventory" ? "View recorded components" : advisory ? "View exact advisory evidence" : "View saved assessment", () => readPage(1));
 }
 
-function renderFilters(route, filters) {
+function renderAssessmentCoverage(panel, detail) {
+  const coverage = detail.coverage;
+  if (!coverage) {
+    panel.append(element("p", "Coverage details are unavailable for this assessment.", "muted"));
+    return;
+  }
+  if (detail.provider?.toLowerCase() === "grype") {
+    panel.append(facts([
+      ["Inventory components", coverage.inventory_components],
+      ["Recorded matches", coverage.provider_matches],
+      ["Provider-ignored matches", coverage.provider_ignored_matches]
+    ]));
+  } else if (detail.provider?.toLowerCase() === "osv") {
+    panel.append(facts([
+      ["Package selectors checked", coverage.package_queries],
+      ["Eligible selectors outside the reviewed set", coverage.excluded_selectors],
+      ["Component records without an eligible selector", coverage.skipped_components]
+    ]));
+  }
+  evidence(panel, "Assessment coverage details", coverage);
+}
+
+function evidenceHeading(title, description) {
+  const heading = el("pageHeading");
+  heading.textContent = title;
+  el("breadcrumb").textContent = "Evidence / " + description;
+  el("pageDescription").textContent = description;
+  el("pageDescription").hidden = false;
+  document.title = title + " | Evidence | A.S.E.";
+  return heading;
+}
+
+function renderOriginalEvidence(panel, label, path, target, type, id, signal) {
+  const previewLimit = 64 * 1024;
+  const query = new URLSearchParams({target, raw:type});
+  evidence(panel, label, async () => {
+    const file = await api(path + "?" + query, {responseType:"blob", signal, allowMissing:true});
+    if (!file) throw new Error("The original evidence file is unavailable.");
+    return {file, text:await file.slice(0, previewLimit).text()};
+  }, ({file, text}) => {
+    const content = element("div", null, "original-evidence");
+    if (file.size > previewLimit) {
+      content.append(element("p", "Preview shows the first 64 KiB. Download the complete original file.", "muted"));
+    }
+    const preview = element("pre", text);
+    preview.tabIndex = 0;
+    preview.setAttribute("aria-label", label + " preview");
+    content.append(preview, jsonDownload(file, "Download original JSON", "ase-" + type + "-" + id + ".json", signal));
+    return content;
+  });
+}
+
+function jsonDownload(file, label, filename, signal) {
+  const link = element("a", label, "control-link");
+  const url = URL.createObjectURL(file);
+  signal.addEventListener("abort", () => URL.revokeObjectURL(url), {once:true});
+  link.href = url;
+  link.download = filename;
+  return link;
+}
+
+function renderEvidenceTrail(panel, report, target, inventory) {
+  const detail = report.details;
+  const trail = overviewPanel("Evidence relationships");
+  const stages = element("ol", null, "evidence-trail");
+  const projectStage = element("li");
+  projectStage.append(pageLink("projects", {target}, report.target_name || "Project #" + target));
+  stages.append(projectStage);
+  const inventoryStage = element("li");
+  if (inventory) inventoryStage.append(element("strong", "Inventory #" + detail.observation));
+  else if (detail.observation) inventoryStage.append(pageLink("evidence",
+    {target, inventory:detail.observation}, "Inventory #" + detail.observation));
+  else inventoryStage.append(element("span", "Inventory reference unavailable", "muted"));
+  stages.append(inventoryStage);
+  if (!inventory) {
+    const assessmentStage = element("li");
+    assessmentStage.append(element("strong", "Assessment #" + detail.evaluation));
+    stages.append(assessmentStage);
+  }
+  trail.append(stages);
+  const assessments = detail.related_assessments || [];
+  if (inventory && assessments.length) {
+    projectRecordPages(trail, "Assessments for this inventory", ["Assessment", "Recorded"], assessments,
+      row => [pageLink("evidence", {target, evaluation:row.evaluation},
+        (findingProviderLabel(row.provider) || "Provider") + " assessment #" + row.evaluation), displayDate(row.date)]);
+    if (detail.more_related_assessments) trail.append(element("p", "Additional assessments are available in the Evidence list.", "muted"));
+  } else if (inventory) {
+    trail.append(element("p", "No linked assessments are available for this inventory.", "muted"));
+  }
+  const remediations = detail.related_remediations || [];
+  if (remediations.length && role !== "project_auditor") {
+    projectRecordPages(trail, "Linked verified remediations", ["Finding", "Verification"], remediations,
+      row => [pageLink("vulnerabilities", {detail:"occurrence-" + row.occurrence, finding_target:target}, row.advisory),
+        pageLink("remediation", {target, occurrence:row.occurrence, verification:row.id}, "Verification #" + row.id)]);
+    if (detail.more_related_remediations) trail.append(element("p", "Additional linked records are available in Remediation.", "muted"));
+  }
+  panel.append(trail);
+}
+
+async function renderEvidenceDetail(panel, route, record, signal) {
+  const listParams = evidenceListParams(route);
+  const back = pageLink("evidence", listParams, "Back to Evidence", "back-link");
+  const article = element("article", null, "evidence-detail");
+  panel.replaceChildren(back, article);
+  if (record.kind === "import") {
+    article.classList.add("panel");
+    renderBehaviorImport(article, listParams, signal);
+    el("pageHeading").focus({preventScroll:true});
+    return;
+  }
+  if (record.kind === "behavior") {
+    if (role === "project_auditor") {
+      message(article, "This session cannot open the linked package review.");
+      return;
+    }
+    message(article, "Loading package review…");
+    try {
+      await showBehavior(article, record.id, listParams, signal);
+      if (!signal.aborted) el("pageHeading").focus({preventScroll:true});
+    } catch (error) {
+      if (signal.aborted) return;
+      message(article, error.status === 404 ? "The saved package review is unavailable." : error.message);
+      if (![403, 404].includes(error.status)) button(article, "Try again", () => renderRoute());
+    }
+    return;
+  }
+  const current = generation;
+  const routeTarget = record.target || route.target;
+  const inventory = record.kind === "inventory";
+  const advisory = inventory ? null : route.params.get("advisory");
+  const path = "portfolio/evidence/" + record.kind + "/" + record.id;
+  message(article, "Loading saved " + (inventory ? "inventory" : "assessment") + "…");
+  const query = new URLSearchParams({summary:"true"});
+  if (routeTarget) query.set("target", routeTarget);
+  let report;
+  try {
+    report = await api(path + "?" + query, {signal});
+  } catch (error) {
+    if (signal.aborted || current !== generation) return;
+    message(article, error.status === 404 ? "The saved record is unavailable for this project." : error.message);
+    if (![403, 404].includes(error.status)) button(article, "Try again", () => renderRoute());
+    return;
+  }
+  if (signal.aborted || current !== generation) return;
+  const detail = report.details;
+  const provider = detail.provider ? evidenceProviderLabel(detail.provider) : null;
+  const target = report.target_id || routeTarget;
+  const title = inventory ? "Inventory observation #" + record.id :
+    (provider || "Provider") + " assessment #" + record.id;
+  const heading = evidenceHeading(title, report.target_name || "Project #" + target);
+  const overview = overviewPanel(inventory ? "Inventory overview" : "Assessment overview");
+  if (inventory) {
+    const generators = detail.generators?.slice(0, 5).map(tool => [tool.name, tool.version].filter(Boolean).join(" "))
+      .filter(Boolean).join(", ");
+    overview.append(facts([
+      ["Selection", report.status === "Current" ? "Selected inventory" : "Historical inventory"],
+      ["Recorded", displayDate(report.date)], ["SBOM timestamp", displayDate(detail.collected_at) || "Unavailable"],
+      ["Components", detail.component_count], ["Snapshot", detail.snapshot && "#" + detail.snapshot],
+      ["Format", [detail.format, detail.spec_version].filter(Boolean).join(" ")],
+      ["Origin", readable(detail.origin)], ["Provider", provider || generators || "Unavailable"],
+      ["Generator", provider && generators], ["Dependency records", detail.dependency_records],
+      ["Inventory context", readable(detail.context)],
+      ["Snapshot SHA-256", detail.digest || "Digest unavailable", detail.digest ? "technical-id" : null]
+    ]));
+  } else {
+    const coverageStatus = detail.coverage_status || detail.coverage?.status;
+    const metadata = detail.provider_metadata;
+    overview.append(facts([
+      ["Provider", provider || "Provider unavailable"],
+      ["Provider version", metadata?.version], ["Provider catalog built", displayDate(metadata?.database?.built)],
+      ["Recorded", displayDate(report.date)], ["Scan completed", displayDate(detail.scanned_at)],
+      ["Inventory selection", detail.current_inventory ? "Selected inventory" : "Historical inventory"],
+      ["Assessment recency", detail.current ? "Latest saved for this provider and selected inventory" :
+        detail.current_inventory ? "Earlier assessment for selected inventory" : "Assessment of earlier inventory"],
+      ["Scan freshness", ({current:"Within the 24-hour freshness window", stale:"Outside the 24-hour freshness window",
+        unknown:"Scan age unavailable"})[detail.freshness] || "Scan age unavailable"],
+      ["Assessment coverage", ({partial:"Incomplete", queried:"Package selectors queried",
+        provider_report_only:"Provider report only", unavailable:"Unavailable"})[coverageStatus] || "Unavailable"],
+      ["Inventory components", detail.component_count], ["Scan", detail.scan && "#" + detail.scan],
+      ["Inventory context", readable(detail.context)],
+      ["Inventory SHA-256", detail.digest || "Digest unavailable", detail.digest ? "technical-id" : null]
+    ]));
+    if (coverageStatus === "partial" || coverageStatus === "incomplete") {
+      overview.append(element("p", "Coverage is incomplete. Findings describe only the scope recorded by this provider.", "muted"));
+    }
+    renderAssessmentCoverage(overview, detail);
+  }
+  if (detail.context !== "deployed") {
+    overview.append(element("p", "Deployment context is unavailable or unconfirmed. This record cannot establish production exposure.", "muted"));
+  } else {
+    overview.append(element("p", "The saved context marks this inventory as deployed. Production use and runtime reachability require separate evidence.", "muted"));
+  }
+  article.replaceChildren(overview);
+  renderEvidenceTrail(article, report, target, inventory);
+  const saved = overviewPanel(inventory ? "Component evidence" : "Finding evidence");
+  if (detail.available === false) {
+    saved.append(element("p", "Structured records are unavailable. Open Original evidence to check for the saved source file.", "muted"));
+  } else {
+    if (!inventory) saved.append(facts([["Saved finding records", report.total]]));
+    const details = inventory ? {observation:record.id} : {evaluation:record.id, advisory};
+    const disclosure = vulnerabilityDisclosure(saved, inventory ? "View saved components" :
+      advisory ? "View saved advisory " + advisory : "View saved findings", signal,
+      records => showSavedEvidence(records, {target_id:target, details}, true, record.page || 1, signal, true));
+    if (advisory || record.page > 1) disclosure.open = true;
+  }
+  article.append(saved);
+  const technical = overviewPanel("Original evidence");
+  renderOriginalEvidence(technical, inventory ? "Load original SBOM JSON" : "Load saved assessment JSON",
+    path, target, inventory ? "inventory" : "evaluation", record.id, signal);
+  if (!inventory && provider) {
+    renderOriginalEvidence(technical, "Load saved " + provider + " provider JSON", path, target, "provider", record.id, signal);
+  }
+  evidence(technical, "Saved evidence metadata", detail);
+  article.append(technical);
+  heading.focus({preventScroll:true});
+}
+
+const vulnerabilityScopes = [
+  ["current", "Current findings"], ["history", "Historical findings"],
+  ["resolved", "Resolved findings"], ["reopened", "Reopened findings"],
+  ["occurrence", "Tracked occurrences"], ["new", "New advisories (7 days)"],
+  ["advisory", "Distinct advisory IDs"], ["provider-match", "Raw Grype matches"]
+];
+const vulnerabilityQueryKeys = ["q", "filter", "target", "page", "sort", "purl", "scope", "severity", "priority",
+  "deployment", "fix", "provider", "advisory", "software", "detected_since", "exception", "exploitation", "group_by"];
+const vulnerabilityGroups = [["advisory", "Advisory"], ["software", "Affected software"], ["project", "Project"]];
+const vulnerabilityDeployment = {
+  confirmed:"Confirmed deployment", potential:"Potential exposure", excluded:"Excluded by saved evidence", unknown:"Unknown"
+};
+const vulnerabilityFix = {
+  available:"Reported fix available", verified:"Verified fix", unknown:"Fix availability unknown", unavailable:"No reported fix"
+};
+
+function vulnerabilityLegacyCriterion(filter) {
+  const match = /^(priority)-(p[01])$|^(deployment)-(confirmed|potential)$/.exec(filter || "");
+  return match && [match[1] || match[3], match[2] || match[4]];
+}
+
+function vulnerabilitySpecialScope(value) {
+  return ["new", "advisory", "provider-match"].includes(value);
+}
+
+function vulnerabilityParams(route) {
+  const params = new URLSearchParams([...route.params].filter(([key, value]) =>
+    vulnerabilityQueryKeys.includes(key) && value && (key !== "target" || positiveId(value))));
+  const legacy = params.get("filter") || "";
+  const severity = /^(current|historical)-(critical|high|medium|low|negligible|unknown)$/.exec(legacy);
+  if (!params.has("scope")) {
+    const legacyScope = vulnerabilityScopes.some(([value]) => value === legacy) && !vulnerabilitySpecialScope(legacy);
+    params.set("scope", severity?.[1] === "historical" ? "history" : legacyScope ? legacy : "current");
+  }
+  if (severity && !params.has("severity")) params.set("severity", severity[2]);
+  if (!vulnerabilitySpecialScope(legacy) && !vulnerabilityLegacyCriterion(legacy)) params.delete("filter");
+  return params;
+}
+
+function renderVulnerabilityFilters(holder, params) {
+  const form = element("form", null, "vulnerability-filters");
+  form.setAttribute("role", "search");
+  const legacyFilter = params.get("filter");
+  const legacy = vulnerabilityLegacyCriterion(legacyFilter);
+  const field = (container, name, label, options, type = "search") => {
+    const wrapper = element("label", label);
+    const input = element(options ? "select" : "input");
+    input.name = name;
+    input.id = ({q:"portfolioSearch", view:"portfolioFilter", target:"portfolioTarget"})[name] || "vulnerability-" + name;
+    if (options) {
+      input.append(...options.map(([value, text]) => new Option(text, value)));
+    } else {
+      input.type = type;
+      if (type === "search") input.maxLength = 120;
+    }
+    const value = name === "view" ? vulnerabilitySpecialScope(legacyFilter) ? legacyFilter : params.get("scope") :
+      params.get(name) || (legacy?.[0] === name ? legacy[1] : "");
+    input.value = name === "sort" && value === "priority" ? "" : value || "";
+    wrapper.append(input);
+    container.append(wrapper);
+  };
+  field(form, "q", "Search advisory or package");
+  field(form, "view", "Finding scope", vulnerabilityScopes);
+  field(form, "severity", "Severity", [["", "All severities"], ...severityLevels.map(level => [level, readable(level)])]);
+  field(form, "priority", "Action priority", [["", "All priorities"],
+    ...["p0", "p1", "below_threshold", "undetermined"].map(value => [value, priorityLabel(value)])]);
+  if (sessionTargets.length) field(form, "target", "Project", [["", "All projects"],
+    ...sessionTargets.map(target => [String(target.id), target.name])]);
+  field(form, "group_by", "Group by", [["", "No grouping"], ...vulnerabilityGroups]);
+  field(form, "sort", "Sort by", [
+    ["", "Action priority"], ["severity", "Severity"], ["recent", "Recently recorded"],
+    ["advisory", "Advisory"], ["software", "Affected software"], ["project", "Project"]
+  ]);
+  const advanced = element("details", null, "vulnerability-more-filters");
+  advanced.append(element("summary", "More filters"));
+  const advancedFields = element("div");
+  field(advancedFields, "advisory", "Exact advisory ID");
+  field(advancedFields, "provider", "Scanner or provider", [["", "All providers"], ["OSV", "OSV"], ["grype", "Grype"]]);
+  field(advancedFields, "deployment", "Deployment applicability", [["", "All applicability states"], ...Object.entries(vulnerabilityDeployment)]);
+  field(advancedFields, "fix", "Fix availability", [["", "All fix states"], ...Object.entries(vulnerabilityFix).filter(([value]) => value !== "unavailable")]);
+  field(advancedFields, "detected_since", "First detected on or after", null, "date");
+  field(advancedFields, "exception", "Notification exception", [["", "All exception states"], ["active", "Active exception"], ["none", "No active exception"]]);
+  field(advancedFields, "exploitation", "Known exploitation", [["", "All evidence states"], ["known", "Listed in saved CISA KEV evidence"],
+    ["not_listed", "No listing in saved CISA KEV evidence"], ["unknown", "Evidence unavailable"]]);
+  advanced.open = [...advancedFields.querySelectorAll("input, select")].some(input => input.value);
+  advanced.append(advancedFields);
+  form.append(advanced, element("button", "Apply filters"));
+  if ([...params].some(([key, value]) => key !== "page" && (key !== "scope" || value !== "current"))) {
+    form.append(pageLink("vulnerabilities", {}, "Clear filters", "control-link"));
+  }
+  const packageScope = params.get("purl") || params.get("software");
+  if (packageScope) {
+    const packageFilter = element("p", null, "vulnerability-package-scope muted");
+    const clear = new URLSearchParams(params);
+    for (const key of ["purl", "software", "page"]) clear.delete(key);
+    packageFilter.append("Affected software · " + packageLabel(packageScope), " ",
+      pageLink("vulnerabilities", clear, "Clear software filter"));
+    form.append(packageFilter);
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const next = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      if (key !== "view" && value.trim()) next.set(key, value.trim());
+    }
+    const view = form.elements.view.value;
+    if (vulnerabilitySpecialScope(view)) next.set("filter", view);
+    else if (view !== "current") next.set("scope", view);
+    else if (legacy && next.get(legacy[0]) === legacy[1]) {
+      next.delete(legacy[0]);
+      next.set("filter", legacyFilter);
+    }
+    for (const key of ["purl", "software", "target"]) {
+      if (!form.elements[key] && params.has(key)) next.set(key, params.get(key));
+    }
+    location.hash = routeHref("vulnerabilities", next);
+  });
+  holder.append(form);
+}
+
+function renderVulnerabilitySummary(holder, report, params) {
+  const counts = report.summary;
+  if (!counts) return;
+  const section = element("section", null, "vulnerability-summary");
+  section.setAttribute("aria-label", "Current vulnerability summary");
+  const target = params.has("target") ? {target:params.get("target")} : {};
+  const metrics = element("div", null, "overview-stats");
+  metrics.append(overviewStat("current", "Current findings", counts.current, "vulnerabilities", target),
+    overviewStat("critical", "Critical severity", counts.critical, "vulnerabilities", {...target, severity:"critical"}),
+    overviewStat("high", "High severity", counts.high, "vulnerabilities", {...target, severity:"high"}),
+    overviewStat("verified-fixes", "Verified fixes", counts.verified_fixes, "remediation", {...target, filter:"verified"}));
+  section.append(metrics);
+  if (counts.undetermined > 0) {
+    const coverage = element("p", null, "vulnerability-coverage");
+    coverage.append(element("strong", "Action priority coverage is incomplete"), " ",
+      overviewNumber(counts.undetermined) + " current findings lack a determined current action priority.");
+    section.append(coverage);
+  }
+  holder.append(section);
+}
+
+function vulnerabilityGroupLink(params, row) {
+  const next = new URLSearchParams(params);
+  const selection = {advisory:"advisory", software:"software", project:"target"}[params.get("group_by")];
+  const key = row.details?.group_key;
+  if (key == null) return element("span", row.title);
+  next.delete("group_by");
+  next.delete("page");
+  next.set(selection, key);
+  const title = element("div");
+  title.append(pageLink("vulnerabilities", next, selection === "software" ? packageLabel(row.title) : row.title, "data-row-link"));
+  if (selection === "advisory" && row.title !== key) title.append(element("small", key, "cell-description"));
+  return title;
+}
+
+let vulnerabilityListReturn;
+function vulnerabilityListLink(route, row) {
+  const link = vulnerabilityDetailLink(route, row, row.title);
+  link.dataset.vulnerabilityRow = row.id;
+  link.addEventListener("click", event => {
+    if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    vulnerabilityListReturn = {
+      hash:routeHref(route.page, route.params), scroll:globalThis.scrollY,
+      tableScroll:link.closest(".scroll")?.scrollTop || 0, id:String(row.id)
+    };
+  });
+  return link;
+}
+
+function vulnerabilityResult(route, row) {
+  const detail = row.details || {};
+  const title = element("div");
+  title.append(vulnerabilityListLink(route, row));
+  const software = packageLabel(detail.purl) || detail.package || detail.software || row.description;
+  if (software && software !== row.title) title.append(element("small", software, "cell-description"));
+  if (detail.advisory && detail.advisory !== row.title) title.append(element("small", detail.advisory, "cell-description"));
+  const project = row.target_id && row.target_name ? pageLink("projects", {target:row.target_id}, row.target_name) : "Unavailable";
+  const priority = element("div", null, "project-cell");
+  priority.append(element("span", priorityLabel(detail.priority ?? detail.decision?.priority)));
+  const assessment = detail.assessment_status;
+  const coverage = {outdated:"Earlier assessment", partial:"Partial assessment evidence", missing:"Assessment unavailable"}[assessment] ||
+    (detail.assessment_current === false ? "Earlier assessment" : "");
+  if (coverage) priority.append(element("small", coverage, "muted"));
+  const environment = element("div", null, "project-cell");
+  environment.append(badge(detail.lifecycle || detail.state || (detail.current ? "Current match" : row.status)),
+    element("small", vulnerabilityDeployment[detail.deployment] || "Deployment applicability unknown", "muted"));
+  const fix = vulnerabilityFix[detail.fix_availability] || (detail.fixed_version ? vulnerabilityFix.available : vulnerabilityFix.unknown);
+  return [title, project, badge(detail.severity || "unknown"), priority, environment, fix];
+}
+
+async function loadVulnerabilityList(panel, route, current, signal) {
+  const params = vulnerabilityParams(route);
+  message(panel, "Loading vulnerabilities…");
+  const [report] = await Promise.all([
+    api("portfolio/vulnerabilities?" + params, {signal}), loadTargets(current)
+  ]);
+  if (current !== generation || signal?.aborted) return;
+  panel.replaceChildren();
+  const holder = el("portfolioFilters");
+  renderVulnerabilitySummary(holder, report, params);
+  const reporting = overviewReportingNotes(report);
+  if (reporting) holder.append(reporting);
+  renderVulnerabilityFilters(holder, params);
+  renderUnassessedProjects(panel, report);
+  const rows = report.rows;
+  if (!rows.length) {
+    panel.append(element("p", "No records match these filters.", "empty-state"));
+    return;
+  }
+  const scope = params.get("filter") || params.get("scope");
+  const unit = ({
+    occurrence:"tracked occurrence", "priority-p0":"tracked occurrence", "priority-p1":"tracked occurrence",
+    "deployment-confirmed":"tracked occurrence", "deployment-potential":"evidence record", "provider-match":"scanner match",
+    new:"advisory", advisory:"advisory"
+  })[scope] || "finding";
+  const countText = (count, label) => overviewNumber(count) + " " +
+    (count === 1 ? label : label === "advisory" ? "advisories" : label + "s");
+  const group = vulnerabilityGroups.find(([value]) => value === params.get("group_by"));
+  const total = countText(report.finding_total ?? report.total, unit);
+  const shown = element("p", "Showing " + rows.length.toLocaleString() + " of " +
+    (group ? countText(report.total, "group") + " · " + total : total), "list-meta");
+  shown.setAttribute("role", "status");
+  panel.append(shown);
+  if (group) {
+    table(panel, null, [group[1], "Matching records"], rows.map(row => [
+      vulnerabilityGroupLink(params, row), overviewNumber(row.details?.group_count)
+    ]), {label:"Vulnerability groups", stacked:true});
+  } else if (unit === "advisory") {
+    table(panel, null, ["Advisory", "Evidence", "First recorded"], rows.map(row => [
+      pageLink("vulnerabilities", {
+        ...(params.has("target") ? {target:params.get("target")} : {}),
+        scope:row.status === "Current evidence" ? "current" : "history", advisory:row.details.advisory
+      }, row.title, "data-row-link"), row.description, displayDate(row.date) || "Unavailable"
+    ]), {label:"Advisory results", stacked:true});
+  } else {
+    table(panel, null, ["Finding", "Project", "Severity", "Action priority", "Lifecycle and deployment", "Fix availability"],
+      rows.map(row => vulnerabilityResult(route, row)), {label:"Vulnerabilities results", stacked:true});
+  }
+  portfolioPagination(panel, route, report);
+  if (vulnerabilityListReturn?.hash === routeHref(route.page, route.params)) {
+    const {scroll, tableScroll, id} = vulnerabilityListReturn;
+    vulnerabilityListReturn = null;
+    const link = panel.querySelector('[data-vulnerability-row="' + CSS.escape(id) + '"]');
+    const table = link?.closest(".scroll");
+    if (table) table.scrollTop = tableScroll;
+    link?.focus({preventScroll:true});
+    globalThis.scrollTo(0, scroll);
+  }
+}
+
+function renderFilters(route, filters, sorts) {
   const form = element("form"), searchLabel = element("label", "Search");
   form.setAttribute("role", "search");
   const search = element("input");
@@ -1671,79 +3692,162 @@ function renderFilters(route, filters) {
   filter.append(new Option("All records", ""));
   for (const {value, label} of filters) filter.append(new Option(label, value));
   filter.value = route.params.get("filter") || "";
-  const filterLabel = element("label", "Filter");
+  const filterLabel = element("label", route.page === "activity" ? "Record type" : "Filter");
   filterLabel.append(filter);
-  form.append(filterLabel);
+  const technologies = route.page === "technologies", evidenceList = route.page === "evidence";
+  const usesCategories = technologies || evidenceList;
+  if (!usesCategories) form.append(filterLabel);
   target.id = "portfolioTarget";
-  if (route.page !== "projects" && sessionTargets.length) {
+  if (route.page !== "projects" && !(evidenceList && route.params.get("filter") === "behavior") && sessionTargets.length &&
+      (technologies || !(positiveId(route.target) && projectPortfolioSections[route.page]))) {
     target.append(new Option("All accessible projects", ""), ...targetOptions());
     target.value = route.target || "";
     const targetLabel = element("label", "Project");
     targetLabel.append(target);
     form.append(targetLabel);
   }
+  const sort = element("select");
+  if (sorts?.length) {
+    const label = element("label", "Sort by");
+    sort.append(new Option(technologies ? "Name (A to Z)" : evidenceList ? "Newest first" : "Recently added", ""));
+    for (const option of sorts) sort.append(new Option(option.label, option.value));
+    const selectedSort = route.params.get("sort");
+    sort.value = evidenceList && selectedSort === "newest" ? "" : selectedSort || "";
+    label.append(sort);
+    form.append(label);
+  }
   form.append(element("button", "Apply filters"));
+  const clearable = evidenceList ? ["q", "target", "sort"] : ["q", "filter", "target", "sort", "purl"];
+  if (clearable.some(key => route.params.has(key))) {
+    const clear = evidenceList && route.params.get("filter") ?
+      {filter:route.params.get("filter")} : !usesCategories && route.target ? {target:route.target} : {};
+    form.append(pageLink(route.page, clear, "Clear filters", "control-link"));
+  }
   const applyFilters = () => {
     const params = {};
     if (search.value.trim()) params.q = search.value.trim();
-    if (filter.value) params.filter = filter.value;
-    if (target.value) params.target = target.value;
+    const category = usesCategories ? route.params.get("filter") : filter.value;
+    if (category) params.filter = category;
+    const project = usesCategories && target.isConnected ? target.value : target.value || route.target;
+    if (project) params.target = project;
+    if (sort.value) params.sort = sort.value;
     location.hash = routeHref(route.page, params);
   };
   form.addEventListener("submit", event => { event.preventDefault(); applyFilters(); });
-  filter.addEventListener("change", applyFilters);
-  target.addEventListener("change", applyFilters);
   el("portfolioFilters").replaceChildren(form);
+}
+
+function projectAssessmentStatus(assessment) {
+  const {status, freshness, last_success: lastSuccess} = assessment || {};
+  const label = ({
+    current:"Current", failed:"Latest run failed", outdated:"Out of date",
+    incomplete:"Incomplete", unavailable:"Unavailable"
+  })[status] || "Unavailable";
+  const result = element("div", null, "project-cell");
+  const state = element("span", label, "badge");
+  if (status === "current") state.dataset.tone = "healthy";
+  if (status === "failed") state.dataset.tone = "critical";
+  if (["outdated", "incomplete"].includes(status)) state.dataset.tone = "high";
+  result.append(state, element("span", lastSuccess ? "Last successful · " + displayDate(lastSuccess) : "No successful assessment", "muted"));
+  if (freshness === "outdated" && status !== "outdated") result.append(element("span", "Information is out of date", "muted"));
+  return result;
+}
+
+function projectResult(row) {
+  const target = row.target_id, detail = row.details, assessment = detail.assessment || {};
+  const title = element("div", null, "project-cell");
+  title.append(pageLink("projects", {target}, row.title, "data-row-link"),
+    element("span", detail.source_category || row.kind, "muted"));
+  if (role !== "project_auditor") title.append(element("span", detail.owner ? "Owner · " + detail.owner : "Unassigned owner", "muted"));
+
+  const configuration = element("div", null, "project-cell");
+  configuration.append(element("span", detail.monitoring_configuration ?
+    monitoringLabel(detail.monitoring_configuration) : "Unavailable", "badge"));
+  if (detail.schedule_status && !["scheduled", "paused", "unconfigured", "failing"].includes(detail.schedule_status)) {
+    configuration.append(element("span", monitoringLabel(detail.schedule_status), "muted"));
+  }
+  if (detail.enabled && detail.next_due) configuration.append(element("span", "Next run · " + displayDate(detail.next_due), "muted"));
+
+  const security = element("div", null, "project-cell");
+  const metric = (key, label, filter, tone) => {
+    const count = assessment[key];
+    const text = label + " " + (count == null ? "unavailable" : count.toLocaleString());
+    const value = count > 0 ? pageLink("vulnerabilities", {target, filter}, text, "badge") : element("span", text, "badge");
+    if (count > 0 && tone) value.dataset.tone = tone;
+    return value;
+  };
+  const priorities = element("div", null, "project-metrics");
+  if (assessment.p0 == null && assessment.p1 == null) {
+    priorities.append(element("span", "Priorities unavailable", "muted"));
+  } else {
+    priorities.append(metric("p0", "Urgent (P0)", "priority-p0", "critical"), metric("p1", "High priority (P1)", "priority-p1", "high"));
+  }
+  const severities = element("div", null, "project-metrics");
+  if (assessment.critical == null && assessment.high == null) {
+    severities.append(element("span", "Severity unavailable", "muted"));
+  } else {
+    severities.append(metric("critical", "Critical", "current-critical", "critical"),
+      metric("high", "High", "current-high", "high"));
+  }
+  security.append(priorities, severities);
+  if (assessment.partial && [assessment.p0, assessment.p1, assessment.critical, assessment.high].some(count => count > 0)) {
+    security.append(element("span", "Recorded findings · incomplete coverage", "muted"));
+  }
+  const deployment = assessment.confirmed_deployment > 0 ? pageLink("vulnerabilities",
+    {target, filter:"deployment-confirmed"}, assessment.confirmed_deployment.toLocaleString() + " confirmed", "badge") :
+    element("span", assessment.confirmed_deployment === 0 ? "No confirmed findings" :
+      assessment.deployment_assessed ? "Unknown exposure" : "Deployment not assessed", "muted");
+  if (assessment.confirmed_deployment > 0) deployment.dataset.tone = "critical";
+
+  const actions = element("div", null, "project-cell project-actions");
+  if (role === "operator") {
+    actions.append(projectLink(target, "settings", "Edit"),
+      projectLink(target, "settings", "Delete", {check:"delete"}));
+  }
+  return [title, configuration, projectAssessmentStatus(assessment), security, deployment, ...(role === "operator" ? [actions] : [])];
 }
 
 function renderPortfolio(route, report) {
   const panel = el("portfolioData");
-  renderFilters(route, report.filters || []);
+  renderFilters(route, report.filters || [], report.sorts);
   panel.replaceChildren();
-  if (report.limited) panel.append(element("p", "Large or incomplete result sets may show partial counts.", "muted"));
+  if (report.limited) panel.append(element("p", "This view contains partial results. Narrow your search by project or filter.", "muted"));
   renderUnassessedProjects(panel, report);
   if (!report.rows.length) {
-    const activeFilter = route.params.has("q") || route.params.has("filter") || route.params.has("target");
-    const empty = element("p", activeFilter ? "No records match these filters." : "No records have been saved in this view.", "empty-state");
+    const activeFilter = ["q", "filter", "target"].some(key => route.params.has(key));
+    const empty = element("p", activeFilter ? "No records match these filters." : ({
+      projects:"Register a project to start tracking its software and assessments.",
+      technologies:"No software inventory has been recorded in this view.",
+      remediation:"No verified fixes are recorded in this view.",
+      activity:"No activity has been recorded in this view."
+    })[route.page], "empty-state");
     panel.append(empty);
     return;
   }
-  panel.append(element("p", new Intl.NumberFormat().format(report.total) + " records", "list-meta"));
-  const vulnerabilityList = route.page === "vulnerabilities";
+  panel.append(element("p", "Showing " + report.rows.length.toLocaleString() + " of " + report.total.toLocaleString() +
+    (report.total === 1 ? " record" : " records"), "list-meta"));
   const projectList = route.page === "projects";
   if (projectList && role === "project_auditor") {
     for (const row of report.rows) cacheScopedProject(row);
     el("target").replaceChildren(...targetOptions());
   }
-  const columns = projectList ? ["Project", "Category", "Monitoring", "Registered"] :
-    vulnerabilityList ? ["Advisory or provider match", "Project", "Severity", "Record type", "Status and exposure", "Recorded"] :
-    ["Name", "Project", "Type", "Status", "Recorded"];
+  const columns = projectList ? ["Project", "Schedule", "Assessment", "Findings", "Deployment", ...(role === "operator" ? ["Actions"] : [])] :
+    [route.page === "activity" ? "Event" : "Name", "Project", "Type", "Status", route.page === "remediation" ? "Verified on" : "Recorded"];
   const rows = report.rows.map(row => {
+    if (projectList) return projectResult(row);
+    const record = portfolioRecord(row);
     const title = element("div");
-    title.append(resultLink(route, row, row.title));
-    if (row.description) title.append(element("small", row.description, "cell-description"));
+    title.append(resultLink(route, row, record.title));
+    const subtitle = route.page === "remediation" ? packageLabel(record.description) : record.description;
+    if (subtitle) title.append(element("small", subtitle, "cell-description"));
     const project = row.target_id && row.target_name ?
-      pageLink("projects", {target:row.target_id}, row.target_name) : "—";
-    const date = displayDate(row.date) || "—";
-    if (projectList) return [title, readable(row.kind), badge(row.status), date];
-    if (vulnerabilityList) return [title, project, badge(row.details?.severity), readable(row.kind), badge(row.status), date];
-    return [title, project, readable(row.kind), badge(row.status), date];
+      pageLink("projects", {target:row.target_id}, row.target_name) : row.kind === "API change" ? "Instance" : "Unknown";
+    const date = displayDate(row.date) || "Unknown";
+    return [title, project, readable(row.kind), badge(record.status), date];
   });
-  table(panel, null, columns, rows);
-  if (report.pages > 1) {
-    const controls = element("nav", null, "pagination");
-    controls.setAttribute("aria-label", "Search result pages");
-    const pageControl = (label, page) => {
-      const params = new URLSearchParams(route.params);
-      params.delete("item");
-      params.set("page", page);
-      return pageLink(route.page, params, label, "control-link");
-    };
-    if (report.page > 1) controls.append(pageControl("Previous", report.page - 1));
-    controls.append(element("span", "Page " + report.page + " of " + report.pages));
-    if (report.page < report.pages) controls.append(pageControl("Next", report.page + 1));
-    panel.append(controls);
-  }
+  table(panel, null, columns, rows, {label:pages[route.page][0] + " results", stacked:true});
+  if (projectList) panel.querySelector(".stacked-table").classList.add("project-results");
+  portfolioPagination(panel, route, report);
   if (route.params.has("item")) {
     const selected = report.rows.find(row => String(row.id) === route.params.get("item"));
     if (selected) showPortfolioDetail(selected, route);
@@ -1751,59 +3855,1015 @@ function renderPortfolio(route, report) {
   }
 }
 
+const listReturns = new Map();
+
+function rememberListReturn(link, route, id) {
+  link.dataset.returnRow = id;
+  link.addEventListener("click", event => {
+    if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const hash = routeHref(route.page, route.params);
+    listReturns.delete(hash);
+    listReturns.set(hash, {id, scroll:globalThis.scrollY, tableScroll:link.closest(".scroll")?.scrollTop || 0});
+    if (listReturns.size > 8) listReturns.delete(listReturns.keys().next().value);
+  });
+  return link;
+}
+
+function restoreListReturn(panel, route) {
+  const hash = routeHref(route.page, route.params);
+  const saved = listReturns.get(hash);
+  if (!saved) return;
+  listReturns.delete(hash);
+  const link = panel.querySelector('[data-return-row="' + CSS.escape(saved.id) + '"]');
+  const table = link?.closest(".scroll");
+  if (table) table.scrollTop = saved.tableScroll;
+  link?.focus({preventScroll:true});
+  globalThis.scrollTo(0, saved.scroll);
+}
+
+const remediationTabs = [
+  ["review", "Needs Review"], ["plans", "Remediation Plans"],
+  ["verified", "Verified Resolutions"], ["reopened", "Reopened Findings"]
+];
+
+function remediationTab(route) {
+  const value = route.params.get("filter");
+  return remediationTabs.some(([key]) => key === value) ? value : "review";
+}
+
+function remediationListParams(route) {
+  const params = projectedFilters(route);
+  if (!params.has("filter") && (route.params.has("verification") || route.params.has("occurrence"))) {
+    params.set("filter", "verified");
+  }
+  return params;
+}
+
+function remediationDetailRoute(route) {
+  return route.page === "remediation" &&
+    ["package", "plan", "occurrence", "finding", "item"].some(key => route.params.has(key));
+}
+
+function remediationArticle(panel, back, heading) {
+  const article = element("article", null, "panel remediation-detail");
+  article.append(element("h2", heading));
+  panel.replaceChildren(pageLink("remediation", back, "Back to remediation", "back-link"), article);
+  return article;
+}
+
+function renderRemediationFilters(route, tab, params) {
+  const holder = el("portfolioFilters");
+  const tabs = element("nav", null, "evidence-categories");
+  tabs.setAttribute("aria-label", "Remediation views");
+  for (const [key, label] of remediationTabs) {
+    const query = new URLSearchParams(params);
+    query.delete("page");
+    if (key === "review") query.delete("filter");
+    else query.set("filter", key);
+    const link = pageLink("remediation", query, label, "control-link");
+    if (key === tab) link.setAttribute("aria-current", "page");
+    tabs.append(link);
+  }
+  const form = element("form", null, "vulnerability-filters");
+  form.setAttribute("role", "search");
+  const search = element("input");
+  search.type = "search";
+  search.name = "q";
+  search.id = "portfolioSearch";
+  search.maxLength = 120;
+  search.value = params.get("q") || "";
+  const field = (label, input) => {
+    const wrapper = element("label", label);
+    wrapper.append(input);
+    form.append(wrapper);
+  };
+  field("Search package or advisory", search);
+  if (sessionTargets.length) {
+    const target = element("select");
+    target.name = "target";
+    target.append(new Option("All accessible projects", ""), ...targetOptions());
+    target.value = params.get("target") || "";
+    field("Project", target);
+  }
+  if (tab === "review" || tab === "plans") {
+    const sort = element("select");
+    sort.name = "sort";
+    sort.append(new Option("Severity", ""), new Option("Recently recorded", "recent"), new Option("Software", "software"));
+    sort.value = params.get("sort") || "";
+    field("Sort by", sort);
+  }
+  form.append(element("button", "Apply filters"));
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const next = new URLSearchParams(params);
+    next.delete("page");
+    for (const [name, value] of new FormData(form)) {
+      if (value.trim()) next.set(name, value.trim());
+      else next.delete(name);
+    }
+    location.hash = routeHref(route.page, next);
+  });
+  holder.append(tabs, form);
+}
+
+function remediationFindingLink(row, label) {
+  return pageLink("vulnerabilities", {detail:row.id, finding_target:row.target_id}, label, "data-row-link");
+}
+
+function remediationProjectLink(row) {
+  return row.target_id && row.target_name ?
+    pageLink("projects", {target:row.target_id}, row.target_name) : "Unavailable";
+}
+
+function remediationRecordLink(route, row, label) {
+  const params = remediationListParams(route);
+  if (row.details?.remediation) {
+    params.set("occurrence", row.details.occurrence);
+    params.set("verification", row.details.remediation);
+  } else {
+    params.set("finding", row.id);
+  }
+  params.set("record_target", row.target_id);
+  return rememberListReturn(pageLink("remediation", params, label, "data-row-link"), route, row.id);
+}
+
+function remediationPlanLink(route, row) {
+  const details = row.details || {};
+  const selector = details.plan_source || (details.plan_check &&
+    {id:row.id, purl:details.purl, advisory:details.advisory});
+  if (!selector?.purl || !selector.advisory) return "No supported repository plan";
+  const params = new URLSearchParams(route.params);
+  params.set("plan", selector.id);
+  params.set("advisory", selector.advisory);
+  params.set("purl", selector.purl);
+  params.set("record_target", row.target_id);
+  const link = pageLink("remediation", params, "Review update plan", "data-row-link");
+  return rememberListReturn(link, route, row.id);
+}
+
+async function loadRemediation(panel, route, current, signal) {
+  const tab = remediationTab(route);
+  const params = remediationListParams(route);
+  const recordTarget = route.params.get("record_target") || route.target;
+  const occurrence = route.params.get("occurrence");
+  const verification = route.params.get("verification");
+  const packageKey = route.params.get("package");
+  const plan = route.params.get("plan");
+  const findingId = route.params.get("finding");
+  const legacy = route.params.get("item");
+  message(panel, remediationDetailRoute(route) ? "Loading remediation record…" : "Loading remediation…");
+  const active = () => current === generation && !signal.aborted;
+
+  if (plan && positiveId(recordTarget)) {
+    const purl = route.params.get("purl"), advisory = route.params.get("advisory");
+    if (!purl || !advisory) throw new Error("This link is missing the package or advisory.");
+    const query = new URLSearchParams({purl, advisory});
+    const report = await api("targets/" + recordTarget + "/remediation-plan?" + query, {signal});
+    if (!active()) return;
+    const back = new URLSearchParams(route.params);
+    for (const key of ["plan", "purl", "advisory", "record_target"]) back.delete(key);
+    const article = remediationArticle(panel, back, "Update plan · " + packageLabel(report.purl));
+    article.append(element("p", report.advisory));
+    renderFindingPlan(article, report, true);
+    article.append(element("p", "Repository approval and execution are tracked by the repository workflow. A deployed fix requires separate verification evidence.", "muted"));
+    const links = element("div", null, "detail-actions");
+    if (report.status === "candidate_for_review") {
+      const file = new Blob([JSON.stringify(report, null, 2)], {type:"application/json"});
+      links.append(jsonDownload(file, "Download plan JSON", "ase-remediation-plan.json", signal));
+    }
+    links.append(pageLink("vulnerabilities", {detail:plan, finding_target:recordTarget}, "Source finding", "control-link"),
+      pageLink("projects", {target:recordTarget}, "Project", "control-link"));
+    article.append(links);
+    return;
+  }
+  if (positiveId(recordTarget) && positiveId(occurrence)) {
+    const article = remediationArticle(panel, params, positiveId(verification) ?
+      "Verification #" + verification : "Verification history");
+    await showVerificationHistory(article, recordTarget, occurrence, true, signal, positiveId(verification) ? verification : null);
+    return;
+  }
+  if (findingId && positiveId(recordTarget)) {
+    const id = findingId.replace(/^verified-occurrence-/, "occurrence-");
+    const detail = await api("portfolio/vulnerabilities/detail?" + new URLSearchParams({id, target:recordTarget}), {signal});
+    if (!active()) return;
+    const row = detail.row;
+    const article = remediationArticle(panel, params, row.title);
+    article.append(badge(row.details?.reopened ? "Reopened finding" : row.status),
+      facts([["Affected package", vulnerabilitySoftware(row.details)], ["Project", row.target_name]]),
+      remediationFindingLink(row, "Open the finding"));
+    return;
+  }
+  if (legacy) {
+    const query = new URLSearchParams({item:legacy});
+    if (params.has("target")) query.set("target", params.get("target"));
+    const record = await api("portfolio/remediation?" + query, {signal});
+    if (!active()) return;
+    params.set("record_target", record.target);
+    if (!params.has("filter")) params.set("filter", "verified");
+    if (record.verification) {
+      params.set("occurrence", record.occurrence);
+      params.set("verification", record.verification);
+    } else {
+      params.set("finding", record.finding);
+    }
+    location.replace(routeHref("remediation", params));
+    return;
+  }
+
+  const query = new URLSearchParams(params);
+  query.set("grouped", "true");
+  query.set("filter", tab);
+  if (packageKey) {
+    query.set("software", packageKey);
+    query.delete("page");
+    if (positiveId(route.params.get("findings_page"))) query.set("page", route.params.get("findings_page"));
+  }
+  const [report] = await Promise.all([
+    api("portfolio/remediation?" + query, {signal}),
+    packageKey ? null : loadTargets(current)
+  ]);
+  if (!active()) return;
+  if (packageKey) {
+    renderRemediationPackage(panel, route, params, packageKey, report);
+    return;
+  }
+  renderRemediationList(panel, route, tab, params, report);
+}
+
+function renderRemediationPackage(panel, route, params, packageKey, report) {
+  const article = remediationArticle(panel, params, vulnerabilitySoftware(report.rows[0]?.details || {}) ||
+    packageLabel(packageKey));
+  const notes = overviewReportingNotes(report);
+  if (notes) article.append(notes);
+  table(article, "Affected findings", ["Finding", "Project", "Severity", "Publisher-reported fixes", "Update plan"],
+    report.rows.map(row => {
+      const detail = row.details || {};
+      const title = element("div", null, "project-cell");
+      title.append(remediationFindingLink(row, row.title));
+      if (detail.advisory && detail.advisory !== row.title) title.append(element("small", detail.advisory));
+      const fixes = detail.reported_fixes?.length ? detail.reported_fixes : [detail.fixed_version].filter(Boolean);
+      return [title, remediationProjectLink(row), badge(detail.severity || "unknown"),
+        fixes.length ? fixes.join(", ") : "No published fix in saved evidence", remediationPlanLink(route, row)];
+    }), {label:"Affected findings", stacked:true, emptyMessage:"No current findings match this package and these filters."});
+  portfolioPagination(article, route, report, "findings_page");
+  restoreListReturn(panel, route);
+}
+
+function renderRemediationList(panel, route, tab, params, report) {
+  panel.replaceChildren();
+  renderRemediationFilters(route, tab, params);
+  if (tab === "review" && report.summary) {
+    const target = params.has("target") ? {target:params.get("target")} : {};
+    const stats = element("div", null, "overview-stats");
+    stats.append(overviewStat("critical", "Critical findings", report.summary.critical, "vulnerabilities", {...target, severity:"critical"}),
+      overviewStat("high", "High findings", report.summary.high, "vulnerabilities", {...target, severity:"high"}),
+      overviewStat("verified", "Verified fixes", report.summary.verified_fixes, "remediation", {...target, filter:"verified"}));
+    el("portfolioFilters").prepend(stats);
+  }
+  const notes = overviewReportingNotes(report);
+  if (notes) panel.append(notes);
+  else if (report.limited) panel.append(element("p", "Some records are outside this view’s reporting limits. Narrow the scope by project.", "muted"));
+  if (tab === "plans") panel.append(element("p", "Open a package to check its proposed updates against the selected inventory and provider evidence.", "muted"));
+  if (!report.rows.length) {
+    const empty = element("div", null, "empty-state");
+    empty.append(element("p", params.has("q") ? "No records match this search." : ({
+      review:"No current findings are available for review.",
+      plans:"No supported repository update candidates were identified in the saved Grype findings.",
+      verified:"No verification records are available. Verification requires a follow-up assessment of the fixed deployment.",
+      reopened:"No finding has a recorded reopening after verification."
+    })[tab]), pageLink("vulnerabilities", positiveId(route.target) ? {target:route.target} : {}, "Browse vulnerability findings"));
+    panel.append(empty);
+    return;
+  }
+  const grouped = tab === "review" || tab === "plans";
+  panel.append(element("p", "Showing " + overviewNumber(report.rows.length) + " of " + overviewNumber(report.total) +
+    (grouped ? " affected package releases" : " records"), "list-meta"));
+  if (grouped) {
+    table(panel, null, ["Affected package release", tab === "plans" ? "Candidate findings" : "Findings"], report.rows.map(row => {
+      const next = new URLSearchParams(params);
+      next.set("package", row.details.group_key);
+      const title = element("div", null, "project-cell");
+      title.append(rememberListReturn(pageLink("remediation", next, packageLabel(row.title), "data-row-link"), route, row.details.group_key));
+      if (row.title.startsWith("pkg:")) title.append(element("small", row.title, "cell-description"));
+      return [title, overviewNumber(row.details.group_count)];
+    }), {label:"Affected package releases", stacked:true});
+  } else {
+    table(panel, null, ["Finding", "Affected package", "Project", "Status", "Recorded"], report.rows.map(row => [
+      remediationRecordLink(route, row, row.title), vulnerabilitySoftware(row.details || {}) || packageLabel(row.description),
+      remediationProjectLink(row), badge(row.status), displayDate(row.date) || "Unavailable"
+    ]), {label:tab === "reopened" ? "Reopened findings" : "Verified resolutions", stacked:true});
+  }
+  portfolioPagination(panel, route, report);
+  restoreListReturn(panel, route);
+}
+
+function portfolioPagination(panel, route, report, pageParam = "page") {
+  if (report.pages <= 1) return;
+  const controls = element("nav", null, "pagination");
+  controls.setAttribute("aria-label", "Search result pages");
+  const pageControl = (label, page) => {
+    const params = new URLSearchParams(route.params);
+    params.delete("item");
+    params.set(pageParam, page);
+    return pageLink(route.page, params, label, "control-link");
+  };
+  if (report.page > 1) controls.append(pageControl("Previous", report.page - 1));
+  controls.append(element("span", "Page " + report.page + " of " + report.pages));
+  if (report.page < report.pages) controls.append(pageControl("Next", report.page + 1));
+  panel.append(controls);
+}
+
 function renderUnassessedProjects(panel, report) {
   const count = report.unassessed_projects;
   if (count > 0) {
     const label = count === 1 ? "project has" : "projects have";
-    panel.append(element("p", count.toLocaleString() + " " + label + " no current advisory evaluation for the selected inventory.", "muted"));
+    panel.append(element("p", count.toLocaleString() + " " + label + " no current vulnerability assessment for its selected software inventory.", "muted"));
   }
 }
 
 function projectedFilters(route) {
   const params = new URLSearchParams();
-  for (const name of ["q", "filter", "target", "page"]) {
+  for (const name of ["q", "filter", "target", "page", "sort"]) {
     const value = route.params.get(name);
     if (value && (name !== "target" || positiveId(value))) params.set(name, value);
   }
   return params;
 }
 
-function renderAudit(panel) {
-  async function fetchPage(after, control) {
-    const report = await api("audit?after=" + after);
-    if (!control.isConnected) return;
-    control.remove();
-    const rows = report.events.map(event => [displayDate(event.started_at), event.principal,
-      event.request_method + " " + event.route_template, event.resource_ids,
-      String(event.http_status ?? "Outcome pending")]);
-    table(panel, "API mutation history", ["Started", "Principal", "Request", "Resource IDs", "HTTP status"], rows);
-    if (report.next_after) button(panel, "More audit events", next => fetchPage(report.next_after, next));
+function evidenceRoute(route) {
+  if (route.page !== "evidence") return null;
+  if (route.params.get("import") === "package") return {kind:"import"};
+  for (const kind of ["evaluation", "inventory", "behavior"]) {
+    const id = route.params.get(kind);
+    if (positiveId(id) && (kind === "behavior" || positiveId(route.target))) {
+      const page = route.params.get("page");
+      return {kind, id, page:kind === "inventory" && !route.params.has("from_list") && positiveId(page) ? page : 1};
+    }
   }
-  button(panel, "View audit history", control => fetchPage(0, control));
+  const legacy = /^(inventory|evaluation|behavior)-([1-9]\d*)$/.exec(route.params.get("item") || "");
+  if (legacy) return {kind:legacy[1], id:legacy[2], legacy:true, page:1};
+  return null;
 }
 
-function renderAccess(panel) {
-  button(panel, "View access grants", async control => {
-    const grants = await api("access");
-    if (!control.isConnected) return;
-    evidence(panel, "Project and team access", grants);
-    control.remove();
+function evidenceListParams(route) {
+  const params = projectedFilters(route);
+  const record = evidenceRoute(route);
+  if (record && route.params.has("from_list")) {
+    const listTarget = route.params.get("list_target");
+    if (positiveId(listTarget)) params.set("target", listTarget);
+    else params.delete("target");
+  } else if (record && !record.legacy) {
+    params.delete("page");
+    if (["behavior", "import"].includes(record.kind)) params.set("filter", "behavior");
+  }
+  return params;
+}
+
+function evidenceListLink(route, params, label, rowId) {
+  const link = pageLink("evidence", params, label, rowId ? "data-row-link" : "control-link");
+  link.dataset.evidenceRow = rowId || "import";
+  link.addEventListener("click", event => {
+    if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    evidenceListReturn = {
+      hash:routeHref("evidence", projectedFilters(route)), scroll:globalThis.scrollY,
+      tableScroll:link.closest(".scroll")?.scrollTop || 0, id:link.dataset.evidenceRow
+    };
+  });
+  return link;
+}
+
+function evidenceProviderLabel(provider) {
+  return ({syft:"Syft", guarddog:"GuardDog", openssf:"OpenSSF Package Analysis",
+    openssf_package_analysis:"OpenSSF Package Analysis"})[provider?.toLowerCase()]
+    || findingProviderLabel(provider) || "Unavailable";
+}
+
+function evidenceResult(route, row) {
+  const [kind, id] = row.id.split("-");
+  const detail = row.details || {};
+  const provider = evidenceProviderLabel(detail.provider);
+  const params = projectedFilters(route);
+  if (params.has("target")) params.set("list_target", params.get("target"));
+  params.delete("target");
+  if (row.target_id != null) params.set("target", row.target_id);
+  params.set("from_list", "1");
+  params.set(kind, id);
+
+  let name = row.title, subtitle, status = row.status, context;
+  if (kind === "inventory") {
+    name = "Inventory observation #" + id;
+    subtitle = Number.isInteger(detail.component_count) ? detail.component_count.toLocaleString() + " components" : null;
+    status = detail.current ? "Selected inventory" : "Historical inventory";
+  } else if (kind === "evaluation") {
+    name = (detail.provider ? provider + " assessment" : "Assessment") + " #" + id;
+    subtitle = detail.observation ? "Inventory #" + detail.observation : "Inventory reference unavailable";
+    status = detail.current ? "Latest provider assessment" : detail.current_inventory ?
+      "Earlier provider assessment" : "Historical assessment";
+  } else if (kind === "behavior") {
+    name = packageLabel(detail.purl) || row.title;
+    subtitle = "Package review #" + id;
+  }
+  if (kind !== "behavior") {
+    context = ({deployed:"Recorded deployment context", declared:"Declared inventory · Deployment unverified"})[detail.context]
+      || "Deployment context unavailable";
+  }
+  const title = element("div", null, "project-cell");
+  title.append(evidenceListLink(route, params, name, row.id));
+  if (subtitle) title.append(element("small", subtitle, "muted"));
+  const project = row.target_id && row.target_name ?
+    pageLink("projects", {target:row.target_id}, row.target_name) : kind === "behavior" ? "Instance-wide" : "Unavailable";
+  const state = element("div", null, "project-cell");
+  state.append(badge(status));
+  if (kind === "evaluation") {
+    const selection = detail.current_inventory ? "Selected inventory" : "Historical inventory";
+    const freshness = ({current:"Recent scan", stale:"Scan over 24 hours old"})[detail.freshness] || "Scan age unavailable";
+    state.append(element("small", selection + " · " + freshness, "muted"),
+      element("small", "Coverage in assessment detail", "muted"));
+  }
+  if (context) state.append(element("small", context, "muted"));
+  return [title, project, provider, displayDate(row.date) || "Unavailable", state];
+}
+
+async function loadEvidenceList(panel, route, current, signal) {
+  const filters = projectedFilters(route);
+  const query = new URLSearchParams(filters);
+  query.set("grouped", "true");
+  const [report] = await Promise.all([
+    api("portfolio/evidence?" + query, {signal}),
+    filters.get("filter") === "behavior" ? null : loadTargets(current)
+  ]);
+  if (current !== generation || signal.aborted) return;
+  panel.replaceChildren();
+  const holder = el("portfolioFilters");
+  for (const row of report.rows) {
+    const project = sessionTargets.find(project => String(project.id) === String(row.target_id));
+    if (project && row.target_name) project.name = row.target_name;
+  }
+  renderFilters(route, [], (report.sorts || []).filter(sort => sort.value !== "newest"));
+  const metrics = element("div", null, "overview-stats evidence-metrics");
+  for (const [key, label] of [
+    ["records", "Saved evidence records"], ["current_inventories", "Selected inventories"],
+    ["assessment_providers", "Assessment providers"], ["projects", "Projects represented"]
+  ]) metrics.append(overviewStat(key, label, report.summary?.[key]));
+  const nav = element("nav", null, "evidence-categories");
+  nav.setAttribute("aria-label", "Evidence categories");
+  const category = filters.get("filter") || "all";
+  const categories = [["all", "All Evidence"], ["inventory", "Inventories"], ["evaluation", "Assessments"]];
+  if (role !== "project_auditor") categories.push(["behavior", "Package Reviews"]);
+  for (const [value, label] of categories) {
+    const params = new URLSearchParams(filters);
+    params.delete("page");
+    if (value === "all") params.delete("filter");
+    else params.set("filter", value);
+    if (value === "behavior" && category !== "behavior") params.delete("target");
+    const link = pageLink("evidence", params, label, "control-link");
+    if (category === value) link.setAttribute("aria-current", "page");
+    nav.append(link);
+  }
+  if (category === "behavior" && role === "operator") {
+    const params = new URLSearchParams(filters);
+    params.set("import", "package");
+    params.set("from_list", "1");
+    if (filters.has("target")) params.set("list_target", filters.get("target"));
+    nav.append(evidenceListLink(route, params, "Import Evidence"));
+  }
+  holder.prepend(metrics, nav);
+  if (report.limited) panel.append(element("p", "Evidence results are incomplete. Narrow the search by project or record type.", "muted"));
+  if (report.rows.length) panel.append(element("p", "Showing " + report.rows.length.toLocaleString() + " of " +
+    report.total.toLocaleString() + (report.total === 1 ? " record" : " records"), "list-meta"));
+  table(panel, null, ["Evidence", "Project", "Provider", "Collected or imported", "Evidence status"],
+    report.rows.map(row => evidenceResult(route, row)), {
+      label:"Evidence results", stacked:true, emptyMessage:category === "behavior" && !filters.has("q") ?
+        "No saved package reviews are available." : "No saved evidence matches these filters."
+    });
+  portfolioPagination(panel, route, report);
+  if (evidenceListReturn?.hash === routeHref("evidence", filters)) {
+    const {scroll, tableScroll, id} = evidenceListReturn;
+    evidenceListReturn = null;
+    const link = el("portfolioContent").querySelector('[data-evidence-row="' + CSS.escape(id) + '"]');
+    const table = link?.closest(".scroll");
+    if (table) table.scrollTop = tableScroll;
+    link?.focus({preventScroll:true});
+    globalThis.scrollTo(0, scroll);
+  }
+}
+
+const technologyCategories = [
+  ["languages", "Languages", "language"], ["frameworks", "Frameworks", "framework"],
+  ["technologies", "Other technologies", "technology"], ["packages", "Software packages", "package"]
+];
+
+function technologyScope(route, category) {
+  const params = projectedFilters(route);
+  params.delete("page");
+  if (category) params.set("filter", category);
+  else params.delete("filter");
+  return params;
+}
+
+function technologyPreview(values, count, empty) {
+  if (!values?.length) return empty;
+  const remaining = count - values.length;
+  return values.join(", ") + (remaining > 0 ? " + " + remaining.toLocaleString() + " more" : "");
+}
+
+function technologyEvidence(labels) {
+  const group = element("div", null, "project-metrics");
+  for (const label of labels || []) group.append(badge(label));
+  if (!group.childElementCount) group.append(element("span", "Evidence unavailable", "muted"));
+  return group;
+}
+
+function technologyFindings(findings) {
+  const {current, highest_severity: severity, status} = findings || {};
+  const value = element("div", null, "project-cell");
+  if (current > 0) {
+    value.append(element("span", current.toLocaleString() + (current === 1 ? " recorded finding" : " recorded findings")));
+    if (severity && severity !== "unknown") value.append(badge(severity));
+  } else {
+    value.append(element("span", ({
+      "no-recorded-matches":"No matching findings recorded",
+      "no-package-identity":"No assessment package identity",
+      "no-assessment":"No current assessment evidence",
+      partial:"Package assessment coverage incomplete"
+    })[status] || "Finding evidence unavailable", "muted"));
+  }
+  if (current > 0 && status === "partial") value.append(element("span", "Incomplete coverage", "muted"));
+  return value;
+}
+
+function technologyProjects(detail) {
+  const projects = element("div", null, "project-cell");
+  for (const {id, name} of detail.projects || []) {
+    projects.append(pageLink("projects", {target:id, section:"technologies"}, name));
+  }
+  const remaining = detail.project_count - projects.childElementCount;
+  if (remaining > 0) projects.append(element("span", "+ " + remaining.toLocaleString() + " more projects", "muted"));
+  if (!projects.childElementCount) projects.append(element("span", "Project association unavailable", "muted"));
+  return projects;
+}
+
+function renderTechnologies(route, report) {
+  const panel = el("portfolioData");
+  renderFilters(route, [], report.sorts?.filter(sort => sort.value !== "name"));
+  const metrics = element("div", null, "overview-stats technology-metrics");
+  const nav = element("nav", null, "technology-categories");
+  nav.setAttribute("aria-label", "Technology categories");
+  for (const [key, label, category] of technologyCategories) {
+    metrics.append(overviewStat(key, label, report.counts?.[key], "technologies", technologyScope(route, category)));
+  }
+  for (const [, label, category] of [[null, "All", ""], ...technologyCategories]) {
+    const link = pageLink("technologies", technologyScope(route, category), label, "control-link");
+    if ((route.params.get("filter") || "") === category) link.setAttribute("aria-current", "page");
+    nav.append(link);
+  }
+  el("portfolioFilters").prepend(metrics, nav);
+  if (report.counts_limited) {
+    metrics.after(element("p", "Counts reflect the available portion of the selected inventories.", "muted"));
+  }
+  panel.replaceChildren();
+  if (report.limited) panel.append(element("p", "Only part of the saved inventory could be reviewed. Narrow the scope by project.", "muted"));
+  if (report.rows.length) panel.append(element("p", "Showing " + report.rows.length.toLocaleString() + " of " +
+    report.total.toLocaleString() + " technology groups", "list-meta"));
+  table(panel, null, ["Technology", "Versions", "Projects", "Evidence", "Security findings", "Lifecycle"], report.rows.map(row => {
+    const detail = row.details;
+    const params = projectedFilters(route);
+    params.set("technology", row.id);
+    const title = element("div");
+    title.append(pageLink("technologies", params, row.title, "data-row-link"),
+      element("small", [readable(row.kind), detail.ecosystem].filter(Boolean).join(" · "), "cell-description"));
+    return [title, technologyPreview(detail.versions, detail.version_count, "Version not recorded"), technologyProjects(detail),
+      technologyEvidence(detail.evidence), technologyFindings(detail.findings), detail.lifecycle || "Support not established"];
+  }), {label:"Technology results", stacked:true, emptyMessage:route.params.has("q") || route.params.has("filter") || route.target
+    ? "No technologies match these filters." : "No software inventory has been recorded."});
+  portfolioPagination(panel, route, report);
+}
+
+function technologyDetailRequest(route, id, signal, section = "overview", page = 1, legacy = false) {
+  const params = new URLSearchParams({id, section, page});
+  if (positiveId(route.target) || (legacy && route.target !== null)) params.set("target", route.target);
+  if (legacy) params.set("legacy", "true");
+  return api("portfolio/technologies/detail?" + params, {signal});
+}
+
+function technologySection(panel, config, load, signal) {
+  const [label, description, render] = config;
+  const disclosure = element("details", null, "technology-section");
+  disclosure.setAttribute("name", "technology-sections");
+  const summary = element("summary", label);
+  summary.append(element("small", description, "cell-description"));
+  const records = element("div");
+  disclosure.append(summary, records);
+  panel.append(disclosure);
+  let pending = false, loaded = false;
+  async function readPage(page = 1) {
+    if (pending || signal.aborted) return;
+    pending = true;
+    const status = element("p", "Loading " + label.toLowerCase() + "…", "muted");
+    status.setAttribute("role", "status");
+    records.setAttribute("aria-busy", "true");
+    records.prepend(status);
+    try {
+      const report = await load(page);
+      if (signal.aborted || !records.isConnected) return;
+      records.replaceChildren();
+      if (report.limited) records.append(element("p", "The available records cover only part of this section.", "muted"));
+      render(records, report.rows, report);
+      if (report.pages > 1) {
+        const pagination = element("nav", null, "pagination");
+        pagination.setAttribute("aria-label", label + " pages");
+        if (report.page > 1) button(pagination, "Previous", () => readPage(report.page - 1));
+        pagination.append(element("span", "Page " + report.page + " of " + report.pages));
+        if (report.page < report.pages) button(pagination, "Next", () => readPage(report.page + 1));
+        records.append(pagination);
+      }
+      loaded = true;
+    } catch (error) {
+      if (signal.aborted || !records.isConnected) return;
+      const retry = element("div");
+      retry.append(element("p", error.message, "muted"));
+      button(retry, "Retry", () => readPage(page));
+      records.replaceChildren(retry);
+    } finally {
+      pending = false;
+      records.removeAttribute("aria-busy");
+      status.remove();
+    }
+  }
+  disclosure.addEventListener("toggle", () => {
+    if (disclosure.open && !loaded && !records.childElementCount) readPage();
   });
 }
 
-let deliveryRequest = 0;
-async function showNotificationProject() {
-  const current = generation, request = ++deliveryRequest;
-  const panel = el("deliveryPanel"), target = el("deliveryTarget").value;
-  const isCurrent = () => current === generation && request === deliveryRequest;
-  if (!target) { message(panel, "Register a project to view evaluation deliveries."); return; }
-  message(panel, "Loading deliveries…");
-  try {
-    const life = await api("targets/" + target + "/lifecycle?report=false");
-    if (!isCurrent()) return;
-    if (life.evaluation) await evaluationDeliveries(panel, life.evaluation.id, isCurrent);
-    else message(panel, "This project has no saved evaluation.");
-  } catch (error) { if (isCurrent()) message(panel, error.message); }
+function technologyProjectLink(entry) {
+  return pageLink("projects", {target:entry.target_id, section:"technologies"}, entry.target_name);
+}
+
+function technologyInventoryLink(entry) {
+  return pageLink("evidence", {
+    target:entry.target_id, inventory:entry.observation, page:entry.inventory_page
+  }, "Open saved inventory");
+}
+
+function technologyComponent(entry) {
+  const title = element("div", entry.name);
+  const identifiers = [entry.version || "Version not recorded", entry.ref].filter(Boolean);
+  title.append(element("small", identifiers.join(" · "), "cell-description"));
+  return title;
+}
+
+function technologyLocationRecords(records, rows) {
+  table(records, null, ["Project", "Component", "Location", "Evidence"], rows.map(entry => [
+    technologyProjectLink(entry), technologyComponent(entry),
+    [entry.installed_path, ...(entry.locations || [])].filter(Boolean).join(", ") || "Location not recorded",
+    technologyEvidence([entry.evidence].flat().filter(Boolean))
+  ]), {label:"Projects and component locations", stacked:true, emptyMessage:"No component locations are recorded for this technology."});
+}
+
+function technologySecurityRecords(records, rows) {
+  table(records, null, ["Finding", "Project", "Severity", "Policy priority", "Publisher-reported fix", "Investigation"], rows.map(row => {
+    const detail = row.details || {};
+    const triage = triageParams(row);
+    const finding = element("div", null, "project-cell");
+    const title = triage ? pageLink("vulnerabilities", triage, row.title) :
+      detail.evaluation ? pageLink("evidence", {target:row.target_id, evaluation:detail.evaluation,
+        ...(detail.advisory ? {advisory:detail.advisory} : {})}, row.title) : element("span", row.title);
+    finding.append(title);
+    if (detail.purl) finding.append(element("small", packageLabel(detail.purl), "cell-description"));
+    if (row.status) finding.append(element("small", row.status, "cell-description"));
+    const actions = element("div", null, "project-cell");
+    if (detail.purl) actions.append(pageLink("vulnerabilities",
+      {target:row.target_id, filter:detail.current === false ? "history" : "current", purl:detail.purl}, "View package findings"));
+    if (detail.occurrence && role !== "project_auditor") actions.append(pageLink("remediation",
+      {target:row.target_id, occurrence:detail.occurrence}, "Verification history"));
+    if (detail.current === false) finding.append(element("small", "Earlier assessment", "cell-description"));
+    return [finding, technologyProjectLink(row), badge(detail.severity || "Severity not recorded"),
+      priorityLabel(detail.decision?.priority) + (detail.decision && detail.assessment_current === false ? " (earlier assessment)" : ""),
+      detail.fixed_version || "Fix not recorded",
+      actions.childElementCount ? actions : "No linked investigation"];
+  }), {label:"Security findings", stacked:true, emptyMessage:"No matching security findings are available for this technology."});
+}
+
+function technologyLicenseRecords(records, rows) {
+  records.append(element("p", "Support status is not established in the saved evidence.", "muted"));
+  table(records, null, ["Project", "Component", "License evidence"], rows.map(entry => [
+    technologyProjectLink(entry), technologyComponent(entry),
+    technologyPreview(entry.licenses?.map(license =>
+      [license.value, license.acknowledgement && readable(license.acknowledgement)].filter(Boolean).join(" · ")),
+    entry.license_count, "License not recorded")
+  ]), {label:"Recorded licenses", stacked:true, emptyMessage:"No component license evidence is recorded."});
+}
+
+function technologyDependencyRecords(records, rows, signal) {
+  const related = (edges, count) => technologyPreview(edges?.map(edge => edge.name || edge.purl || edge.ref),
+    count, count == null ? "Relationship evidence unavailable" : "No relationships recorded");
+  const graph = element("div", null, "technology-graph");
+  let exploring = false;
+  records.append(element("p", "Relationships are drawn from saved inventories. Runtime reachability is unverified.", "muted"));
+  table(records, null, ["Project", "Component", "Dependencies", "Dependent components"], rows.map(entry => {
+    const relationships = (edges, count, direction) => {
+      const cell = element("div", related(edges, count), "project-cell");
+      if (count > 0 && entry.ref) button(cell, direction === "dependencies" ? "Explore dependencies" : "Explore dependents", async () => {
+        if (exploring || signal.aborted) return;
+        exploring = true;
+        graph.replaceChildren();
+        try {
+          await dependencyGraph(graph, entry.target_id, {id:entry.snapshot, provenance:{id:entry.observation}},
+            generation, {root:entry.ref, direction}, signal);
+        } finally {
+          exploring = false;
+        }
+      });
+      return cell;
+    };
+    return [technologyProjectLink(entry), technologyComponent(entry), relationships(entry.dependencies, entry.dependency_count, "dependencies"),
+      relationships(entry.dependents, entry.dependent_count, "dependents")];
+  }), {label:"Recorded dependency relationships", stacked:true, emptyMessage:"No dependency records are available for this technology."});
+  records.append(graph);
+}
+
+function technologyTechnicalRecords(records, rows, loadRaw) {
+  table(records, null, ["Project", "Component", "Identification and provenance", "Source records"], rows.map(entry => {
+    const technical = facts([
+      ["Package identity", entry.purl], ["Parent reference", entry.parent_ref],
+      ["Component type", entry.component_type && readable(entry.component_type)], ["CPE", entry.cpe],
+      ["Reported package identity", entry.reported_purl !== entry.purl ? entry.reported_purl : null],
+      ["Inventory context", entry.context && readable(entry.context)], ["Origin", entry.origin && readable(entry.origin)],
+      ["Identification", entry.identification?.map(item => typeof item === "string" ? item :
+        [item.field && readable(item.field), item.concluded_value, item.methods?.map(method => readable(method.technique)).join(", "),
+          item.confidence != null ? "Confidence " + item.confidence : null]
+          .filter(Boolean).join(" · ")).filter(Boolean).join(", ")],
+      ["Coverage", entry.coverage]
+    ]);
+    const source = element("div");
+    if (entry.observation && entry.component_index) {
+      source.append(technologyInventoryLink(entry));
+      evidence(source, "Advanced component evidence", () => loadRaw(entry));
+    } else source.append(element("span", "Component source record unavailable", "muted"));
+    return [technologyProjectLink(entry), technologyComponent(entry), technical.childElementCount ? technical :
+      "Identification evidence unavailable", source];
+  }), {label:"Component identification and source records", stacked:true, emptyMessage:"No technical component records are available."});
+}
+
+function renderTechnologyDetail(panel, route, report, id, signal) {
+  const row = report.technology;
+  const detail = row.details;
+  el("pageHeading").textContent = row.title;
+  el("breadcrumb").textContent = "Technologies / " + row.title;
+  el("pageDescription").hidden = true;
+  document.title = row.title + " | Technologies | A.S.E.";
+  const overview = overviewPanel("Technology overview");
+  overview.append(technologyEvidence(detail.evidence), facts([
+    ["Type", readable(row.kind)], ["Ecosystem", detail.ecosystem],
+    ["Recorded versions", technologyPreview(detail.versions, detail.version_count, "Version not recorded")],
+    ["Records without a version", detail.unversioned_occurrences || null],
+    ["Associated projects", detail.project_count], ["Support status", detail.lifecycle || "Not established"],
+    ["Production deployment", detail.deployment_verified ? "Verified deployment evidence recorded" : "Not verified"]
+  ]));
+  if (report.limited) overview.append(element("p", "The available records cover only part of the selected inventories.", "muted"));
+  const projects = element("div", null, "technology-project-preview");
+  projects.append(element("h3", "Associated projects"), technologyProjects(detail));
+  overview.append(projects);
+  panel.replaceChildren(pageLink("technologies", projectedFilters(route), "Back to technologies", "back-link"), overview);
+  const sections = {
+    locations:["Projects and component locations", "Where each version was identified.", technologyLocationRecords],
+    security:["Security findings", "Saved matches, recorded severity, policy priority and publisher-reported fixes.", (records, rows, section) => {
+      records.append(technologyFindings(section.technology.details.findings));
+      technologySecurityRecords(records, rows);
+    }],
+    lifecycle:["Lifecycle and licensing", "Support status and licenses recorded in the inventory.", technologyLicenseRecords],
+    dependencies:["Dependencies", "Recorded dependencies and dependent components.", (records, rows) =>
+      technologyDependencyRecords(records, rows, signal)],
+    evidence:["Technical evidence", "Identification, provenance and saved source records.", (records, rows) =>
+      technologyTechnicalRecords(records, rows, async entry => {
+        const params = new URLSearchParams({id, section:"raw", target:entry.target_id,
+          observation:entry.observation, component_index:entry.component_index});
+        const result = await api("portfolio/technologies/detail?" + params, {signal});
+        return result.raw;
+      })]
+  };
+  for (const [section, config] of Object.entries(sections)) {
+    technologySection(panel, config, page => technologyDetailRequest(route, id, signal, section, page), signal);
+  }
+}
+
+function activityListParams(route) {
+  const params = new URLSearchParams(route.params);
+  params.delete("detail");
+  params.delete("item");
+  return params;
+}
+
+function activityDetailLink(route, row, label = row.title) {
+  const params = activityListParams(route);
+  params.set("detail", row.id);
+  return rememberListReturn(pageLink("activity", params, label, "data-row-link"), route, row.id);
+}
+
+function activityBadge(row) {
+  const result = element("span", row.status, "badge");
+  const tone = {success:"healthy", denied:"critical", failed:"critical", rejected:"high", pending:"medium"}[row.details.outcome];
+  if (tone) result.dataset.tone = tone;
+  return result;
+}
+
+function activityActor(actor) {
+  return ({operator:"Operator", auditor:"Instance auditor"})[actor] || actor?.replace(/^user:/, "");
+}
+
+function renderActivityFilters(route, report, audit) {
+  const holder = el("portfolioFilters");
+  const nav = element("nav", null, "evidence-categories");
+  nav.setAttribute("aria-label", "Activity views");
+  const values = [["feed", "Event feed"]];
+  if (role !== "project_auditor") values.push(["audit", "Audit log"]);
+  for (const [value, label] of values) {
+    const params = activityListParams(route);
+    params.delete("page");
+    params.delete("filter");
+    if (value === "audit") params.set("section", "audit");
+    else params.delete("section");
+    const link = pageLink("activity", params, label, "control-link");
+    if ((value === "audit") === audit) link.setAttribute("aria-current", "page");
+    nav.append(link);
+  }
+
+  const form = element("form");
+  form.setAttribute("role", "search");
+  const add = (label, name, options, type) => {
+    const wrapper = element("label", label);
+    const control = element(options ? "select" : "input");
+    control.name = name;
+    if (options) control.append(...options.map(({value, label}) => new Option(label, value)));
+    else {
+      control.type = type;
+      if (type !== "date") control.maxLength = name === "actor" ? 256 : 120;
+    }
+    control.value = route.params.get(name) || "";
+    wrapper.append(control);
+    form.append(wrapper);
+    return control;
+  };
+  add("Search", "q", null, "search");
+  if (!audit) add("Category", "filter", [{value:"", label:"All categories"}, ...(report.filters || [])]);
+  if (sessionTargets.length) add("Project", "target", [{value:"", label:"All accessible projects"},
+    ...sessionTargets.map(target => ({value:target.id, label:target.name}))]);
+  add("From (UTC)", "from", null, "date");
+  add("Through (UTC)", "to", null, "date");
+  if (role !== "project_auditor") add("Actor", "actor", null, "text").placeholder = "Account ID";
+  add("Outcome", "outcome", [{value:"", label:"All outcomes"}, ...(report.outcomes || [])]);
+  add("Sort by", "sort", [{value:"", label:"Newest first"}, {value:"oldest", label:"Oldest first"}]);
+  form.append(element("button", "Apply filters"));
+  const clear = audit ? {section:"audit"} : {};
+  if ([...activityListParams(route).keys()].some(key => key !== "section")) {
+    form.append(pageLink("activity", clear, "Clear filters", "control-link"));
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams(clear);
+    for (const [key, raw] of new FormData(form)) {
+      if (raw.trim()) params.set(key, raw.trim());
+    }
+    location.hash = routeHref("activity", params);
+  });
+  holder.replaceChildren(nav, form);
+}
+
+const activityDayFormat = new Intl.DateTimeFormat(undefined, {dateStyle:"long", timeZone:"UTC"});
+const activityTimeFormat = new Intl.DateTimeFormat(undefined, {timeStyle:"short", timeZone:"UTC"});
+
+async function loadActivityList(panel, route, current, signal) {
+  const audit = route.params.get("section") === "audit";
+  if (audit && role === "project_auditor") {
+    message(panel, "The audit log requires instance-wide access.");
+    panel.append(pageLink("activity", {}, "Back to Activity", "back-link"));
+    return;
+  }
+  const query = projectedFilters(route);
+  for (const key of ["from", "to", "actor", "outcome"]) {
+    if (route.params.has(key)) query.set(key, route.params.get(key));
+  }
+  if (audit) query.set("filter", "audit");
+  const [report] = await Promise.all([api("portfolio/activity?" + query, {signal}), loadTargets(current)]);
+  if (current !== generation || signal.aborted) return;
+  panel.replaceChildren();
+  for (const row of report.rows) {
+    const project = sessionTargets.find(project => String(project.id) === String(row.target_id));
+    if (project && row.target_name) project.name = row.target_name;
+  }
+  renderActivityFilters(route, report, audit);
+  if (!report.rows.length) {
+    const filtered = [...query.keys()].some(key => !["page", "sort"].includes(key) && !(audit && key === "filter"));
+    message(panel, filtered ? "No events match these filters." :
+      audit ? "No administrative requests have been recorded." : "No activity has been recorded for the projects you can access.");
+    if (filtered) panel.append(pageLink("activity", audit ? {section:"audit"} : {}, "Clear filters", "control-link"));
+    else if (!audit) panel.append(pageLink("projects", {}, "Open projects", "control-link"));
+    return;
+  }
+  if (report.limited) panel.append(element("p", "Activity results are limited. Narrow the date range or choose a project or category.", "muted"));
+  if (audit) {
+    table(panel, "Technical audit log", ["Request", "Recorded", "Actor", "Outcome", "HTTP status"],
+      report.rows.map(row => [
+        activityDetailLink(route, row, row.details.context + " " + row.details.subject),
+        displayDate(row.date), activityActor(row.details.actor), activityBadge(row), row.details.http_status ?? "—"
+      ]), {stacked:true});
+  } else {
+    const feed = element("div", null, "activity-feed");
+    feed.setAttribute("aria-label", "Activity events");
+    let day, group;
+    for (const row of report.rows) {
+      const timestamp = new Date(row.date);
+      const eventDay = activityDayFormat.format(timestamp);
+      if (day !== eventDay) {
+        day = eventDay;
+        const section = element("section");
+        group = element("ol");
+        section.append(element("h2", day), group);
+        feed.append(section);
+      }
+      const item = element("li", null, "activity-event");
+      const heading = element("div", null, "activity-event-heading");
+      const time = element("time", activityTimeFormat.format(timestamp) + " UTC", "muted");
+      time.dateTime = row.date;
+      heading.append(activityDetailLink(route, row), time);
+      item.append(heading);
+      const scope = [row.target_name, activityActor(row.details.actor)].filter(Boolean).join(" · ");
+      if (scope || row.description) item.append(element("p", [scope || (row.kind === "API change" ? "Instance" : ""), row.description].filter(Boolean).join(" · "), "muted"));
+      else if (row.kind === "API change") item.append(element("p", "Instance", "muted"));
+      item.append(activityBadge(row));
+      if (row.details.http_status) item.append(element("span", "HTTP " + row.details.http_status, "activity-http muted"));
+      group.append(item);
+    }
+    panel.append(feed);
+  }
+  portfolioPagination(panel, route, report);
+  restoreListReturn(panel, route);
+}
+
+function renderActivityDetail(panel, route, row, signal) {
+  const details = row.details;
+  const target = row.target_id;
+  const back = route.params.get("section") === "audit" ? "Back to audit log" : "Back to Activity";
+  const article = element("article", null, "panel activity-detail");
+  const title = element("h2", row.title);
+  article.append(title);
+  if (row.description) article.append(element("p", row.description));
+  article.append(facts([
+    ["Outcome", row.status], ["Recorded", displayDate(row.date)],
+    ["Project", row.target_name], ["Actor", activityActor(details.actor)],
+    ["HTTP status", details.http_status], ["Category", row.kind]
+  ]));
+  if (details.event === "audit" && details.http_status === 422) {
+    article.append(element("p", "The service returned HTTP 422 for this call. The audit record stores the request route and HTTP outcome."));
+  }
+  const actions = element("div", null, "detail-actions");
+  const link = (page, params, label) => actions.append(pageLink(page, params, label, "control-link"));
+  if (target && row.target_name) link("projects", {target}, "Open project");
+  if (details.event === "inventory") link("evidence", {target, inventory:row.id.slice(10)}, "Open inventory evidence");
+  if (details.event === "evaluation") {
+    link("evidence", {target, evaluation:row.id.slice(11)}, "Open assessment evidence");
+    if (details.relation) link("evidence", {target, inventory:details.relation}, "Open assessed inventory");
+  }
+  if (details.event === "occurrence") {
+    link("vulnerabilities", {detail:row.id, finding_target:target}, "Open vulnerability finding");
+  }
+  if (details.event === "behavior") link("evidence", {behavior:row.id.slice(9)}, "Open package review evidence");
+  if (["audit", "review", "package-delivery"].includes(details.event) && details.relation) {
+    link("evidence", {behavior:details.relation}, "Open package review evidence");
+  }
+  if (details.event === "assessment-failure") {
+    article.append(element("p", "The schedule records the most recent failed assessment for this project."));
+    link("projects", {target, section:"monitoring"}, "Open project monitoring");
+  }
+  if (details.event === "package-delivery" && details.evidence) {
+    link("evidence", {target, inventory:details.evidence}, "Open affected inventory");
+  } else if (details.evidence) {
+    const params = target ? {target, evaluation:details.evidence} : {item:"evaluation-" + details.evidence};
+    const label = details.event === "remediation" ? "Open affected assessment" :
+      details.event === "occurrence" ? "Open first assessment" : "Open related assessment";
+    link("evidence", params, label);
+  }
+  if (target && details.verification && details.relation) {
+    link("remediation", {target, occurrence:details.relation, verification:details.verification}, "Open verification record");
+    link("vulnerabilities", {detail:"occurrence-" + details.relation, finding_target:target}, "Open vulnerability finding");
+  }
+  if (actions.childElementCount) article.append(actions);
+  if (details.event === "audit") {
+    evidence(article, "Technical audit record", () =>
+      api("portfolio/activity/detail/" + encodeURIComponent(row.id) + "?raw=true", {signal}));
+  } else evidence(article, "Technical event metadata", details);
+  panel.replaceChildren(pageLink("activity", activityListParams(route), back, "back-link"), article);
+  title.tabIndex = -1;
+  title.focus({preventScroll:true});
+}
+
+async function showNotificationProject(panel, target, signal) {
+  const current = generation;
+  const isCurrent = () => current === generation && !signal.aborted;
+  const life = await api("targets/" + target + "/lifecycle?report=false", {signal});
+  if (!isCurrent()) return;
+  if (life.evaluation) await evaluationDeliveries(panel, life.evaluation.id, isCurrent, signal);
+  else message(panel, "This project has no saved assessment to send.");
 }
 
 function closeNavigation() {
@@ -1816,14 +4876,59 @@ async function renderRoute(confirmation) {
   setStatus("");
   const route = readRoute();
   const {page, target, triage} = route;
+  technologyRequest?.abort();
+  const technologySignal = page === "technologies" ? (technologyRequest = new AbortController()).signal : null;
+  vulnerabilityRequest?.abort();
+  const vulnerabilitySignal = page === "vulnerabilities" ? (vulnerabilityRequest = new AbortController()).signal : null;
+  evidenceRequest?.abort();
+  const evidenceSignal = page === "evidence" ? (evidenceRequest = new AbortController()).signal : null;
+  activityRequest?.abort();
+  const activitySignal = page === "activity" ? (activityRequest = new AbortController()).signal : null;
+  remediationRequest?.abort();
+  const remediationSignal = page === "remediation" ? (remediationRequest = new AbortController()).signal : null;
+  systemRequest?.abort();
+  const systemSignal = pages[page][1] === "System" ? (systemRequest = new AbortController()).signal : null;
+  const notificationView = page === "notifications" && (route.params.has("delivery") || route.params.has("queue"));
+  const remediationDetail = remediationDetailRoute(route);
+  const activityId = page === "activity" ? route.params.get("detail") ?? route.params.get("item") : null;
+  const evidenceRecord = evidenceRoute(route);
+  if (!publicDashboard && triage && positiveId(triage.finding) && !positiveId(triage.group)
+      && route.params.get("scanner") !== "1") {
+    location.replace(routeHref("vulnerabilities", {
+      target,
+      detail:"grype-" + triage.evaluation + "-" + triage.finding,
+      finding_target:target,
+      ...(!route.params.has("severity") ? {legacy_source:"1"} : {})
+    }));
+    return;
+  }
+  const legacyVulnerability = page === "vulnerabilities" && !triage &&
+    !route.params.has("detail") && route.params.has("item");
+  const vulnerabilityId = page === "vulnerabilities" && !triage
+    ? route.params.get(legacyVulnerability ? "item" : "detail") : null;
+  if (vulnerabilityId?.startsWith("advisory-") && vulnerabilityId.length > 9) {
+    const params = vulnerabilityListParams(route);
+    for (const key of ["filter", "page", "group_by"]) params.delete(key);
+    params.set("scope", "current");
+    params.set("advisory", vulnerabilityId.slice(9));
+    location.replace(routeHref(page, params));
+    return;
+  }
+  const findingTarget = route.params.get("finding_target") || target;
+  const legacyTechnology = page === "technologies" && !route.params.has("technology") && route.params.has("item");
+  const technologyId = page === "technologies" ? route.params.get(legacyTechnology ? "item" : "technology") : null;
   const [title, group, description] = pages[page];
   const limited = role === "project_auditor", isSystem = group === "System";
   const projectView = page === "projects" && positiveId(target);
+  const contextual = page !== "technologies" && page !== "activity" && page !== "remediation" &&
+    vulnerabilityId === null && !evidenceRecord && positiveId(target) &&
+    Boolean(projectView || triage || projectPortfolioSections[page]);
   const portfolioView = page !== "overview" && !isSystem && !projectView && !triage;
   el("pageHeading").textContent = title;
   el("pageGroup").textContent = group;
   el("breadcrumb").textContent = title;
   el("pageDescription").textContent = description;
+  el("pageDescription").hidden = false;
   document.title = title + " | A.S.E.";
   for (const anchor of el("sidebar").querySelectorAll("a[data-page]")) {
     const name = anchor.dataset.page;
@@ -1831,9 +4936,18 @@ async function renderRoute(confirmation) {
     if (name === page) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   }
-  const view = triage ? routeHref(page, triage) : projectView ? routeHref(page, {target}) : page;
+  const view = notificationView || remediationDetail ||
+    page === "integrations" && route.params.has("provider") ? routeHref(page, route.params) :
+    page === "remediation" ? routeHref(page, {filter:remediationTab(route)}) :
+    activityId !== null ? routeHref(page, {detail:activityId}) :
+    page === "activity" && route.params.get("section") === "audit" ? routeHref(page, {section:"audit"}) :
+    evidenceRecord ? routeHref(page, {kind:evidenceRecord.kind, id:evidenceRecord.id || "", target:target || ""}) :
+    technologyId !== null ? routeHref(page, {technology:technologyId, ...(target ? {target} : {})}) :
+    vulnerabilityId !== null ? routeHref(page, {detail:vulnerabilityId, ...(findingTarget ? {finding_target:findingTarget} : {})}) :
+    triage ? routeHref(page, triage) :
+    contextual ? routeHref(page, {target, section:projectSection(route)}) : page;
   if (shownView !== view) {
-    if (shownView) el("pageHeading").focus({preventScroll:true});
+    if (shownView && technologyId === null) el("pageHeading").focus({preventScroll:true});
     globalThis.scrollTo(0, 0);
   }
   shownView = view;
@@ -1841,19 +4955,42 @@ async function renderRoute(confirmation) {
   linkedTriage = triage;
   el("overviewContent").hidden = page !== "overview";
   el("portfolioContent").hidden = !portfolioView;
-  el("projectRegistration").hidden = page !== "projects" || projectView || role !== "operator";
+  el("addProject").hidden = page !== "projects" || projectView || role !== "operator";
+  if (el("addProject").hidden && el("projectRegistration").open) el("projectRegistration").close();
+  el("projectContext").hidden = !contextual;
   el("projectDetail").hidden = !projectView && !triage;
-  el("behaviorControls").hidden = page !== "evidence" || limited;
+  el("detail").replaceChildren();
+  el("inventoryPolicyControls").hidden = el("importForm").hidden = el("importNote").hidden = true;
+  el("inventoryPolicyResult").textContent = "";
+  el("sbom").value = "";
   el("systemExtras").hidden = !isSystem || limited;
   el("configurationExtras").hidden = page !== "configuration";
-  el("notificationExtras").hidden = page !== "notifications";
-  el("health").hidden = page !== "health";
-  for (const id of ["portfolioData","portfolioFilters","resultDetail","systemPage","health"]) el(id).replaceChildren();
+  for (const id of ["portfolioData","portfolioFilters","resultDetail","systemPage"]) el(id).replaceChildren();
   if (limited && isSystem) {
     setStatus("This session does not include system access.", "error");
     return;
   }
   try {
+    if (contextual) {
+      if (targetRequest && sessionTargets.length && !sessionTargets.some(row => String(row.id) === target)) targetRequest = undefined;
+      await loadTargets(current);
+      if (current !== generation) return;
+      renderProjectContext(target, projectSection(route), triage);
+      if (!el("target").value) {
+        el("projectContext").hidden = el("projectDetail").hidden = true;
+        setStatus("This session cannot open the linked project.", "error");
+        return;
+      }
+      if (!projectView && !triage && limited && !sessionTargets.find(row => String(row.id) === target)?.resolved) {
+        const summary = await api("portfolio/projects?target=" + target + "&assessment=false");
+        if (current !== generation) return;
+        if (summary.rows[0]) {
+          cacheScopedProject(summary.rows[0]);
+          el("target").selectedOptions[0].textContent = summary.rows[0].title;
+          projectHeading(summary.rows[0].title, projectSection(route));
+        }
+      }
+    }
     if (page === "overview") {
       const panel = el("overviewContent");
       message(panel, "Loading overview…");
@@ -1865,21 +5002,7 @@ async function renderRoute(confirmation) {
         if (current === generation) renderOverviewHealth(strip, health);
       }
     } else if (projectView || triage) {
-      if (targetRequest && !sessionTargets.some(row => String(row.id) === target)) targetRequest = undefined;
-      await loadTargets(current);
-      if (current !== generation) return;
-      const toolbar = el("projectDetail").querySelector(".detail-toolbar");
-      const link = toolbar.querySelector("a");
-      link.textContent = triage ? "All vulnerabilities" : "All projects";
-      link.href = routeHref(triage ? "vulnerabilities" : "projects");
-      toolbar.querySelector("label").hidden = Boolean(triage);
-      el("target").value = target;
-      if (!el("target").value) {
-        el("projectDetail").hidden = true;
-        setStatus("This session cannot open the linked project.", "error");
-        return;
-      }
-      await detail(confirmation);
+      await detail(route, current, confirmation, vulnerabilitySignal);
     } else if (portfolioView) {
       const panel = el("portfolioData");
       if (publicDashboard) {
@@ -1888,37 +5011,92 @@ async function renderRoute(confirmation) {
         ]));
         return;
       }
-      const evaluation = route.params.get("evaluation");
-      const occurrence = route.params.get("occurrence");
-      const behavior = route.params.get("behavior");
-      if (page === "evidence" && positiveId(target) && positiveId(evaluation)) {
-        panel.append(pageLink("evidence", {}, "All evidence", "control-link"));
-        await showSavedEvidence(panel, {target_id:target, details:{evaluation}}, true);
-        return;
-      }
-      if (page === "evidence" && positiveId(behavior)) {
-        panel.append(pageLink("evidence", {}, "All evidence", "control-link"));
-        if (limited) {
-          setStatus("This session cannot open the linked package review.", "error");
-          return;
+      if (page === "activity") {
+        message(panel, activityId === null ? "Loading activity…" : "Loading event…");
+        if (activityId === null) {
+          await loadActivityList(panel, route, current, activitySignal);
+        } else {
+          const row = await api("portfolio/activity/detail/" + encodeURIComponent(activityId), {signal:activitySignal});
+          if (current === generation && !activitySignal.aborted) renderActivityDetail(panel, route, row, activitySignal);
         }
-        el("behaviorControls").open = true;
-        await showBehavior(behavior);
         return;
       }
-      if (page === "remediation" && positiveId(target) && positiveId(occurrence)) {
-        panel.append(pageLink("remediation", {}, "All remediations", "control-link"));
-        await showVerificationHistory(panel, target, occurrence, true);
+      if (page === "vulnerabilities") {
+        if (vulnerabilityId === null) {
+          await loadVulnerabilityList(panel, route, current, vulnerabilitySignal);
+        } else {
+          message(panel, "Loading finding…");
+          const params = new URLSearchParams({id:vulnerabilityId});
+          if (findingTarget !== null) params.set("target", findingTarget);
+          if (legacyVulnerability) params.set("legacy", "true");
+          const saved = route.params.get("legacy_source") === "1" && /^grype-([1-9]\d*)-([1-9]\d*)$/.exec(vulnerabilityId);
+          const report = await api("portfolio/vulnerabilities/detail?" + params, {
+            signal:vulnerabilitySignal, allowMissing:Boolean(saved)
+          });
+          if (current !== generation) return;
+          if (report) {
+            renderVulnerabilityDetail(panel, route, report, vulnerabilitySignal);
+          } else {
+            const article = element("article", null, "panel vulnerability-detail");
+            panel.replaceChildren(pageLink("vulnerabilities", vulnerabilityListParams(route), "Back to vulnerabilities", "back-link"), article);
+            await renderLegacyEvidence(article, {target:findingTarget, evaluation:saved[1], finding:saved[2]}, current, vulnerabilitySignal);
+          }
+        }
+        if (current === generation && confirmation) setStatus(confirmation, "success");
+        return;
+      }
+      if (page === "technologies") {
+        message(panel, technologyId !== null ? "Loading technology…" : "Loading technologies…");
+        if (technologyId !== null) {
+          const report = await technologyDetailRequest(route, technologyId, technologySignal, "overview", 1, legacyTechnology);
+          if (current === generation) {
+            const id = report.technology.id;
+            if (legacyTechnology) {
+              const params = projectedFilters(route);
+              params.set("technology", id);
+              history.replaceState(history.state, "", routeHref(page, params));
+              shownView = routeHref(page, {technology:id, ...(target ? {target} : {})});
+            }
+            renderTechnologyDetail(panel, route, report, id, technologySignal);
+            el("pageHeading").focus({preventScroll:true});
+          }
+        } else {
+          const params = projectedFilters(route);
+          params.set("grouped", "true");
+          const [report] = await Promise.all([
+            api("portfolio/technologies?" + params, {signal:technologySignal}), loadTargets(current)
+          ]);
+          if (current === generation) renderTechnologies(route, report);
+        }
+        return;
+      }
+      if (page === "evidence") {
+        message(panel, evidenceRecord ? "Loading evidence record…" : "Loading evidence…");
+        if (evidenceRecord) await renderEvidenceDetail(panel, route, evidenceRecord, evidenceSignal);
+        else await loadEvidenceList(panel, route, current, evidenceSignal);
+        return;
+      }
+      if (page === "remediation") {
+        await loadRemediation(panel, route, current, remediationSignal);
         return;
       }
       message(panel, "Loading " + title.toLowerCase() + "…");
       const [report] = await Promise.all([
         api("portfolio/" + page + "?" + projectedFilters(route)),
-        page !== "projects" ? loadTargets(current) : null
+        page !== "projects" && !contextual ? loadTargets(current) : null
       ]);
       if (current !== generation) return;
       renderPortfolio(route, report);
-      if (page === "activity" && !limited) renderAudit(panel);
+      const registrationProvider = route.params.get("register");
+      if (page === "projects" && !contextual && role === "operator" &&
+          Object.hasOwn(window.ASESystem.repositories, registrationProvider)) {
+        registerFields.sourceType.value = "repository";
+        registerFields.provider.value = registrationProvider;
+        changeProjectSource();
+        route.params.delete("register");
+        history.replaceState(history.state, "", routeHref(page, route.params));
+        if (!el("projectRegistration").open) el("projectRegistration").showModal();
+      }
       if (confirmation) setStatus(confirmation, "success");
     } else if (isSystem) {
       const mount = el("systemPage");
@@ -1926,34 +5104,45 @@ async function renderRoute(confirmation) {
       mount.append(view);
       const system = globalThis.ASESystem;
       if (system) {
-        const usesProfile = page === "configuration" || page === "notifications";
-        const [health] = await Promise.all([
-          page === "notifications" ? operationsHealth() : null,
-          usesProfile ? loadTargets(current) : null,
+        const usesProfile = page === "configuration" || (page === "notifications" && !route.params.has("delivery"));
+        const health = page === "notifications" && !notificationView ? operationsHealth() : null;
+        await Promise.all([
+          usesProfile || page === "health" ? loadTargets(current) : null,
           usesProfile ? loadProfile(current) : null
         ]);
         if (current !== generation) return;
         await system.render(view, page, {
-          api, postJson, role, table, evidence, button, health, targets:sessionTargets,
+          api, postJson, role, table, evidence, button, health, deliveryLabel, monitoringLabel, displayDate, badge, targets:sessionTargets,
+          route, profile:profileSettings, signal:systemSignal, pageLink, portfolioPagination, rememberListReturn, restoreListReturn,
+          showNotificationProject,
+          check:route.params.get("check"),
           refreshProfile:settings => { if (current === generation) showProfile(settings); },
           openProject:target => { if (current === generation) openProject(target); }
         });
       }
       if (current !== generation) return;
-      if (page === "health") renderAccess(el("health"));
-      if (page === "notifications") {
-        if (positiveId(target)) el("deliveryTarget").value = target;
-        await showNotificationProject();
-      }
     }
   } catch (error) {
     if (current !== generation) return;
     const panel = page === "overview" ? el("overviewContent") : portfolioView ? el("portfolioData") : null;
     if (panel) {
-      message(panel, error.message);
+      const unavailable = legacyTechnology && ({
+        400:"This saved technology link is invalid.",
+        404:"This saved technology is no longer in the accessible inventories.",
+        409:"This saved link matches more than one technology. Use the list to choose the intended record.",
+        503:"The available inventories could not establish a unique match for this saved technology link."
+      })[error.status];
+      const evidenceUnavailable = evidenceRecord && error.status === 404 ?
+        "This saved evidence is unavailable to this session." : null;
+      message(panel, evidenceUnavailable || unavailable || error.message);
       const retry = element("div", null, "detail-actions");
-      button(retry, "Try again", () => renderRoute());
-      if (portfolioView) retry.append(pageLink(page, {}, "Clear filters", "control-link"));
+      if (!legacyTechnology || ![400, 404, 409].includes(error.status)) button(retry, "Try again", () => renderRoute());
+      if (legacyTechnology) retry.append(pageLink(page, projectedFilters(route), "Back to technologies", "control-link"));
+      else if (vulnerabilityId !== null) retry.append(pageLink(page, vulnerabilityListParams(route), "Back to vulnerabilities", "control-link"));
+      else if (activityId !== null) retry.append(pageLink(page, activityListParams(route), "Back to Activity", "control-link"));
+      else if (evidenceRecord) retry.append(pageLink(page, evidenceListParams(route), "Back to Evidence", "control-link"));
+      else if (remediationDetail) retry.append(pageLink(page, remediationListParams(route), "Back to remediation", "control-link"));
+      else if (portfolioView) retry.append(pageLink(page, contextual ? {target} : {}, "Clear filters", "control-link"));
       panel.append(retry);
     } else setStatus(error.message, "error");
   }
@@ -1982,4 +5171,3 @@ el("toggleNavigation").addEventListener("click", event => {
   event.currentTarget.setAttribute("aria-expanded", String(open));
   if (open) (el("sidebar").querySelector("[aria-current='page']:not([hidden])") || el("sidebar").querySelector("nav a")).focus();
 });
-el("deliveryTarget").addEventListener("change", showNotificationProject);
