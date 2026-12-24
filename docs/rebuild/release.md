@@ -9,10 +9,7 @@ for installation, supervision and shutdown on each platform.
 
 A.S.E. V2 uses the package version from `Cargo.toml`. The executable reports it with `ase --version`; the signed manifest and build SBOM identify the same version. Archive names identify the native host. Use separate staging directories for each commit and platform to avoid confusing similarly named archives. The checksum file can detect a copying error. The signature and independently obtained commit establish which build was approved.
 
-For V2.0.0, use the full commit designated by the release owner and the
-matching signed production bundle. The engineering candidate receipts
-cover their recorded revisions. [Candidate evidence](v2-candidate.md) ·
-[Ubuntu 24.04 installation](ubuntu-24-04.md) · [Owner acceptance](v2-owner-acceptance.md)
+V2.0.0 was published as source only at `f979acf2cc826e99330e951aafc0aaafdc99d488`. Owner-signed production bundles remain pending. For source evaluation, verify the reviewed revision and follow the [locked build](development-testing.md#build-and-initialize). The procedures below apply to future signed native distributions; the engineering candidate receipts cover their recorded revisions. [Candidate evidence](v2-candidate.md) · [Ubuntu 24.04 installation](ubuntu-24-04.md) · [Owner acceptance](v2-owner-acceptance.md)
 
 ## Prepare a private candidate
 

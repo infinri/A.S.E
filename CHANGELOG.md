@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Operator-controlled project purge with explicit ID confirmation, retained audit records and fresh IDs on re-enrollment.
 - Multi-ecosystem inventory, OSV and Grype intelligence, scheduling, notifications and verified remediation.
 - Dependency graphs, package behavior and provenance evidence, function-level evidence across eight qualified application ecosystems, policy and risk evaluation, approval-gated remediation and enterprise access controls.
-- Native qualification across five platform configurations, signed upgrade rehearsals and documented engineering completion.
+- Native packaging and upgrade rehearsal tooling for five platform configurations, with reported native rehearsals on Ubuntu x86-64, Ubuntu ARM64 and Windows x86-64.
 
 ### Adoption and operations
 
@@ -25,6 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Release status
 
-The stable release uses the exact approved source revision and its signed native bundles. The [release procedure](docs/rebuild/release.md) describes the required receipts. Independent specialist review, extended production monitoring and larger-scale performance work continue separately.
+The stable V2.0.0 release is source-only at commit `f979acf2cc826e99330e951aafc0aaafdc99d488`. Owner-signed native bundles and macOS native qualification remain pending. The [release procedure](docs/rebuild/release.md) describes the required receipts. Independent specialist review, extended production monitoring and larger-scale performance work continue separately.
 
 [Historical PHP changelog](https://github.com/infinri/A.S.E/blob/bb426e96777e474a983be5d4a00e3b7065a6e2f7/CHANGELOG.md#historical-unreleased-php-changes)

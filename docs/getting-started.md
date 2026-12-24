@@ -17,13 +17,15 @@ the same pass. Failed deliveries can be retried. This interval controls when
 the worker checks for work. There is no fixed wait for a separate backend
 to process the inventory. See [notification setup](rebuild/notifications.md).
 
-Obtain the signed V2.0.0 bundle for your platform from [GitHub Releases](https://github.com/infinri/A.S.E/releases/tag/v2.0.0) once published. Obtain the public key and full release commit independently and follow the [release verification instructions](rebuild/release.md). Use the historical V1 installation separately.
+**V2.0.0 is currently source-only.** Download or clone the reviewed [release source](https://github.com/infinri/A.S.E/releases/tag/v2.0.0), verify the full commit (`f979acf2cc826e99330e951aafc0aaafdc99d488`), and follow the [locked source build](rebuild/development-testing.md#build-and-initialize). Linux Docker users can follow the [Compose setup](#optional-linux-docker-compose-setup). Signed native bundles are pending; macOS native qualification is also pending. Do not interpret the supported build targets as published binaries.
 
-Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple silicon, or Windows x64. For a local source build, check the full revision against the reviewed commit before building with the lockfile. For a supplied archive, have your administrator verify the signed manifest and expected commit before extracting it into a new directory only your account can change. For an existing standalone installation, review [upgrade and rollback](rebuild/release.md#upgrade-and-rollback) before changing the binary or database.
+Use the executable from your source build (normally `target/release`); keep its directory separate from the private data directory.
 
-- **Ubuntu and macOS:** Open a terminal in the extracted directory. Run `export PATH="$PWD:$PATH"` to let this terminal find the executable.
-- **Windows:** Use **Extract All** on the verified ZIP. Open PowerShell in the folder containing `ase.exe` and run `$env:Path = "$((Get-Location).Path);$env:Path"`.
-- Run `ase --version`. For this release, expect `ase 2.0.0`. Repeat the path setup in each new terminal, starting in the executable directory.
+- **Ubuntu and macOS:** from the checkout root, run `export PATH="$PWD/target/release:$PATH"`.
+- **Windows:** from the checkout root in PowerShell, run `$env:Path = "$((Get-Location).Path)\target\release;$env:Path"`.
+- Run `ase --version`. Expect `ase 2.0.0`. Set the executable path again in each new terminal.
+
+When an owner-signed native archive becomes available, obtain the trusted public key and expected commit independently and follow [release verification](rebuild/release.md) before extracting or executing it. For an existing deployment, follow [upgrade and rollback](rebuild/release.md#upgrade-and-rollback). Use the historical V1 installation separately.
 
 This guide uses SQLite, a database kept in a local file. A database administrator can instead provision PostgreSQL, MySQL or MariaDB and configure its connection and TLS certificate using [monitoring profiles](rebuild/monitoring.md).
 

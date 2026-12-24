@@ -19,7 +19,7 @@ A.S.E. discovers software, monitors known vulnerabilities and helps teams verify
 
 ## Install or upgrade
 
-Choose Ubuntu x86-64 or ARM64, macOS Intel or Apple silicon, or Windows x86-64. SQLite runs locally. PostgreSQL, MySQL and MariaDB require a provisioned server and credentials. Follow the [installation guide](https://github.com/infinri/A.S.E/blob/v2.0.0/docs/getting-started.md) to verify your native bundle, initialize storage, configure providers and register the first application.
+The official [V2.0.0 release](https://github.com/infinri/A.S.E/releases/tag/v2.0.0) is source-only, at commit `f979acf2cc826e99330e951aafc0aaafdc99d488`. Signed native bundles are not yet published. Ubuntu x86-64, Ubuntu ARM64 and Windows x86-64 native rehearsals were reported using disposable test signing keys; macOS Intel and Apple silicon qualification remain pending. Follow the current [installation guide](getting-started.md) for a locked source build or Linux Docker Compose. SQLite runs locally; PostgreSQL, MySQL and MariaDB require a provisioned server and credentials.
 
 For an existing standalone deployment, stop writers, verify a restorable database backup, install the verified binary in a new directory, run `ase --config /path/to/existing/ase.toml init` to apply pending migrations, then run `doctor` with the same profile before resuming monitoring. Retain the previous binary, profile and recovery point for rollback. For an installation using the historical PHP tools, set up V2 separately and register the intended sources. [Package verification, upgrade and rollback](https://github.com/infinri/A.S.E/blob/v2.0.0/docs/rebuild/release.md)
 

@@ -20,7 +20,9 @@ Record the owner’s acceptance decision against the reviewed commit. Public dis
 - [ ] O8. Record the independent specialist's scope, findings and signed disposition.
 - [ ] Record the owner's production acceptance against the reviewed SHA. Obtain separate authorization before publishing stable `v2.0.0`.
 
-## Publish v2.0.0
+## Native distribution follow-up
+
+The owner published the source-only v2.0.0 tag at `f979acf2cc826e99330e951aafc0aaafdc99d488`. The historical checklist below describes the intended full native distribution process; source publication is complete and the stable tag must not be moved. Remaining native signing, platform qualification and deployment receipts are tracked separately.
 
 | Action and purpose | Who | Instructions and acceptance evidence |
 | --- | --- | --- |
