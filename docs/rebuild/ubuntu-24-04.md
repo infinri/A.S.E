@@ -1,17 +1,17 @@
-# Install the A.S.E. V2 candidate on Ubuntu 24.04
+# Install A.S.E. V2.0.0 on Ubuntu 24.04
 
 Use a dedicated, unprivileged operator account on an isolated pilot server. Start with SQLite, one worker and one trusted local project. For a small pilot of up to five similar projects, the constrained reference used 1 vCPU and 2 GiB. Provision 16 GiB of usable application data space, or 24 GiB when raw catalog refresh inputs or local backups share the volume. Budget the OS, source or OCI extraction space and independent backup retention separately. Concurrent production load and recovery still require owner acceptance. [Sizing evidence](storage-management.md#volume-requirements) · [Constrained trial](deployment-feasibility-2026-12.md)
 
 ## Verify and install the private package
 
-1. Run `uname -m` on the server. Obtain the matching Ubuntu archive, manifest, signature, SBOM and checksum together from the maintainer. Obtain the authorized public key and full expected commit independently. This runbook uses `bb29b5a081e7311e7cfb3a894d5f554059f51e41`. The x86-64 qualification used this commit. ARM64 requires a separately built and qualified native bundle before owner distribution.
+1. Run `uname -m` on the server. Obtain the matching Ubuntu archive, manifest, signature, SBOM and checksum together from the maintainer. Obtain the authorized public key and full expected V2.0.0 commit independently. Use an archive qualified for the host architecture.
 2. Use Python 3 and OpenSSL 3 to verify the package against the authorized key and commit. In the commands below, replace the verifier path with the trusted checkout location, and stage the bundle in `$HOME/ase-staging`. Continue after verification succeeds. [Trust and verification](release.md#owner-signature-and-trust)
 3. For a source-only evaluation, build the same commit on a matching Ubuntu 24.04 build host with Rust 1.100.1, a C toolchain and the locked dependencies. Use `cargo +1.100.1 build --locked --release --bin ase` after checking the full commit. Use the resulting binary and the checkout's `packaging/ase-monitor.service` for the pilot. [Source build instructions](development-testing.md#build-and-initialize)
 
 ```sh
 set -e
 umask 077
-commit=bb29b5a081e7311e7cfb3a894d5f554059f51e41
+commit=FULL_V2_RELEASE_COMMIT
 stage="$HOME/ase-staging"
 python3 /path/to/trusted/A.S.E/qualification/release.py verify \
   "$stage" /etc/ase/release-public.pem "$commit"
