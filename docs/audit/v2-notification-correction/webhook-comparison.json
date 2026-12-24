@@ -1,0 +1,436 @@
+{
+  "assessment": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 2,
+      "schema_version": 1,
+      "target_id": 1,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 2,
+      "schema_version": 1,
+      "target_id": 1,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "behavior": {
+    "changed_fields": [],
+    "before": {
+      "evidence_id": 1,
+      "maliciousness": "unconfirmed",
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 12,
+      "type": "ase.package_behavior.review"
+    },
+    "after": {
+      "evidence_id": 1,
+      "maliciousness": "unconfirmed",
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 12,
+      "type": "ase.package_behavior.review"
+    }
+  },
+  "coverage-unavailable": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 11,
+      "schema_version": 1,
+      "target_id": 10,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 11,
+      "schema_version": 1,
+      "target_id": 10,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "coverage-zero-legacy": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 9,
+      "schema_version": 1,
+      "target_id": 8,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 9,
+      "schema_version": 1,
+      "target_id": 8,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "grype-comparable": {
+    "changed_fields": [
+      "finding_sample"
+    ],
+    "before": {
+      "evaluation_id": 13,
+      "finding_changes": {
+        "fix_available": 1
+      },
+      "schema_version": 1,
+      "target_id": 11,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 13,
+      "finding_changes": {
+        "fix_available": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "CVE-2099-10000",
+          "advisory_url": "https://www.cve.org/CVERecord?id=CVE-2099-10000",
+          "affected_version": "1.0.0",
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": "2.0.0"
+        }
+      ],
+      "schema_version": 1,
+      "target_id": 11,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "grype-first": {
+    "changed_fields": [
+      "finding_sample"
+    ],
+    "before": {
+      "evaluation_id": 12,
+      "finding_changes": {
+        "discovered": 80
+      },
+      "schema_version": 1,
+      "target_id": 11,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 12,
+      "finding_changes": {
+        "discovered": 80
+      },
+      "finding_sample": [
+        {
+          "advisory": "CVE-2099-10000",
+          "advisory_url": "https://www.cve.org/CVERecord?id=CVE-2099-10000",
+          "affected_version": "1.0.0",
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        },
+        {
+          "advisory": "CVE-2099-10001",
+          "advisory_url": "https://www.cve.org/CVERecord?id=CVE-2099-10001",
+          "affected_version": "1.0.0",
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-2@1.0.0",
+          "published_fix": null
+        },
+        {
+          "advisory": "CVE-2099-10002",
+          "advisory_url": "https://www.cve.org/CVERecord?id=CVE-2099-10002",
+          "affected_version": "1.0.0",
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-3@1.0.0",
+          "published_fix": null
+        },
+        {
+          "advisory": "CVE-2099-10003",
+          "advisory_url": "https://www.cve.org/CVERecord?id=CVE-2099-10003",
+          "affected_version": "1.0.0",
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-4@1.0.0",
+          "published_fix": null
+        },
+        {
+          "advisory": "CVE-2099-10004",
+          "advisory_url": "https://www.cve.org/CVERecord?id=CVE-2099-10004",
+          "affected_version": "1.0.0",
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-5@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "schema_version": 1,
+      "target_id": 11,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "legacy-priority-conflict": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 10,
+      "priority": "P0",
+      "schema_version": 1,
+      "target_id": 9,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 10,
+      "priority": "P0",
+      "schema_version": 1,
+      "target_id": 9,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "no-findings": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 7,
+      "schema_version": 1,
+      "target_id": 5,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 7,
+      "schema_version": 1,
+      "target_id": 5,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "p0": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 5,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "CVE-2099-9000101",
+          "advisory_url": "https://osv.dev/vulnerability/CVE-2099-9000101",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p0",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "listed in CISA KEV"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/fixture-priority-p0@1.0.0",
+          "published_fix": "2.0.0"
+        }
+      ],
+      "priority": "P0",
+      "schema_version": 1,
+      "target_id": 3,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 5,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "CVE-2099-9000101",
+          "advisory_url": "https://osv.dev/vulnerability/CVE-2099-9000101",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p0",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "listed in CISA KEV"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/fixture-priority-p0@1.0.0",
+          "published_fix": "2.0.0"
+        }
+      ],
+      "priority": "P0",
+      "schema_version": 1,
+      "target_id": 3,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "p1": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 6,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "CVE-2099-9000102",
+          "advisory_url": "https://osv.dev/vulnerability/CVE-2099-9000102",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/fixture-priority-p1@1.0.0",
+          "published_fix": "2.0.0"
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 4,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 6,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "CVE-2099-9000102",
+          "advisory_url": "https://osv.dev/vulnerability/CVE-2099-9000102",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/fixture-priority-p1@1.0.0",
+          "published_fix": "2.0.0"
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 4,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "remediation": {
+    "changed_fields": [],
+    "before": {
+      "advisory": "CVE-2099-9000201",
+      "affected_purl": "pkg:deb/debian/fixture-deb@1.0.0?arch=amd64&distro=debian-12",
+      "evaluation_id": 3,
+      "fixed_purls": [
+        "pkg:deb/debian/fixture-deb@2.0.0?arch=amd64&distro=debian-12"
+      ],
+      "remediation_id": 1,
+      "schema_version": 1,
+      "target_id": 2,
+      "type": "ase.remediation.verified"
+    },
+    "after": {
+      "advisory": "CVE-2099-9000201",
+      "affected_purl": "pkg:deb/debian/fixture-deb@1.0.0?arch=amd64&distro=debian-12",
+      "evaluation_id": 3,
+      "fixed_purls": [
+        "pkg:deb/debian/fixture-deb@2.0.0?arch=amd64&distro=debian-12"
+      ],
+      "remediation_id": 1,
+      "schema_version": 1,
+      "target_id": 2,
+      "type": "ase.remediation.verified"
+    }
+  },
+  "reopened": {
+    "changed_fields": [],
+    "before": {
+      "evaluation_id": 8,
+      "finding_changes": {
+        "reopened": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-REOPENED",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-REOPENED",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 7,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 8,
+      "finding_changes": {
+        "reopened": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-REOPENED",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-REOPENED",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 7,
+      "type": "ase.evaluation.saved"
+    }
+  }
+}

@@ -464,7 +464,13 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                             page.goto(url)
                             expect(page.get_by_text(heading, exact=True).first).to_be_visible()
                             if index == 2:
-                                expect(page.get_by_text(fixed_purl, exact=True)).to_be_visible()
+                                if legacy or previous_branding:
+                                    expect(page.get_by_text(fixed_purl, exact=True)).to_be_visible()
+                                else:
+                                    expect(page.get_by_text("Verified resolution", exact=True)).to_be_visible()
+                                    api_path = f"/api/targets/{remediation_target}/remediations/{occurrence['id']}?verification={remediation}"
+                                    record, = page.evaluate("async path => (await (await fetch(path)).json()).remediations", api_path)
+                                    assert record["id"] == remediation and record["fixed_purls"] == [fixed_purl], record
                             timings[f"dashboard_link_{index}_visible_ms"] = (time.perf_counter() - started) * 1000
                             page.screenshot(path=outputs / f"dashboard-{index}.png", full_page=True)
                         page.goto((outputs / "slack-triage.html").as_uri())
