@@ -5,7 +5,7 @@ mod slack_triage;
 
 use std::collections::{BTreeMap, VecDeque};
 
-use self::context::{FindingSample, finding_text};
+use self::context::{FindingSample, add_findings};
 use self::presentation::Notice;
 use std::time::Duration;
 
@@ -106,7 +106,16 @@ impl Destination {
     }
 
     pub(crate) fn dashboard_links_enabled(&self) -> bool {
-        matches!(self, Self::Slack(destination) | Self::Teams(destination) if destination.dashboard_base_url.is_some())
+        self.dashboard_base().is_some()
+    }
+
+    fn dashboard_base(&self) -> Option<&str> {
+        match self {
+            Self::Slack(destination) | Self::Teams(destination) | Self::Webhook(destination) => {
+                destination.dashboard_base_url.as_deref()
+            }
+            Self::Email(destination) => destination.dashboard_base_url.as_deref(),
+        }
     }
 
     pub(crate) fn finding_details_enabled(&self) -> bool {
@@ -114,14 +123,10 @@ impl Destination {
     }
 
     pub(crate) fn validate_dashboard_base(&self) -> Result<()> {
-        if let Self::Slack(destination) | Self::Webhook(destination) | Self::Teams(destination) =
-            self
-            && let Some(base) = &destination.dashboard_base_url
-        {
+        if let Some(base) = self.dashboard_base() {
             ensure!(
-                matches!(self, Self::Slack(_) | Self::Teams(_))
-                    && slack_triage::dashboard_base(base).is_some(),
-                "Slack or Teams dashboard_base_url requires HTTPS or loopback HTTP, without credentials or a fragment"
+                !matches!(self, Self::Webhook(_)) && slack_triage::dashboard_base(base).is_some(),
+                "Slack, Teams or email dashboard_base_url requires HTTPS or loopback HTTP, without credentials or a fragment"
             );
         }
         Ok(())
@@ -281,7 +286,7 @@ async fn add_finding_sample(
 ) {
     match sample.get(store, lease, changes).await {
         Ok([]) => {}
-        Ok(findings) => notice.add("Affected software and advisories", finding_text(findings)),
+        Ok(findings) => add_findings(notice, findings),
         Err(_) => notice.add("Finding details", "Saved finding details are unavailable."),
     }
 }
@@ -533,7 +538,7 @@ pub(crate) async fn deliver(
                     store,
                     &lease,
                     kind,
-                    None,
+                    destination.dashboard_base.as_ref(),
                     changes.as_deref(),
                     false,
                     false,
@@ -695,7 +700,7 @@ mod tests {
             slack_triage::render(&notice)["text"]
                 .as_str()
                 .unwrap()
-                .starts_with("P0 · Immediate action required")
+                .starts_with("Project #3\nP0 · Immediate action required")
         );
         let message = notice.teams();
         assert_eq!(message["attachments"][0]["content"]["type"], "AdaptiveCard");

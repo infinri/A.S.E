@@ -25,7 +25,7 @@ export PATH="$HOME/.local/bin:$PATH"
 ase --version
 ```
 
-Expect `ase 2.0.0-rc.1`. The install path above is for a fresh account. On an existing instance, follow [upgrade and rollback](release.md#upgrade-and-rollback) first.
+Expect `ase 2.0.0`. The install path above is for a fresh account. On an existing instance, follow [upgrade and rollback](release.md#upgrade-and-rollback) first.
 
 ## Initialize and scan
 

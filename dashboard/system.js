@@ -355,7 +355,7 @@ window.ASESystem = (() => {
   function deliveryContent(row) {
     if (row.provider === "slack" && !row.finding_details) return row.dashboard_links ? "Summary and authenticated evidence links" : "Message summary";
     const content = row.finding_details ? "Finding details enabled" : "Standard payload";
-    return ["slack", "teams"].includes(row.provider) && row.dashboard_links ? content + " with authenticated evidence links" : content;
+    return row.dashboard_links ? content + " with authenticated evidence links" : content;
   }
 
   function slackConfiguration(section, list, settings, dashboard) {

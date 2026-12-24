@@ -23,6 +23,7 @@ pub struct EmailDestination {
     to: String,
     username_env: String,
     password_env: String,
+    pub(super) dashboard_base_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +36,7 @@ enum EmailTls {
 pub(super) struct PreparedEmail {
     relay: EmailRelay,
     to: Mailbox,
+    pub(super) dashboard_base: Option<reqwest::Url>,
 }
 
 pub(crate) struct EmailRelay {
@@ -53,6 +55,10 @@ impl EmailDestination {
         Ok(PreparedEmail {
             to: parse_mailbox(&self.to)?,
             relay: self.prepare_relay()?,
+            dashboard_base: self
+                .dashboard_base_url
+                .as_deref()
+                .and_then(super::slack_triage::dashboard_base),
         })
     }
 
@@ -150,23 +156,18 @@ fn multipart(notice: &Notice) -> MultiPart {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#090707"><tr><td align="center" style="padding:16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#1B0C0C;color:#E4DBD3;border:1px solid #401717;border-top:4px solid {accent}"><tr><td style="padding:24px;text-align:left">
 <img src="cid:{LOGO_ID}" alt="" width="48" height="48" style="display:block;margin-bottom:8px">
-<p style="margin:0;color:#DED0B8;font-family:Cinzel,Georgia,serif;font-weight:bold">{BRAND}</p>
-<h1 style="margin:16px 0 8px;color:{accent};font-family:Cinzel,Georgia,serif;font-size:24px;line-height:1.25">{title}</h1>"#,
+<p style="margin:0;color:#DED0B8;font-family:Cinzel,Georgia,serif;font-weight:bold">{BRAND}</p>"#,
     );
     if !scope.is_empty() {
         let _ = write!(
             html,
-            r#"<p style="margin:0 0 16px;color:#C5B9A5">{scope}</p>"#
+            r#"<p style="margin:12px 0 0;color:#C5B9A5;overflow-wrap:anywhere"><strong>{scope}</strong></p>"#
         );
     }
-    for (label, value) in &notice.fields {
-        let label = html_escape(label);
-        let value = html_escape(value);
-        let _ = write!(
-            html,
-            r#"<p style="margin:4px 0;overflow-wrap:anywhere"><span style="color:#C5B9A5">{label}</span> <strong>{value}</strong></p>"#
-        );
-    }
+    let _ = write!(
+        html,
+        r#"<h1 style="margin:8px 0 16px;color:{accent};font-family:Cinzel,Georgia,serif;font-size:24px;line-height:1.25">{title}</h1>"#
+    );
     for (label, detail) in &notice.sections {
         let label = html_escape(label);
         let detail = html_escape(detail).replace('\n', "<br>");
@@ -181,6 +182,14 @@ fn multipart(notice: &Notice) -> MultiPart {
         let _ = write!(
             html,
             r#"<p style="margin:16px 0"><a href="{link}" style="display:inline-block;padding:8px 12px;color:#FFFFFF;background:#780908;border:1px solid #C13A33;text-decoration:underline">{label}</a></p>"#,
+        );
+    }
+    for (label, value) in notice.metadata() {
+        let label = html_escape(label);
+        let value = html_escape(value);
+        let _ = write!(
+            html,
+            r#"<p style="margin:4px 0;overflow-wrap:anywhere"><span style="color:#C5B9A5">{label}</span> <strong>{value}</strong></p>"#
         );
     }
     let _ = write!(
@@ -281,6 +290,7 @@ mod tests {
                 from: parse_mailbox("ase@example.org")?,
             },
             to: parse_mailbox("triage@example.org")?,
+            dashboard_base: None,
         })
     }
 

@@ -1,3 +1,4 @@
+use packageurl::PackageUrl;
 use reqwest::Url;
 use serde_json::{Value, json};
 
@@ -5,6 +6,55 @@ use super::{DeliveryLease, NotificationKind, notification_priority};
 use crate::store::notifications::{Change, Reason};
 
 pub(super) const BRAND: &str = "A.S.E. by Infinri";
+
+pub(super) fn software_label(package: &PackageUrl<'_>) -> String {
+    let mut name = match package.namespace() {
+        Some(namespace) if !matches!(package.ty(), "deb" | "rpm" | "apk") => {
+            format!("{namespace}/{}", package.name())
+        }
+        _ => package.name().to_owned(),
+    };
+    if let Some(version) = package.version() {
+        name.push(' ');
+        name.push_str(version);
+    }
+    let qualifiers = package.qualifiers();
+    let ecosystem = match package.ty() {
+        "deb" => "Debian package",
+        "rpm" => "RPM package",
+        "apk" => "Alpine package",
+        "golang" => "Go",
+        "pypi" => "PyPI",
+        "nuget" => "NuGet",
+        "maven" => "Maven",
+        "cargo" => "Cargo",
+        other => other,
+    };
+    let distro = qualifiers
+        .get("distro")
+        .map(|value| value.as_ref())
+        .or_else(|| {
+            matches!(package.ty(), "deb" | "rpm" | "apk")
+                .then(|| package.namespace())
+                .flatten()
+        });
+    let metadata = [
+        Some(ecosystem),
+        distro,
+        qualifiers.get("arch").map(|value| value.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    format!("{name} ({metadata})")
+}
+
+pub(super) fn release_label(purl: &str) -> String {
+    purl.parse::<PackageUrl>()
+        .map(|package| software_label(&package))
+        .unwrap_or_else(|_| purl.to_owned())
+}
 
 pub(super) fn grype_url(base: &Url, target: i64, evaluation: i64, critical: bool) -> Url {
     let mut url = base.clone();
@@ -59,6 +109,7 @@ pub(super) struct Notice {
     pub fields: Vec<(&'static str, String)>,
     pub sections: Vec<(&'static str, String)>,
     pub links: Vec<(&'static str, Url)>,
+    pub record: Option<String>,
     pub provenance: Option<String>,
     pub assessment_followup: Option<&'static str>,
 }
@@ -72,6 +123,7 @@ impl Notice {
             fields: Vec::new(),
             sections: Vec::new(),
             links: Vec::new(),
+            record: None,
             provenance: None,
             assessment_followup: None,
         }
@@ -80,7 +132,7 @@ impl Notice {
     pub(super) fn for_lease(lease: &DeliveryLease, kind: NotificationKind, grype: bool) -> Self {
         let target = lease.target_id;
         let evaluation = lease.evaluation_id;
-        let (heading, tone, scope) = match kind {
+        let (heading, tone, record) = match kind {
             NotificationKind::Advisory => {
                 let (heading, tone) = match notification_priority(lease) {
                     Some("P0") => ("P0 · Immediate action required", Tone::Danger),
@@ -91,34 +143,61 @@ impl Notice {
                 (
                     heading,
                     tone,
-                    format!("Target #{target} · Assessment #{evaluation}"),
+                    format!("Project #{target} · Assessment #{evaluation}"),
                 )
             }
             NotificationKind::VerifiedRemediation => (
                 "Security remediation verified",
                 Tone::Success,
                 format!(
-                    "Target #{target} · Remediation #{} · Assessment #{evaluation}",
+                    "Project #{target} · Verification #{} · Assessment #{evaluation}",
                     lease.remediation_id.unwrap_or_default()
                 ),
             ),
             NotificationKind::PackageBehavior => (
                 "Package behavior review",
                 Tone::Warning,
-                format!("Target #{target} · Behavior evidence #{evaluation}"),
+                format!("Project #{target} · Behavior evidence #{evaluation}"),
             ),
         };
-        Self::new(heading, tone, scope)
+        let mut notice = Self::new(heading, tone, format!("Project #{target}"));
+        notice.record = Some(record);
+        notice
     }
 
     pub(super) fn add(&mut self, label: &'static str, detail: impl Into<String>) {
         let mut detail = detail.into();
-        if let Some((end, _)) = detail.char_indices().nth(1800) {
+        if let Some((end, _)) = detail.char_indices().nth(2400) {
             detail.truncate(end);
-            detail.push('…');
+            detail.push_str("… (truncated)");
         }
         if !detail.is_empty() {
             self.sections.push((label, detail));
+        }
+    }
+
+    pub(super) fn metadata(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.fields
+            .iter()
+            .map(|(label, value)| (*label, value.as_str()))
+            .chain(
+                self.record
+                    .as_deref()
+                    .filter(|_| self.links.is_empty())
+                    .map(|record| ("Saved record", record)),
+            )
+    }
+
+    pub(super) fn reopened(&mut self) {
+        self.heading = match self.tone {
+            Tone::Danger => "Reopened finding · P0 immediate action",
+            Tone::Warning if self.heading.starts_with("P1") => {
+                "Reopened finding · P1 high priority"
+            }
+            _ => "Finding reopened after verified remediation",
+        };
+        if !matches!(self.tone, Tone::Danger) {
+            self.tone = Tone::Warning;
         }
     }
 
@@ -246,18 +325,21 @@ impl Notice {
     }
 
     pub(super) fn plain(&self) -> String {
-        let mut text = self.heading.to_owned();
+        let mut text = String::new();
         if !self.scope.is_empty() {
-            text.push_str(&format!("\n{}", self.scope));
+            text.push_str(&self.scope);
+            text.push('\n');
         }
-        for (label, value) in &self.fields {
-            text.push_str(&format!("\n{label}: {value}"));
-        }
+        text.push_str(self.heading);
         for (label, detail) in &self.sections {
             text.push_str(&format!("\n\n{label}\n{detail}"));
         }
         for (label, url) in &self.links {
             text.push_str(&format!("\n\n{label}\n{url}"));
+        }
+        text.push('\n');
+        for (label, value) in self.metadata() {
+            text.push_str(&format!("\n{label}: {value}"));
         }
         text.push_str(&format!("\n\n{}", self.footer()));
         text
@@ -265,18 +347,12 @@ impl Notice {
 
     pub(super) fn teams(&self) -> Value {
         let mut body = vec![
+            json!({"type": "TextBlock", "text": teams_literal(&self.scope), "weight":"bolder", "wrap": true}),
             json!({
                 "type": "TextBlock", "text": self.heading, "weight": "bolder",
                 "size": "medium", "color": self.tone.teams_color(), "wrap": true
             }),
-            json!({"type": "TextBlock", "text": self.scope, "wrap": true}),
         ];
-        if !self.fields.is_empty() {
-            body.push(
-                json!({"type":"FactSet","facts": self.fields.iter().map(|(title, value)|
-                json!({"title": title, "value": teams_literal(value)})).collect::<Vec<_>>() }),
-            );
-        }
         for (label, detail) in &self.sections {
             body.push(json!({
                 "type": "TextBlock", "text": label, "weight": "bolder", "wrap": true
@@ -284,6 +360,13 @@ impl Notice {
             body.push(json!({
                 "type": "TextBlock", "text": teams_literal(detail), "spacing": "none", "wrap": true
             }));
+        }
+        let facts = self
+            .metadata()
+            .map(|(title, value)| json!({"title": title, "value": teams_literal(value)}))
+            .collect::<Vec<_>>();
+        if !facts.is_empty() {
+            body.push(json!({"type":"FactSet","facts":facts}));
         }
         body.push(json!({
             "type": "TextBlock", "text": self.footer(), "isSubtle": true, "wrap": true

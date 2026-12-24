@@ -22,10 +22,13 @@ allowed_host = "notifications.example.org"
 
 Use `provider = "teams"` for an approved Teams Workflows webhook that accepts
 an Adaptive Card. Specify its actual workflow hostname in `allowed_host`.
-For Slack and Teams, set `dashboard_base_url` on the destination when its
+For Slack, Teams and security email, set `dashboard_base_url` on the destination when its
 audience is approved to receive authenticated record links. Use an HTTPS root
 URL or a loopback HTTP URL for a local test. The dashboard verifies each
 recipient’s access to the linked project.
+Without a dashboard URL, use the project and saved record references in the
+message to locate the evidence after sign-in. Assessment and evidence links
+open the full saved results when the message shows a preview.
 Keep each configured destination ID attached to one logical recipient when
 rotating credentials. The worker accepts HTTPS on port 443, matches the
 configured hostname exactly, and disables redirects.
@@ -195,6 +198,8 @@ from = "ase@example.org"
 to = "triage@example.org"
 username_env = "ASE_SMTP_USERNAME"
 password_env = "ASE_SMTP_PASSWORD"
+# Optional authenticated record links for this recipient
+dashboard_base_url = "https://ase.example.org/"
 ```
 
 The worker loads SMTP credentials from its environment. Use
@@ -205,7 +210,9 @@ that cannot upgrade stops before authentication or message submission.
 [Lettre SMTP TLS modes](https://docs.rs/lettre/0.11.25/lettre/transport/smtp/struct.AsyncSmtpTransport.html)
 
 The same `notify enqueue`, `notify deliver`, and `notify status` commands
-work with email destinations. SMTP 4xx and transport errors retry with
+work with email destinations. The HTML and plain-text bodies use the same
+record scope. Package-level details are available after dashboard sign-in.
+SMTP 4xx and transport errors retry with
 bounded backoff, and definitive SMTP 5xx responses record terminal failure.
 Acceptance by the relay records the delivery as delivered. The saved
 delivery key determines a stable Message-ID across retries. SMTP relay

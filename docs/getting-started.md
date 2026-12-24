@@ -2,7 +2,7 @@
 
 A.S.E. helps you monitor known security problems in software. You do not need to write code to use its dashboard, but the initial installation requires a terminal and access to a computer or server that you administer.
 
-For the accepted engineering candidate on Ubuntu 24.04, follow the [server installation runbook](rebuild/ubuntu-24-04.md).
+For Ubuntu 24.04, follow the [server installation runbook](rebuild/ubuntu-24-04.md).
 
 ## Before you start
 
@@ -17,13 +17,13 @@ the same pass. Failed deliveries can be retried. This interval controls when
 the worker checks for work. There is no fixed wait for a separate backend
 to process the inventory. See [notification setup](rebuild/notifications.md).
 
-Use a disposable development environment for the current release candidate. Signed public V2 packages are not yet published. Obtain a reviewed native candidate from the maintainer and follow the [release verification instructions](rebuild/release.md), or ask a technical administrator to [build from source](rebuild/development-testing.md). Do not install the historical V1 release expecting V2 functionality.
+Obtain the signed V2.0.0 bundle for your platform from [GitHub Releases](https://github.com/infinri/A.S.E/releases/tag/v2.0.0) once published. Obtain the public key and full release commit independently and follow the [release verification instructions](rebuild/release.md). Use the historical V1 installation separately.
 
-Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple silicon, or Windows x64. For a local source build, check the full revision against the reviewed commit before building with the lockfile. For a supplied archive, have your administrator verify the signed manifest and expected commit before extracting it into a new directory only your account can change. A locally built candidate is for evaluation.
+Choose the archive for your computer: Ubuntu x64 or ARM64, macOS Intel or Apple silicon, or Windows x64. For a local source build, check the full revision against the reviewed commit before building with the lockfile. For a supplied archive, have your administrator verify the signed manifest and expected commit before extracting it into a new directory only your account can change. For an existing standalone installation, review [upgrade and rollback](rebuild/release.md#upgrade-and-rollback) before changing the binary or database.
 
 - **Ubuntu and macOS:** Open a terminal in the extracted directory. Run `export PATH="$PWD:$PATH"` to let this terminal find the executable.
 - **Windows:** Use **Extract All** on the verified ZIP. Open PowerShell in the folder containing `ase.exe` and run `$env:Path = "$((Get-Location).Path);$env:Path"`.
-- Run `ase --version`. For this candidate, expect `ase 2.0.0-rc.1`. Repeat the path setup in each new terminal, starting in the executable directory.
+- Run `ase --version`. For this release, expect `ase 2.0.0`. Repeat the path setup in each new terminal, starting in the executable directory.
 
 This guide uses SQLite, a database kept in a local file. A database administrator can instead provision PostgreSQL, MySQL or MariaDB and configure its connection and TLS certificate using [monitoring profiles](rebuild/monitoring.md).
 

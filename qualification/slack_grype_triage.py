@@ -232,7 +232,7 @@ grype_summary = ["security"]
         finally:
             server.shutdown()
     first, local_payload = sorted(first_deliveries, key=lambda payload: "Storefront" not in payload["text"])
-    assert first["blocks"][0]["text"]["text"] == "Vulnerability assessment summary"
+    assert next(block["text"]["text"] for block in first["blocks"] if block["type"] == "header") == "Vulnerability assessment summary"
     sections = [block["text"]["text"] for block in first["blocks"] if block["type"] == "section" and "text" in block]
     assert "*Storefront API (fixture)*" in sections
     assert "*Security findings (matches)*\n8 critical · 1 high" in sections
@@ -240,7 +240,7 @@ grype_summary = ["security"]
     assert "*What needs attention*\n7 critical security advisories across 7 identified software packages." in sections
     assert any(section.startswith("*Recommended action*\nConfirm whether the affected software is used in production")
                for section in sections)
-    assert any("Review critical findings" in section and "View technical report" in section for section in sections)
+    assert any("Review critical findings" in section and "View complete assessment" in section for section in sections)
     for payload in (first, local_payload):
         assert all(detail not in payload["text"] for detail in ("CVE-", "composer.lock", "package-lock.json", "Evaluation #"))
         assert "A.S.E. by Infinri" in payload["text"]
@@ -297,7 +297,7 @@ def verify_links(first, local_payload):
     pages = {}
     for payload in (first, local_payload):
         sections = "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section" and "text" in block)
-        links = re.findall(r"<([^>]+)\|(Review critical findings|View technical report)>", sections)
+        links = re.findall(r"<([^>]+)\|(Review critical findings|View complete assessment)>", sections)
         assert len(links) == 2
         for url, label in links:
             params = {key: value[0] for key, value in parse_qs(urlsplit(url).query).items()}

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use packageurl::PackageUrl;
 
-use super::presentation::{Notice, Tone, grype_url};
+use super::presentation::{Notice, Tone, grype_url, release_label};
 use crate::grype_triage::{Severity, SeverityCounts, Triage};
 use crate::inventory::Applicability;
 use crate::store::advisory::AdvisoryStore;
@@ -61,15 +61,11 @@ fn advisory_label(count: usize) -> &'static str {
 }
 
 pub(super) fn render(notice: &Notice) -> Value {
-    let mut blocks =
-        vec![json!({"type":"header","text":{"type":"plain_text","text":notice.heading}})];
+    let mut blocks = Vec::new();
     if !notice.scope.is_empty() {
         blocks.push(section(format!("*{}*", literal(&notice.scope, 180))));
     }
-    if !notice.fields.is_empty() {
-        blocks.push(json!({"type":"section","fields":notice.fields.iter().map(|(label, value)|
-            json!({"type":"mrkdwn","text":format!("*{label}*\n{}", literal(value, 600)),"verbatim":true})).collect::<Vec<_>>() }));
-    }
+    blocks.push(json!({"type":"header","text":{"type":"plain_text","text":notice.heading}}));
     for (label, detail) in &notice.sections {
         if *label == "Recommended action"
             && (!notice.fields.is_empty() || notice.sections.len() > 1)
@@ -78,7 +74,7 @@ pub(super) fn render(notice: &Notice) -> Value {
         }
         let text = detail
             .lines()
-            .map(|line| literal(line, 1800))
+            .map(|line| literal(line, 2420))
             .collect::<Vec<_>>()
             .join("\n");
         blocks.push(section(format!("*{label}*\n{text}")));
@@ -92,6 +88,13 @@ pub(super) fn render(notice: &Notice) -> Value {
                 .collect::<Vec<_>>()
                 .join(" · "),
         ));
+    }
+    let fields = notice.metadata().map(|(label, value)| {
+        json!({"type":"mrkdwn","text":format!("*{label}*\n{}", literal(value, 600)),"verbatim":true})
+    }).collect::<Vec<_>>();
+    if !fields.is_empty() {
+        blocks.push(json!({"type":"divider"}));
+        blocks.push(json!({"type":"section","fields":fields}));
     }
     let footer = notice.footer();
     blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":footer}]}));
@@ -134,7 +137,6 @@ pub(super) async fn other_notice(
     {
         notice.scope = literal(&crate::grype_triage::project_name(&project.name), 180);
     }
-    notice.outcome(kind);
     let occurrence = match kind {
         NotificationKind::Advisory => {
             if let Some(saved) = &saved {
@@ -147,12 +149,26 @@ pub(super) async fn other_notice(
             } else if let Some(report) = &report {
                 osv_results(&mut notice, report, lease.urgent_priority, changes);
             } else {
-                notice.add(
+                if lease.urgent_priority.is_some() {
+                    notice.heading = "Priority alert needs evidence review";
+                    notice.tone = Tone::Information;
+                } else {
+                    notice.heading = "Assessment evidence unavailable";
+                    notice.tone = Tone::Warning;
+                }
+                notice.fields.push((
                     "Assessment coverage",
-                    "Saved coverage details are unavailable.",
-                );
+                    "Saved coverage details are unavailable.".to_owned(),
+                ));
             }
             if let Some(changes) = changes {
+                if (notice.heading != "Priority alert needs evidence review")
+                    && changes
+                        .iter()
+                        .any(|change| change.reasons.contains(&Reason::Reopened))
+                {
+                    notice.reopened();
+                }
                 let change = if !grype && let Some(report) = &report {
                     osv_change(store, lease, changes, report).await.ok()
                 } else {
@@ -181,19 +197,29 @@ pub(super) async fn other_notice(
             ));
             if include_findings {
                 let fixes: Vec<String> = serde_json::from_slice(&proof.fixed_purls)?;
-                notice.fields.extend([
-                    ("Advisory", literal(&proof.advisory, 128)),
-                    ("Previously affected", literal(&proof.purl, 170)),
-                    (
-                        "Verified fixed release",
-                        fixes
-                            .iter()
-                            .take(3)
-                            .map(|purl| literal(purl, 170))
-                            .collect::<Vec<_>>()
-                            .join(" · "),
+                notice.add(
+                    "Previously affected",
+                    format!(
+                        "{} · {}",
+                        literal(&release_label(&proof.purl), 170),
+                        literal(&proof.advisory, 128)
                     ),
-                ]);
+                );
+                notice.add(
+                    "Verified fixed release",
+                    fixes
+                        .iter()
+                        .take(3)
+                        .map(|purl| literal(&release_label(purl), 170))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+                if fixes.len() > 3 {
+                    notice.add(
+                        "Results preview",
+                        format!("Showing 3 of {} verified releases.", fixes.len()),
+                    );
+                }
             }
             Some(proof.occurrence)
         }
@@ -207,8 +233,11 @@ pub(super) async fn other_notice(
                     "openssf_package_analysis" => "OpenSSF Package Analysis",
                     _ => "Provider unavailable",
                 };
+                notice.add(
+                    "Package under review",
+                    literal(&release_label(&package), 170),
+                );
                 notice.fields.extend([
-                    ("Package", literal(&package, 170)),
                     ("Review provider", provider.to_owned()),
                     (
                         "Production exposure",
@@ -221,12 +250,18 @@ pub(super) async fn other_notice(
                     .into_iter()
                     .flatten()
                     .filter_map(|signal| signal["rule"].as_str())
-                    .take(3)
+                    .take(4)
                     .map(|rule| literal(rule, 96))
                     .collect::<Vec<_>>();
                 if !signals.is_empty() {
                     notice.heading = "Suspicious package behavior reported";
-                    notice.add("Reported behavior rules", signals.join(" · "));
+                    notice.add(
+                        "Reported behavior rules",
+                        signals[..signals.len().min(3)].join(" · "),
+                    );
+                    if signals.len() > 3 {
+                        notice.add("Results preview", "Showing 3 rules. The saved evidence contains additional reported rules.");
+                    }
                 } else if let Some(phases) = report["phases"].as_object() {
                     let observations = ["install", "import", "execute"]
                         .into_iter()
@@ -256,6 +291,7 @@ pub(super) async fn other_notice(
             None
         }
     };
+    notice.outcome(kind);
     if let Some(base) = base {
         notice.link_record(base, lease, kind, grype, occurrence);
     }
@@ -274,9 +310,17 @@ fn grype_results(notice: &mut Notice, report: &Value) {
         }
     }
     if report["inventory_components"].as_u64().is_none() {
-        notice.add(
+        notice.heading = "Assessment coverage unavailable";
+        notice.tone = Tone::Warning;
+        notice.fields.push((
             "Assessment coverage",
-            "The saved assessment does not report a submitted-component count.",
+            "The saved assessment does not report a submitted-component count.".to_owned(),
+        ));
+    } else if report["inventory_components"] == 0 {
+        notice.heading = "Assessment has no covered inventory";
+        notice.tone = Tone::Warning;
+        notice.assessment_followup = Some(
+            "Review the submitted inventory and rerun the assessment with eligible components.",
         );
     }
 }
@@ -296,6 +340,17 @@ fn osv_results(
         (Some(_), Some("partial")) => "Partial",
         _ => "Unknown",
     };
+    if priority.is_none() {
+        match status {
+            "No package selectors assessed" => notice.heading = "Assessment has zero coverage",
+            "Partial" => notice.heading = "Security assessment with partial coverage",
+            "Unknown" => notice.heading = "Assessment coverage unavailable",
+            _ => {}
+        }
+        if status != "Complete for the recorded provider scope" {
+            notice.tone = Tone::Warning;
+        }
+    }
     notice.assessment_followup = match (queries, matches, coverage["status"].as_str()) {
         (Some(0), _, _) => Some(
             "Review package eligibility and rerun the assessment with supported versioned selectors.",
@@ -327,10 +382,13 @@ fn osv_results(
         }
     }
     notice.fields.push(("Assessment coverage", result));
-    if priority.is_some() && (queries.is_none_or(|count| count == 0) || matches == Some(0)) {
+    if priority.is_some()
+        && (queries.is_none_or(|count| count == 0) || matches.is_none_or(|count| count == 0))
+    {
         notice.heading = "Priority alert needs evidence review";
         notice.tone = Tone::Information;
         notice.add("Saved priority", "This assessment does not establish the coverage or matches needed to explain the queued priority.");
+        return;
     }
     if queries.is_some_and(|count| count > 0)
         && let Some(matches) = matches
@@ -348,10 +406,11 @@ fn osv_results(
         }
     }
     if coverage["status"] == "partial" && queries.is_some_and(|count| count > 0) {
-        notice.add(
+        notice.fields.push((
             "Assessment limitations",
-            "Results cover the assessed selectors. Skipped or excluded packages still need review.",
-        );
+            "Results cover the assessed selectors. Skipped or excluded packages still need review."
+                .to_owned(),
+        ));
     }
     if let Some(applicability) = report["dependency_applicability"].as_object() {
         let production = applicability
@@ -618,11 +677,21 @@ pub(super) async fn grype_notice(
         tone,
         literal(&triage.project, 180),
     );
+    notice.record = Some(format!(
+        "Project #{} · Assessment #{}",
+        triage.target, triage.evaluation
+    ));
+    if triage.components == 0 {
+        notice.heading = "Assessment has no covered inventory";
+        notice.tone = Tone::Warning;
+    }
     notice.assessment_provenance(crate::grype::NAME, triage.evaluated_at);
     let findings = if has_matches {
         counts_text
     } else if scope[2] > 0 {
         "Grype recorded matches in test fixture data.".to_owned()
+    } else if triage.components == 0 {
+        "Grype recorded zero submitted inventory components.".to_owned()
     } else {
         "No vulnerability matches within this assessment scope.".to_owned()
     };
@@ -647,7 +716,7 @@ pub(super) async fn grype_notice(
             triage.ignored_matches
         ));
     }
-    notice.add("Assessment scope", coverage);
+    notice.fields.push(("Assessment scope", coverage));
     if has_matches || scope[2] > 0 {
         let applicability = [
             "production",
@@ -661,10 +730,10 @@ pub(super) async fn grype_notice(
         .map(|(label, count)| format!("{count} {label}"))
         .collect::<Vec<_>>()
         .join(" · ");
-        notice.add(
+        notice.fields.push((
             "Evidence by dependency use",
-            format!("{applicability}\nProduction exposure requires deployment evidence."),
-        );
+            format!("{applicability} · Production exposure requires deployment evidence."),
+        ));
     }
 
     let mut change = assessment_change(store, triage).await;
@@ -684,6 +753,9 @@ pub(super) async fn grype_notice(
         if !material.is_empty() {
             change.push('\n');
             change.push_str(&super::change_text(&material));
+        }
+        if material.contains_key(&Reason::Reopened) {
+            notice.reopened();
         }
     }
     notice.add("What changed", change);
@@ -714,6 +786,7 @@ pub(super) async fn grype_notice(
         notice.add("What needs attention", attention);
     }
 
+    let mut preview_finding = None;
     if include_findings {
         let changed: BTreeSet<_> = changes
             .into_iter()
@@ -734,29 +807,59 @@ pub(super) async fn grype_notice(
                         .as_deref()
                         .is_some_and(|purl| selectors.contains(&(row.advisory.as_str(), purl)))
             })
-            .take(3)
-            .map(|row| {
-                let fix = if row.provider_conflict.is_some() {
-                    "conflicting provider evidence"
-                } else {
-                    row.fixed_version.as_deref().unwrap_or("unknown")
-                };
+            .take(4)
+            .collect::<Vec<_>>();
+        preview_finding = sample.first().map(|row| row.id);
+        let start = notice.sections.len();
+        for row in sample.iter().take(3) {
+            let software = row.purl.as_deref().map(release_label).unwrap_or_else(|| {
                 format!(
-                    "{} · {} {}\n{} · Publisher-reported fix: {}",
-                    literal(&row.advisory, 128),
-                    literal(&row.package, 105),
-                    literal(&row.installed_version, 75),
-                    row.severity.label(),
-                    literal(fix, 75)
+                    "{} {} ({})",
+                    row.package, row.installed_version, row.ecosystem
                 )
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        notice.add("Affected software and advisories", sample);
+            });
+            let mut detail = format!(
+                "{} · {}\nSeverity: {}",
+                literal(&software, 220),
+                literal(&row.advisory, 128),
+                row.severity.label()
+            );
+            if let Some(priority) = &row.priority {
+                let label = match priority {
+                    crate::priority::Priority::P0 => "P0",
+                    crate::priority::Priority::P1 => "P1",
+                    crate::priority::Priority::BelowThreshold => "Below notification threshold",
+                    crate::priority::Priority::Undetermined => "Undetermined",
+                };
+                detail.push_str(&format!("\nAction priority: {label}"));
+            }
+            if row.provider_conflict.is_some() {
+                detail.push_str(&format!(
+                    "\n{}",
+                    crate::correlation::REVIEW_PROVIDER_CONFLICT
+                ));
+            } else {
+                detail.push_str(&format!(
+                    "\nPublisher-reported fix: {}",
+                    literal(row.fixed_version.as_deref().unwrap_or("Unknown"), 75)
+                ));
+            }
+            notice.add("Affected software", detail);
+        }
+        if sample.len() > 3 {
+            notice.add(
+                "Results preview",
+                "Showing 3 findings. The saved assessment contains additional results.",
+            );
+        }
+        let added = notice.sections.len() - start;
+        notice.sections.rotate_right(added);
     }
 
     if has_matches {
-        let action = if actionable().any(|row| row.provider_conflict.is_some()) {
+        let action = if notice.heading.starts_with("Finding reopened") {
+            "Check what changed in the deployment, restore the verified fix where applicable, and verify it again."
+        } else if actionable().any(|row| row.provider_conflict.is_some()) {
             crate::correlation::REVIEW_PROVIDER_CONFLICT
         } else if scope[0] == 0 && scope[3] > 0 {
             "Confirm whether the affected software is used in production and have your technology team review applicable updates."
@@ -768,6 +871,11 @@ pub(super) async fn grype_notice(
             "Ask your developer or technology provider to review the findings and apply applicable updates."
         };
         notice.add("Recommended action", action);
+    } else if triage.components == 0 {
+        notice.add(
+            "Recommended action",
+            "Review the submitted inventory and rerun the assessment with eligible components.",
+        );
     } else {
         notice.add("Recommended action", "Continue scheduled assessments and review the submitted inventory when software changes.");
     }
@@ -779,9 +887,15 @@ pub(super) async fn grype_notice(
             ));
         }
         notice.links.push((
-            "View technical report",
+            "View complete assessment",
             grype_url(base, triage.target, triage.evaluation, false),
         ));
+        if let Some(finding) = preview_finding {
+            let mut url = grype_url(base, triage.target, triage.evaluation, false);
+            url.query_pairs_mut()
+                .append_pair("finding", &finding.to_string());
+            notice.links.push(("Open first listed finding", url));
+        }
     }
     notice
 }

@@ -1,10 +1,12 @@
 """Qualify the advisory decision pipeline using external dependency metadata and local HTTPS feeds."""
 
 import argparse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
@@ -267,17 +269,42 @@ p1 = ["conflict"]
             (root / (mode + ".json")).write_text(json.dumps({"attempts": due, "lifecycle": preserved}, indent=2))
             run("schedule", "pause", "--target", target)
 
-        if grype_args:
+        if grype_args or check_notifications:
             mode = "I8"
             target, observation = new_app(mode, REGEX_PURL)
             osv_scan = scan(target)
             evaluation = assess(target)
             report = evidence(osv_scan, evaluation, observation)
-            grype = run("scan", "--target", target, "--provider", "grype", "--trusted-provider-data", *grype_args)
+            if grype_args:
+                grype = run("scan", "--target", target, "--provider", "grype", "--trusted-provider-data", *grype_args)
+                grype_scan = grype["scan_id"]
+            else:
+                receipt = {
+                    "status": "provider_report", "provider_report": {
+                        "provider": "grype", "provider_version": "fixture",
+                        "database": {"schema_version": "6", "built": datetime.now(timezone.utc).isoformat()},
+                        "coverage": {"inventory_components": 1, "provider_matches": 1, "provider_ignored_matches": 0},
+                        "findings": [{
+                            "vulnerability": {"id": "GHSA-m5pq-gvj9-9vr8", "namespace": "github:language:rust", "severity": "High",
+                                              "fix": {"state": "fixed", "versions": ["1.5.5"]}},
+                            "artifact": {"name": "regex", "type": "rust-crate", "version": "1.5.4", "purl": REGEX_PURL},
+                            "match_types": ["exact-direct-match"],
+                            "direct_package_name": "regex",
+                        }],
+                    },
+                }
+                with sqlite3.connect(root / "fixture.db") as database:
+                    snapshot, = database.execute("SELECT snapshot_id FROM inventory_observations WHERE id=?",
+                                                 (observation,)).fetchone()
+                    grype_scan = database.execute(
+                        "INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(?,?,'grype',?)",
+                        (snapshot, observation, json.dumps(receipt).encode())
+                    ).lastrowid
             correlation = run("correlate", "--target", target)
             assert correlation["observation_id"] == observation
             assert correlation["scans"]["osv"]["scan_id"] == osv_scan["scan_id"]
-            assert correlation["scans"]["grype"]["scan_id"] == grype["scan_id"]
+            assert correlation["scans"]["grype"]["scan_id"] == grype_scan
+            assert correlation["comparison"] and correlation["comparison"].get("differences"), correlation
             discrepancy, = correlation["comparison"]["differences"]
             assert discrepancy["field"] == "published_fixed_versions"
             assert discrepancy["purl"] == REGEX_PURL
@@ -318,6 +345,9 @@ p1 = ["conflict"]
                 slack_message, = slack
                 assert plan["action"] in slack_message["text"]
                 assert "Verified fixed version: 1.5.5" not in slack_message["text"]
+                assert "Publisher-reported fix: 1.5.5" not in slack_message["text"]
+                assert "Saved record" in slack_message["text"]
+                assert not any("<https://" in block.get("text", {}).get("text", "") for block in slack_message["blocks"])
                 (root / "I8-slack.json").write_text(json.dumps(slack_message, indent=2) + "\n")
 
         for mode, context, scope, want_scope in (

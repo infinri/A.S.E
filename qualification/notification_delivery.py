@@ -375,6 +375,12 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
         remediation = proof["id"]
         if capture and not previous_branding:
             profile.write_text(profile.read_text().replace('include_findings=false', 'include_findings=true', 1))
+        if capture and not previous_branding and not legacy:
+            plain = next(part for part in received["email"][0].walk() if part.get_content_type() == "text/plain")
+            text = plain.get_payload(decode=True).decode()
+            assert "Saved record" in text and f"Assessment #{evaluation}" in text and base not in text
+            profile.write_text(profile.read_text().replace('provider = "email"\n',
+                                                          f'provider = "email"\ndashboard_base_url="{base}"\n', 1))
         confirmation = timed_delivery("remediation_delivery", *deliver)["attempts"]
         assert len(confirmation) == 4 and all(row["kind"] == "verified_remediation"
                                               and row["status"] == "delivered" for row in confirmation)
@@ -400,8 +406,13 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                        (advisory, "PREVIOUSLY-PUBLISHED", "NEWLY-PUBLISHED", "pkg:npm", "pkg:deb", "Evaluation #"))
         if capture and not previous_branding and not legacy:
             assert all(value in messages[-1]["text"] for value in
-                       (advisory, affected_purl.split("?")[0], fixed_purl.split("?")[0], f"Grype scan #{fixed_scan}")), messages[-1]["text"]
-        assert "/fixture-deb@2.0.0" in json.dumps(received["teams"][-1][1])
+                       (advisory, "fixture-deb 1.0.0", "fixture-deb 2.0.0", f"Grype scan #{fixed_scan}")), messages[-1]["text"]
+            plain = next(part for part in received["email"][-1].walk() if part.get_content_type() == "text/plain")
+            assert links[-1] in plain.get_payload(decode=True).decode()
+        else:
+            assert "/fixture-deb@2.0.0" in json.dumps(received["teams"][-1][1])
+        if capture and not previous_branding and not legacy:
+            assert "fixture-deb 2.0.0" in json.dumps(received["teams"][-1][1])
         assert "remediation" in str(received["email"][-1]["Subject"]).lower()
         assert received["email"][-1]["Message-ID"] != received["email"][0]["Message-ID"]
         if not legacy:
@@ -420,6 +431,11 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                 digest = json.loads((capture / f"{event}-slack.json").read_text())
                 links.append(next(slack_links(digest)))
                 browser_targets.append("Assessment overview")
+            if not legacy and not previous_branding:
+                grype = json.loads((capture / "grype-first-slack.json").read_text())
+                _, complete, exact = slack_links(grype)
+                links.extend((complete, exact))
+                browser_targets.extend(("80 recorded matches", "CVE-2099-10000"))
         if outputs:
             from slack_grype_triage import render
             from playwright.sync_api import expect, sync_playwright
@@ -462,7 +478,7 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                         for index, (url, heading) in enumerate(zip(links, browser_targets), 1):
                             started = time.perf_counter()
                             page.goto(url)
-                            expect(page.get_by_text(heading, exact=True).first).to_be_visible()
+                            expect(page.get_by_text(heading, exact=heading != "80 recorded matches").first).to_be_visible()
                             if index == 2:
                                 if legacy or previous_branding:
                                     expect(page.get_by_text(fixed_purl, exact=True)).to_be_visible()
@@ -473,6 +489,10 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                                     assert record["id"] == remediation and record["fixed_purls"] == [fixed_purl], record
                             timings[f"dashboard_link_{index}_visible_ms"] = (time.perf_counter() - started) * 1000
                             page.screenshot(path=outputs / f"dashboard-{index}.png", full_page=True)
+                            page.set_viewport_size({"width": 390, "height": 844})
+                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                            page.screenshot(path=outputs / f"dashboard-{index}-mobile.png", full_page=True)
+                            page.set_viewport_size({"width": 1280, "height": 900})
                         page.goto((outputs / "slack-triage.html").as_uri())
                         page.screenshot(path=outputs / "slack-alerts.png", full_page=True)
                         browser.close()
@@ -618,6 +638,16 @@ def extended_captures(root, output, received, hosts, run, timed_delivery, legacy
         if not legacy:
             html = verify_branded_email(received["email"][-1])
             assert "#reset=" not in html
+        if not legacy and not previous_branding:
+            slack = received["slack"][-1][1]
+            assert len(slack["blocks"]) <= 50
+            assert [block["type"] for block in slack["blocks"][:2]] == ["section", "header"]
+            for block in slack["blocks"]:
+                if block["type"] == "section":
+                    assert len(block.get("text", {}).get("text", "")) <= 3000
+                    assert len(block.get("fields", [])) <= 10
+                    assert all(len(field["text"]) <= 2000 for field in block.get("fields", []))
+            assert len(received["email"][-1].as_bytes()) < 24000
         capture_deliveries(output, event, received)
         return received["webhook"][-1][1]
 
@@ -649,7 +679,9 @@ def extended_captures(root, output, received, hosts, run, timed_delivery, legacy
             if event == "no-findings":
                 assert "No advisory matches within the recorded assessment scope" in text, text
             else:
-                assert f"pkg:npm/{name}@1.0.0" in text and "Publisher-reported fix: 2.0.0" in text, text
+                assert f"{name} 1.0.0 (npm)" in text and "Publisher-reported fix: 2.0.0" in text, text
+                assert "EPSS probability (0–1): 0.95" in text, text
+                assert text.index(f"{name} 1.0.0") < text.index("Assessment coverage"), text
                 assert "1 package selector assessed" in text and "1 recorded package-advisory match" in text, text
                 assert ("Known Exploited Vulnerabilities" if event == "p0" else "High severity with a high EPSS probability") in text, text
                 assert ("Partial" if event == "p1" else "Complete for the recorded provider scope") in text, text
@@ -681,13 +713,16 @@ def extended_captures(root, output, received, hosts, run, timed_delivery, legacy
                             for i, item in enumerate(packages)]
                 for row in findings:
                     row["match_types"] = ["exact-direct-match"]
+                if not legacy and not previous_branding:
+                    findings[-2]["vulnerability"]["severity"] = "High"
+                    findings[-1]["vulnerability"]["severity"] = "Medium"
                 if event == "grype-comparable":
                     findings[0]["vulnerability"]["fix"] = {"state": "fixed", "versions": ["2.0.0"]}
                 result = {"status": "provider_report", "provider_report": {"provider": provider,
                           "provider_version": "fixture", "database": {"schema_version": "6", "built": "2026-01-01T00:00:00Z"},
                           "coverage": {"inventory_components": len(packages), "provider_matches": len(findings),
                                        "provider_ignored_matches": 0}, "findings": findings}}
-                evaluation_report = {}
+                evaluation_report = {"inventory_components": len(packages), "provider_matches": len(findings)}
                 reason = "fix_available" if event == "grype-comparable" else "discovered"
                 changes = [{"advisory": row["vulnerability"]["id"], "purl": row["artifact"]["purl"], "reasons": [reason]}
                            for row in (findings[:1] if event == "grype-comparable" else findings)]
@@ -740,7 +775,8 @@ def extended_captures(root, output, received, hosts, run, timed_delivery, legacy
                 "coverage-zero-legacy": ("No package selectors assessed",),
                 "legacy-priority-conflict": ("Priority alert needs evidence review", "No package selectors assessed"),
                 "coverage-unavailable": ("Assessment coverage", "Unknown"),
-                "grype-first": ("Vulnerability assessment summary", "First comparable assessment", "80 critical"),
+                "grype-first": ("Vulnerability assessment summary", "First comparable assessment",
+                                "78 critical · 1 high · 1 medium", "Showing 3 findings"),
                 "grype-comparable": ("Compared with the previous assessment", "new fix available"),
             }[event]
             assert all(phrase in text for phrase in expected), (event, text)

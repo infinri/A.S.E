@@ -31,6 +31,10 @@ pub(super) struct FindingContext {
     severity: String,
     #[serde(skip)]
     applicability: &'static str,
+    #[serde(skip)]
+    software: String,
+    #[serde(skip)]
+    epss: Option<f64>,
 }
 
 // One bounded sample per delivery run. Never cache errors or rendered provider payloads.
@@ -176,8 +180,10 @@ async fn findings_context(
             let provider_conflict = comparison.as_ref().and_then(|report| {
                 crate::correlation::finding_conflict(report, &provider, purl, id)
             });
-            let decision = osv_advisories
-                .get(id)
+            let advisory = osv_advisories.get(id);
+            let assessment =
+                advisory.and_then(|entry| crate::priority::saved_assessment(entry, purl));
+            let decision = advisory
                 .and_then(|entry| crate::priority::saved_decision(entry, purl, dependency_scope))
                 .map(|mut decision| {
                     decision.reason = plain(&decision.reason);
@@ -203,9 +209,7 @@ async fn findings_context(
                 severity: severity
                     .map(plain)
                     .or_else(|| {
-                        osv_advisories
-                            .get(id)
-                            .and_then(|entry| crate::priority::saved_assessment(entry, purl))
+                        assessment
                             .and_then(|assessment| assessment["cvss"].as_f64())
                             .filter(|score| (0.0..=10.0).contains(score))
                             .map(|score| format!("CVSS {score:.1}"))
@@ -217,6 +221,10 @@ async fn findings_context(
                     Some("inactive_test_data") => "Test fixture data",
                     _ => "Production exposure unverified",
                 },
+                software: plain(&super::presentation::software_label(parsed)),
+                epss: assessment
+                    .and_then(|assessment| assessment["epss"].as_f64())
+                    .filter(|score| (0.0..=1.0).contains(score)),
             })
         };
     if let Some(report) = &grype {
@@ -295,26 +303,50 @@ fn plain(value: &str) -> String {
         .collect()
 }
 
-pub(super) fn finding_text(findings: &[FindingContext]) -> String {
-    let mut text = String::new();
-    for finding in findings.iter().take(3) {
-        let fix = finding.published_fix.as_deref().unwrap_or("unknown");
-        text.push_str(&format!(
-            "\n{} · {}\n{} · {} · Publisher-reported fix: {}",
-            finding.advisory, finding.package, finding.severity, finding.applicability, fix
-        ));
+pub(super) fn add_findings(notice: &mut super::Notice, findings: &[FindingContext]) {
+    let start = notice.sections.len();
+    let mut findings_by_priority = findings.iter().collect::<Vec<_>>();
+    findings_by_priority.sort_by_key(|finding| {
+        finding
+            .decision
+            .as_ref()
+            .map_or("z", |decision| decision.priority.as_str())
+    });
+    for finding in findings_by_priority.into_iter().take(3) {
+        let mut text = format!(
+            "{} · {}\nSeverity: {}",
+            finding.software, finding.advisory, finding.severity
+        );
+        if let Some(decision) = &finding.decision {
+            text.push_str(&format!(
+                "\nAction priority: {} · {}",
+                decision.priority.to_ascii_uppercase(),
+                decision.reason,
+            ));
+        }
+        if let Some(epss) = finding.epss {
+            text.push_str(&format!("\nEPSS probability (0–1): {epss}"));
+        }
+        if finding.provider_conflict.is_some() {
+            text.push_str(&format!(
+                "\n{}",
+                crate::correlation::REVIEW_PROVIDER_CONFLICT
+            ));
+        } else if let Some(fix) = &finding.published_fix {
+            text.push_str(&format!("\nPublisher-reported fix: {fix}"));
+        } else {
+            text.push_str("\nPublisher-reported fix: Unknown");
+        }
+        text.push_str(&format!("\n{}", finding.applicability));
         if finding.applicability == "Production exposure unverified"
             && let Some(scope) = finding.dependency_scope.label()
         {
             text.push_str(&format!(" · {scope}"));
         }
         if let Some(decision) = &finding.decision {
-            text.push_str(&format!(
-                "\n{} · {} · {}",
-                decision.priority.to_ascii_uppercase(),
-                decision.action,
-                decision.reason,
-            ));
+            if finding.provider_conflict.is_none() {
+                text.push_str(&format!("\n{}", decision.action));
+            }
             if let Some(rule) = &decision.matched_rule {
                 text.push_str(&format!(" · Rule: {rule}"));
             }
@@ -334,14 +366,16 @@ pub(super) fn finding_text(findings: &[FindingContext]) -> String {
                 text.push_str(&format!("\n{conflict}"));
             }
         }
-        if finding.provider_conflict.is_some() && finding.decision.is_none() {
-            text.push_str(&format!(
-                "\n{}",
-                crate::correlation::REVIEW_PROVIDER_CONFLICT
-            ));
-        }
+        notice.add("Affected software", text);
     }
-    text.trim_start().to_owned()
+    if findings.len() > 3 {
+        notice.add(
+            "Results preview",
+            "Showing 3 findings. The saved assessment contains additional results.",
+        );
+    }
+    let added = notice.sections.len() - start;
+    notice.sections.rotate_right(added);
 }
 
 #[cfg(test)]
