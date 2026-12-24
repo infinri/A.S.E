@@ -23,7 +23,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 
-def qualify_recovery(binary, root, profile, env, received, delivered, legacy):
+def qualify_recovery(binary, root, profile, env, received, delivered, legacy, capture):
     recipient = "operator@example.test"
     password = secrets.token_urlsafe(24)
     env = env | {"ASE_BROWSER_AUTH_DB": str(root / "auth.db")}
@@ -63,6 +63,8 @@ def qualify_recovery(binary, root, profile, env, received, delivered, legacy):
             if not legacy:
                 html = verify_branded_email(message)
                 assert re.search(re.escape(origin) + r"/#reset=[a-f0-9]{64}", html), "recovery link missing in HTML"
+            if capture:
+                capture_email(capture, "password-recovery", message, redact_recovery=True)
         finally:
             dashboard.terminate()
             dashboard.wait(timeout=5)
@@ -202,7 +204,7 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
             relay.socket = tls.wrap_socket(relay.socket, server_side=True)
             Thread(target=relay.serve_forever, daemon=True).start()
             try:
-                qualify_recovery(binary, root, profile, env, received["email"], recovery_delivered, legacy)
+                qualify_recovery(binary, root, profile, env, received["email"], recovery_delivered, legacy, capture)
             finally:
                 relay.shutdown()
         return
@@ -336,6 +338,20 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
             assert "fixture" in payload["text"]
             assert all(secret not in payload["text"] for secret in
                        ("FIXTURE-1", "PREVIOUSLY-PUBLISHED", "NEWLY-PUBLISHED", "pkg:npm", "Scan #", "Evaluation #"))
+        assert "pkg:npm/fixture@2.0.0" in json.dumps(received["teams"][-1][1])
+        assert "remediation" in str(received["email"][-1]["Subject"]).lower()
+        assert received["email"][-1]["Message-ID"] != received["email"][0]["Message-ID"]
+        if not legacy:
+            for message in received["email"]:
+                assert "A.S.E. by Infinri" in str(message["Subject"])
+                assert "#reset=" not in verify_branded_email(message)
+        if capture:
+            capture_deliveries(capture, "assessment", received, index=0)
+            capture_deliveries(capture, "remediation", received)
+            extended_captures(root, capture, received, hosts, run, timed_delivery, legacy)
+            behavior = json.loads((capture / "behavior-slack.json").read_text())
+            links.append(next(slack_links(behavior)))
+            browser_targets.append("pkg:pypi/ase-fixture@1.2.3")
         if outputs:
             from slack_grype_triage import render
             from playwright.sync_api import expect, sync_playwright
@@ -379,26 +395,16 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                             started = time.perf_counter()
                             page.goto(url)
                             expect(page.get_by_text(heading, exact=True).first).to_be_visible()
+                            if index == 2:
+                                expect(page.get_by_text("pkg:npm/fixture@2.0.0", exact=True)).to_be_visible()
                             timings[f"dashboard_link_{index}_visible_ms"] = (time.perf_counter() - started) * 1000
                             page.screenshot(path=outputs / f"dashboard-{index}.png", full_page=True)
-                        expect(page.get_by_text("pkg:npm/fixture@2.0.0", exact=True)).to_be_visible()
                         page.goto((outputs / "slack-triage.html").as_uri())
                         page.screenshot(path=outputs / "slack-alerts.png", full_page=True)
                         browser.close()
                 finally:
                     dashboard.terminate()
                     dashboard.wait(timeout=15)
-        assert "pkg:npm/fixture@2.0.0" in json.dumps(received["teams"][-1][1])
-        assert "remediation" in str(received["email"][-1]["Subject"]).lower()
-        assert received["email"][-1]["Message-ID"] != received["email"][0]["Message-ID"]
-        if not legacy:
-            for message in received["email"]:
-                assert "A.S.E. by Infinri" in str(message["Subject"])
-                assert "#reset=" not in verify_branded_email(message)
-        if capture:
-            capture_deliveries(capture, "assessment", received, index=0)
-            capture_deliveries(capture, "remediation", received)
-            extended_captures(root, capture, received, hosts, run, timed_delivery, legacy)
         if foreground_outage:
             outage = str(run("evaluate", "--target", "1", "--allow-advisory-lookup")["evaluation_id"])
             run("notify", "enqueue", "--evaluation", outage, "--destination", "webhook")
@@ -469,14 +475,23 @@ def capture_deliveries(output, event, received, index=-1):
     for channel in ("slack", "teams", "webhook"):
         payload = received[channel][index][1]
         (output / f"{event}-{channel}.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
-    message = message_from_bytes(received["email"][index].as_bytes(), policy=policy.default)
+    capture_email(output, event, received["email"][index])
+
+
+def capture_email(output, event, received, redact_recovery=False):
+    message = message_from_bytes(received.as_bytes(), policy=policy.default)
     for header in ("Message-ID", "Date"):
         del message[header]
-    (output / f"{event}-email.eml").write_bytes(message.as_bytes())
+    output.mkdir(parents=True, exist_ok=True)
     for part in message.walk():
         extension = {"text/plain": "txt", "text/html": "html"}.get(part.get_content_type())
         if extension:
-            (output / f"{event}-email.{extension}").write_text(part.get_content())
+            content = part.get_content()
+            if redact_recovery:
+                content = re.sub(r"#reset=[a-f0-9]{64}", "#reset=REDACTED", content)
+                part.set_content(content, subtype=part.get_content_subtype())
+            (output / f"{event}-email.{extension}").write_text(content)
+    (output / f"{event}-email.eml").write_bytes(message.as_bytes())
 
 
 def verify_branded_email(message):

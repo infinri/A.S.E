@@ -1,0 +1,312 @@
+{
+  "assessment": {
+    "before": {
+      "evaluation_id": 2,
+      "schema_version": 1,
+      "target_id": 1,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 2,
+      "schema_version": 1,
+      "target_id": 1,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "behavior": {
+    "before": {
+      "evidence_id": 1,
+      "maliciousness": "unconfirmed",
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 7,
+      "type": "ase.package_behavior.review"
+    },
+    "after": {
+      "evidence_id": 1,
+      "maliciousness": "unconfirmed",
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 7,
+      "type": "ase.package_behavior.review"
+    }
+  },
+  "coverage-unavailable": {
+    "before": {
+      "evaluation_id": 6,
+      "schema_version": 1,
+      "target_id": 5,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 6,
+      "schema_version": 1,
+      "target_id": 5,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "grype-comparable": {
+    "before": {
+      "evaluation_id": 8,
+      "finding_changes": {
+        "fix_available": 1
+      },
+      "schema_version": 1,
+      "target_id": 6,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 8,
+      "finding_changes": {
+        "fix_available": 1
+      },
+      "schema_version": 1,
+      "target_id": 6,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "grype-first": {
+    "before": {
+      "evaluation_id": 7,
+      "finding_changes": {
+        "discovered": 80
+      },
+      "schema_version": 1,
+      "target_id": 6,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 7,
+      "finding_changes": {
+        "discovered": 80
+      },
+      "schema_version": 1,
+      "target_id": 6,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "p0": {
+    "before": {
+      "evaluation_id": 3,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-P0",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-P0",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p0",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "listed in CISA KEV"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P0",
+      "schema_version": 1,
+      "target_id": 2,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 3,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-P0",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-P0",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p0",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "listed in CISA KEV"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P0",
+      "schema_version": 1,
+      "target_id": 2,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "p1": {
+    "before": {
+      "evaluation_id": 4,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-P1",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-P1",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 3,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 4,
+      "finding_changes": {
+        "discovered": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-P1",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-P1",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 3,
+      "type": "ase.evaluation.saved"
+    }
+  },
+  "remediation": {
+    "before": {
+      "advisory": "FIXTURE-1",
+      "affected_purl": "pkg:npm/fixture@1.0.0",
+      "evaluation_id": 2,
+      "fixed_purls": [
+        "pkg:npm/fixture@2.0.0"
+      ],
+      "remediation_id": 1,
+      "schema_version": 1,
+      "target_id": 1,
+      "type": "ase.remediation.verified"
+    },
+    "after": {
+      "advisory": "FIXTURE-1",
+      "affected_purl": "pkg:npm/fixture@1.0.0",
+      "evaluation_id": 2,
+      "fixed_purls": [
+        "pkg:npm/fixture@2.0.0"
+      ],
+      "remediation_id": 1,
+      "schema_version": 1,
+      "target_id": 1,
+      "type": "ase.remediation.verified"
+    }
+  },
+  "reopened": {
+    "before": {
+      "evaluation_id": 5,
+      "finding_changes": {
+        "reopened": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-REOPENED",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-REOPENED",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 4,
+      "type": "ase.evaluation.saved"
+    },
+    "after": {
+      "evaluation_id": 5,
+      "finding_changes": {
+        "reopened": 1
+      },
+      "finding_sample": [
+        {
+          "advisory": "FIXTURE-REOPENED",
+          "advisory_url": "https://osv.dev/vulnerability/FIXTURE-REOPENED",
+          "affected_version": "1.0.0",
+          "decision": {
+            "action": "Prioritize remediation",
+            "applicability_conflict": null,
+            "matched_rule": null,
+            "possible_higher_priority": null,
+            "priority": "p1",
+            "reachability_evidence_id": null,
+            "reachability_status": "unknown",
+            "reason": "high severity and high EPSS"
+          },
+          "dependency_path": null,
+          "dependency_relationship": "unknown",
+          "dependency_scope": "unknown",
+          "package": "pkg:npm/lifecycle-fixture-1@1.0.0",
+          "published_fix": null
+        }
+      ],
+      "priority": "P1",
+      "schema_version": 1,
+      "target_id": 4,
+      "type": "ase.evaluation.saved"
+    }
+  }
+}

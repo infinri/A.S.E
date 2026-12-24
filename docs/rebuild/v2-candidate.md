@@ -2,6 +2,8 @@
 
 The accepted engineering candidate is `2.0.0-rc.1` at `bb29b5a081e7311e7cfb3a894d5f554059f51e41`. The release documentation records the evidence for this revision and its qualified baselines. Owner production acceptance and stable distribution are pending.
 
+The later Infinri dashboard and notification refinement has its own source revision and qualification record. [Presentation candidate acceptance](../audit/v2-branding.md)
+
 | Evidence | Scope |
 | --- | --- |
 | [Engineering completion](engineering-completion.md) | 21 of 21 V2 engineering requirements qualified within the documented scopes. Covers acquisition, inventory and findings, evidence-based prioritization, verified remediation and reopening, scheduling, delivery, access, recovery and packaging. |

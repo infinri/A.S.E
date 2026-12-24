@@ -1,0 +1,687 @@
+{
+  "before": {
+    "executable_sha256": "933ee4735ed87fef1f8943c054e7f4769e0ef0cd55b3781e216d84691d375d9f",
+    "observations": {
+      "enqueue_ms": 8.50615499803098,
+      "initial_delivery": {
+        "command_ms": 79.42188900051406,
+        "receiver_ms": {
+          "slack": [
+            16.419708001194522
+          ],
+          "teams": [
+            23.802726002031704
+          ],
+          "webhook": [
+            30.402459000470117
+          ],
+          "email": [
+            77.0875710004475
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1657
+          ],
+          "teams": [
+            314
+          ],
+          "webhook": [
+            82
+          ],
+          "email": [
+            308
+          ]
+        },
+        "peak_rss_kib": 21340,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "rate_limit_retry": {
+        "command_ms": 20.711113000288606,
+        "receiver_ms": {
+          "webhook": [
+            18.4424780018162
+          ]
+        },
+        "payload_bytes": {
+          "webhook": [
+            82
+          ]
+        },
+        "peak_rss_kib": 20324,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0,
+        "retry_seconds": 29.97080713000105
+      },
+      "remediation_delivery": {
+        "command_ms": 67.63827999748173,
+        "receiver_ms": {
+          "slack": [
+            9.764823997102212
+          ],
+          "teams": [
+            15.973860998201417
+          ],
+          "webhook": [
+            21.403058999567293
+          ],
+          "email": [
+            65.83318599950871
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1151
+          ],
+          "teams": [
+            410
+          ],
+          "webhook": [
+            208
+          ],
+          "email": [
+            345
+          ]
+        },
+        "peak_rss_kib": 20528,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0
+      },
+      "dashboard_link_1_visible_ms": 122.48663599893916,
+      "dashboard_link_2_visible_ms": 7.498833998397458,
+      "p0": {
+        "command_ms": 66.46735499816714,
+        "receiver_ms": {
+          "slack": [
+            9.1116809999221
+          ],
+          "teams": [
+            13.744469000812387
+          ],
+          "webhook": [
+            18.78489500086289
+          ],
+          "email": [
+            64.75184699957026
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1417
+          ],
+          "teams": [
+            581
+          ],
+          "webhook": [
+            657
+          ],
+          "email": [
+            351
+          ]
+        },
+        "peak_rss_kib": 22508,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0
+      },
+      "p1": {
+        "command_ms": 67.87896799869486,
+        "receiver_ms": {
+          "slack": [
+            9.332992001873208
+          ],
+          "teams": [
+            15.474664000066696
+          ],
+          "webhook": [
+            20.695333998446586
+          ],
+          "email": [
+            66.05251400105772
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1411
+          ],
+          "teams": [
+            590
+          ],
+          "webhook": [
+            666
+          ],
+          "email": [
+            351
+          ]
+        },
+        "peak_rss_kib": 22480,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "reopened": {
+        "command_ms": 68.02434799828916,
+        "receiver_ms": {
+          "slack": [
+            10.140473001229111
+          ],
+          "teams": [
+            14.9777209990134
+          ],
+          "webhook": [
+            20.044505999976536
+          ],
+          "email": [
+            65.9746589990391
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1199
+          ],
+          "teams": [
+            623
+          ],
+          "webhook": [
+            676
+          ],
+          "email": [
+            372
+          ]
+        },
+        "peak_rss_kib": 22344,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0
+      },
+      "coverage-unavailable": {
+        "command_ms": 68.22346699846094,
+        "receiver_ms": {
+          "slack": [
+            9.333612000773428
+          ],
+          "teams": [
+            14.492647998849861
+          ],
+          "webhook": [
+            19.410275999689475
+          ],
+          "email": [
+            66.31326799833914
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1255
+          ],
+          "teams": [
+            314
+          ],
+          "webhook": [
+            82
+          ],
+          "email": [
+            308
+          ]
+        },
+        "peak_rss_kib": 20876,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "grype-first": {
+        "command_ms": 69.25200899786432,
+        "receiver_ms": {
+          "slack": [
+            10.88709900068352
+          ],
+          "teams": [
+            16.89505199829
+          ],
+          "webhook": [
+            21.61510299993097
+          ],
+          "email": [
+            67.22590400022455
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2235
+          ],
+          "teams": [
+            350
+          ],
+          "webhook": [
+            118
+          ],
+          "email": [
+            344
+          ]
+        },
+        "peak_rss_kib": 23412,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.01
+      },
+      "grype-comparable": {
+        "command_ms": 71.2013720003597,
+        "receiver_ms": {
+          "slack": [
+            13.450293001369573
+          ],
+          "teams": [
+            19.632278999779373
+          ],
+          "webhook": [
+            24.170001001039054
+          ],
+          "email": [
+            69.50895699992543
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2599
+          ],
+          "teams": [
+            352
+          ],
+          "webhook": [
+            120
+          ],
+          "email": [
+            346
+          ]
+        },
+        "peak_rss_kib": 23512,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "behavior": {
+        "command_ms": 68.70792799963965,
+        "receiver_ms": {
+          "slack": [
+            57.57200600055512
+          ],
+          "teams": [
+            63.3811900006549
+          ],
+          "webhook": [
+            67.53409700104385
+          ],
+          "email": [
+            51.15707699951599
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1311
+          ],
+          "teams": [
+            322
+          ],
+          "webhook": [
+            133
+          ],
+          "email": [
+            324
+          ]
+        },
+        "peak_rss_kib": 21680,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0
+      },
+      "foreground_outage": {
+        "retry_seconds": 30.02051242500238,
+        "receiver_posts": 2,
+        "delivered_outbox_rows": 1
+      },
+      "interrupted_delivery": {
+        "destination": "webhook",
+        "receiver_posts": 2,
+        "delivered_outbox_rows": 1,
+        "retry_seconds": 119.60746796599778
+      }
+    }
+  },
+  "after": {
+    "executable_sha256": "01dbfc9233ec78f5cb46d79c35273d40d45215a9fd002ba632e89be49ba9cce8",
+    "observations": {
+      "enqueue_ms": 3.9934730011736974,
+      "initial_delivery": {
+        "command_ms": 72.05001900001662,
+        "receiver_ms": {
+          "slack": [
+            10.122775001946138
+          ],
+          "teams": [
+            15.876249002758414
+          ],
+          "webhook": [
+            22.049643001082586
+          ],
+          "email": [
+            70.46088600327494
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2031
+          ],
+          "teams": [
+            861
+          ],
+          "webhook": [
+            82
+          ],
+          "email": [
+            14126
+          ]
+        },
+        "peak_rss_kib": 21392,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0
+      },
+      "rate_limit_retry": {
+        "command_ms": 13.447215002088342,
+        "receiver_ms": {
+          "webhook": [
+            11.004253999999491
+          ]
+        },
+        "payload_bytes": {
+          "webhook": [
+            82
+          ]
+        },
+        "peak_rss_kib": 19668,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0,
+        "retry_seconds": 29.67668017699907
+      },
+      "remediation_delivery": {
+        "command_ms": 71.59051900089253,
+        "receiver_ms": {
+          "slack": [
+            12.045600000419654
+          ],
+          "teams": [
+            18.550340999354376
+          ],
+          "webhook": [
+            23.82139900146285
+          ],
+          "email": [
+            69.93938000232447
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1093
+          ],
+          "teams": [
+            1274
+          ],
+          "webhook": [
+            208
+          ],
+          "email": [
+            14349
+          ]
+        },
+        "peak_rss_kib": 20968,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "p0": {
+        "command_ms": 74.35666099991067,
+        "receiver_ms": {
+          "slack": [
+            10.359284999140073
+          ],
+          "teams": [
+            17.456567999033723
+          ],
+          "webhook": [
+            23.914131001220085
+          ],
+          "email": [
+            72.37351399817271
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2439
+          ],
+          "teams": [
+            1649
+          ],
+          "webhook": [
+            657
+          ],
+          "email": [
+            14839
+          ]
+        },
+        "peak_rss_kib": 22308,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.01
+      },
+      "p1": {
+        "command_ms": 70.50851700114436,
+        "receiver_ms": {
+          "slack": [
+            10.111343999597011
+          ],
+          "teams": [
+            16.70914799979073
+          ],
+          "webhook": [
+            21.869449999940116
+          ],
+          "email": [
+            69.03908599997521
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2289
+          ],
+          "teams": [
+            1604
+          ],
+          "webhook": [
+            666
+          ],
+          "email": [
+            14742
+          ]
+        },
+        "peak_rss_kib": 22792,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0
+      },
+      "reopened": {
+        "command_ms": 72.36500799990608,
+        "receiver_ms": {
+          "slack": [
+            10.021507001511054
+          ],
+          "teams": [
+            16.696343998773955
+          ],
+          "webhook": [
+            22.10679099880508
+          ],
+          "email": [
+            70.71890899896971
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2157
+          ],
+          "teams": [
+            1646
+          ],
+          "webhook": [
+            676
+          ],
+          "email": [
+            14805
+          ]
+        },
+        "peak_rss_kib": 22736,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "coverage-unavailable": {
+        "command_ms": 74.51899199804757,
+        "receiver_ms": {
+          "slack": [
+            11.152669998409692
+          ],
+          "teams": [
+            18.843985999410506
+          ],
+          "webhook": [
+            25.152612000965746
+          ],
+          "email": [
+            72.74884099751944
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1189
+          ],
+          "teams": [
+            861
+          ],
+          "webhook": [
+            82
+          ],
+          "email": [
+            14126
+          ]
+        },
+        "peak_rss_kib": 21016,
+        "user_cpu_s": 0.0,
+        "system_cpu_s": 0.0
+      },
+      "grype-first": {
+        "command_ms": 74.81633400311694,
+        "receiver_ms": {
+          "slack": [
+            13.560204002715182
+          ],
+          "teams": [
+            21.354913002141984
+          ],
+          "webhook": [
+            26.603709000482922
+          ],
+          "email": [
+            73.17907100150478
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2302
+          ],
+          "teams": [
+            1008
+          ],
+          "webhook": [
+            118
+          ],
+          "email": [
+            14345
+          ]
+        },
+        "peak_rss_kib": 23216,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "grype-comparable": {
+        "command_ms": 78.02289500250481,
+        "receiver_ms": {
+          "slack": [
+            13.797145002172329
+          ],
+          "teams": [
+            21.828163000463974
+          ],
+          "webhook": [
+            27.624677000858355
+          ],
+          "email": [
+            75.91544700335362
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            2666
+          ],
+          "teams": [
+            1010
+          ],
+          "webhook": [
+            120
+          ],
+          "email": [
+            14349
+          ]
+        },
+        "peak_rss_kib": 23672,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "behavior": {
+        "command_ms": 71.05181799852289,
+        "receiver_ms": {
+          "slack": [
+            58.388810997712426
+          ],
+          "teams": [
+            63.60257099731825
+          ],
+          "webhook": [
+            69.22849900001893
+          ],
+          "email": [
+            53.273461999197025
+          ]
+        },
+        "payload_bytes": {
+          "slack": [
+            1261
+          ],
+          "teams": [
+            1098
+          ],
+          "webhook": [
+            133
+          ],
+          "email": [
+            14483
+          ]
+        },
+        "peak_rss_kib": 21984,
+        "user_cpu_s": 0.01,
+        "system_cpu_s": 0.0
+      },
+      "dashboard_link_1_visible_ms": 32.849989998794626,
+      "dashboard_link_2_visible_ms": 19.174160002876306,
+      "dashboard_link_3_visible_ms": 112.91077300120378,
+      "foreground_outage": {
+        "retry_seconds": 30.016250130000117,
+        "receiver_posts": 2,
+        "delivered_outbox_rows": 1
+      },
+      "interrupted_delivery": {
+        "destination": "webhook",
+        "receiver_posts": 2,
+        "delivered_outbox_rows": 1,
+        "retry_seconds": 119.55607268200038
+      }
+    }
+  }
+}

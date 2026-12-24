@@ -1,0 +1,181 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>A.S.E. notifications before branding</title><style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif;background:#121010;color:#eee}
+body{margin:auto;max-width:1100px;padding:24px 20px}p,section{line-height:1.55}
+h1,h2,h3,h4{line-height:1.2}h2{margin-top:2em;border-bottom:1px solid #555;padding-bottom:.5em}
+h3{font-size:1.2rem}nav{display:flex;gap:8px 18px;flex-wrap:wrap}a{color:#8dc0ff}
+article{width:100%;min-width:0}.channels{display:grid;gap:24px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.channels article:last-child{grid-column:1/-1}
+.card{border:1px solid #454347;border-left:4px solid var(--accent,#666);border-radius:12px;padding:16px;background:#1a1c20;overflow-wrap:anywhere}
+.teams{background:#222235}.brand{font-weight:700;color:#ded0b8;margin-bottom:12px}
+.block{margin:.75em 0}.block h4{margin:0 0 .5em}.context{font-size:.82rem;color:#cec7c4}
+.attention{color:#f88b8b}.warning{color:#f2b84b}.good{color:#35d07f}.accent{color:#93c4ff}
+.action{display:inline-block;padding:.5em .75em;border-radius:5px;border:1px solid #70778a;margin:.3em .3em .3em 0}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+.fact{margin:.35em 0}.fact span{display:block;color:#c7c0bd;font-size:.84rem}
+details{margin:.65em 0;color:#ddd}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#201d20;padding:12px;border-radius:8px}
+iframe{width:100%;height:560px;border:1px solid #454347;background:#fff;border-radius:12px}
+@media(max-width:680px){.channels{grid-template-columns:1fr}body{padding:12px}.facts{grid-template-columns:1fr}}
+</style></head><body><header><h1>A.S.E. notifications before branding</h1><p>Messages were captured by disposable A.S.E. receivers in a network-disabled Docker fixture. Slack and Teams use local renderers for their captured payloads. Email uses the captured MIME body.</p><nav aria-label="Notification cases"><a href="#assessment">Manual advisory assessment</a><a href="#p0">P0 advisory</a><a href="#p1">P1 advisory</a><a href="#grype-first">Manually queued Grype first assessment with 80 matches</a><a href="#grype-comparable">Manually queued Grype comparable assessment with a publisher-reported fix</a><a href="#remediation">Verified remediation</a><a href="#reopened">Reopened advisory</a><a href="#behavior">Package behavior review</a><a href="#coverage-unavailable">Assessment with unavailable evidence</a><a href="#password-recovery">Password recovery</a><a href="#scheduled-first">Scheduled Grype first assessments</a><a href="#scheduled-changes">Scheduled Grype severity and fix changes</a></nav></header><main><section id="assessment"><h2>Manual advisory assessment</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: fixture</h4><div class="block"><strong>Security assessment available for review</strong></div><div class="block"><strong>What changed</strong><br>1 previously detected advisory now meets the notification criteria.<br>3 security advisories newly detected for this project.<br>1 published since the previous assessment · 1 already published.<br>1 with unverified publication timing relative to the previous assessment.</div><div class="block"><strong>Recommended action</strong><br>Review the assessment coverage and evidence with your technology team to determine whether action is needed.</div><div class="block"><a class="action" href="https://127.0.0.1/#evidence?target=1&amp;evaluation=2">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: fixture
+Security assessment available for review
+What changed
+1 previously detected advisory now meets the notification criteria.
+3 security advisories newly detected for this project.
+1 published since the previous assessment · 1 already published.
+1 with unverified publication timing relative to the previous assessment.
+Recommended action
+Review the assessment coverage and evidence with your technology team to determine whether action is needed.
+&lt;https://127.0.0.1/#evidence?target=1&amp;evaluation=2|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">A.S.E. advisory evaluation #2 is available for target #1.</div></div></article><article><h3>Email</h3><p><strong>A.S.E. advisory evaluation #2</strong></p><details open><summary>Plain-text email body</summary><pre>A.S.E. advisory evaluation #2 is available for target #1.
+</pre></details></article></div></section><section id="p0"><h2>P0 advisory</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Synthetic p0</h4><div class="block"><strong>Immediate technical review recommended</strong></div><div class="block"><strong>What changed</strong><br>1 security advisory newly detected for this project.<br>1 with unverified publication timing relative to the previous assessment.</div><div class="block"><strong>Recommended action</strong><br>Ask your technology team to review the priority findings and their evidence, then apply verified updates where appropriate.</div><div class="block"><a class="action" href="https://127.0.0.1/#evidence?target=2&amp;evaluation=3">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Synthetic p0
+Immediate technical review recommended
+What changed
+1 security advisory newly detected for this project.
+1 with unverified publication timing relative to the previous assessment.
+Recommended action
+Ask your technology team to review the priority findings and their evidence, then apply verified updates where appropriate.
+&lt;https://127.0.0.1/#evidence?target=2&amp;evaluation=3|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">P0: A.S.E. advisory evaluation #3 is available for target #2.<br>Finding changes: 1 newly reported<br><br>Finding sample from the saved scan<br>FIXTURE-P0 · pkg:npm/lifecycle-fixture-1@1.0.0 · unknown · published fix: review advisory<br>P0 · Prioritize remediation · listed in CISA KEV · https://osv.dev/vulnerability/FIXTURE-P0</div></div></article><article><h3>Email</h3><p><strong>P0: A.S.E. advisory evaluation #3</strong></p><details open><summary>Plain-text email body</summary><pre>P0: A.S.E. advisory evaluation #3 is available for target #2.
+Finding changes: 1 newly reported
+</pre></details></article></div></section><section id="p1"><h2>P1 advisory</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Synthetic p1</h4><div class="block"><strong>Prompt technical review recommended</strong></div><div class="block"><strong>What changed</strong><br>1 security advisory newly detected for this project.<br>1 with unverified publication timing relative to the previous assessment.</div><div class="block"><strong>Recommended action</strong><br>Ask your technology team to review the priority findings and their evidence, then apply verified updates where appropriate.</div><div class="block"><a class="action" href="https://127.0.0.1/#evidence?target=3&amp;evaluation=4">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Synthetic p1
+Prompt technical review recommended
+What changed
+1 security advisory newly detected for this project.
+1 with unverified publication timing relative to the previous assessment.
+Recommended action
+Ask your technology team to review the priority findings and their evidence, then apply verified updates where appropriate.
+&lt;https://127.0.0.1/#evidence?target=3&amp;evaluation=4|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">P1: A.S.E. advisory evaluation #4 is available for target #3.<br>Finding changes: 1 newly reported<br><br>Finding sample from the saved scan<br>FIXTURE-P1 · pkg:npm/lifecycle-fixture-1@1.0.0 · unknown · published fix: review advisory<br>P1 · Prioritize remediation · high severity and high EPSS · https://osv.dev/vulnerability/FIXTURE-P1</div></div></article><article><h3>Email</h3><p><strong>P1: A.S.E. advisory evaluation #4</strong></p><details open><summary>Plain-text email body</summary><pre>P1: A.S.E. advisory evaluation #4 is available for target #3.
+Finding changes: 1 newly reported
+</pre></details></article></div></section><section id="grype-first"><h2>Manually queued Grype first assessment with 80 matches</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Synthetic grype-first</h4><div class="block">🔴 <strong>Prompt technical review recommended</strong></div><div class="block">A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.<br><br><strong>Security findings (matches)</strong><br>🔴 80 critical<br><br><strong>Evidence by dependency use</strong><br>80 applicability unknown</div><div class="block"><strong>What changed</strong><br>First comparable assessment for this project.</div><div class="block"><strong>What needs attention</strong><br>80 critical security advisories across 80 identified software packages.</div><div class="block"><strong>Recommended action</strong><br>Confirm whether the affected software is used in production and have your technology team review applicable updates.</div><div class="block"><a class="action" href="https://127.0.0.1/?target=6&amp;evaluation=7&amp;critical=1&amp;review=1">Review critical findings</a> · <a class="action" href="https://127.0.0.1/?target=6&amp;evaluation=7">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Synthetic grype-first
+Prompt technical review recommended
+A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.
+Security findings (matches)
+80 critical
+Evidence by dependency use
+80 applicability unknown
+What changed
+First comparable assessment for this project.
+What needs attention
+80 critical security advisories across 80 identified software packages.
+Recommended action
+Confirm whether the affected software is used in production and have your technology team review applicable updates.
+&lt;https://127.0.0.1/?target=6&amp;evaluation=7&amp;critical=1&amp;review=1|Review critical findings&gt; · &lt;https://127.0.0.1/?target=6&amp;evaluation=7|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">A.S.E. advisory evaluation #7 is available for target #6.<br>Finding changes: 80 newly reported</div></div></article><article><h3>Email</h3><p><strong>A.S.E. advisory evaluation #7</strong></p><details open><summary>Plain-text email body</summary><pre>A.S.E. advisory evaluation #7 is available for target #6.
+Finding changes: 80 newly reported
+</pre></details></article></div></section><section id="grype-comparable"><h2>Manually queued Grype comparable assessment with a publisher-reported fix</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Synthetic grype-first</h4><div class="block">🔴 <strong>Prompt technical review recommended</strong></div><div class="block">A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.<br><br><strong>Security findings (matches)</strong><br>🔴 80 critical<br><br><strong>Evidence by dependency use</strong><br>80 applicability unknown</div><div class="block"><strong>What changed</strong><br>Compared with the previous assessment<br>0 newly detected security advisories · 80 previously reported advisories still present. Detection dates describe this project; publication dates are unavailable here.<br>1 new fix available</div><div class="block"><strong>What needs attention</strong><br>80 critical security advisories across 80 identified software packages.</div><div class="block"><strong>Recommended action</strong><br>Confirm whether the affected software is used in production and have your technology team review applicable updates.</div><div class="block"><a class="action" href="https://127.0.0.1/?target=6&amp;evaluation=8&amp;critical=1&amp;review=1">Review critical findings</a> · <a class="action" href="https://127.0.0.1/?target=6&amp;evaluation=8">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Synthetic grype-first
+Prompt technical review recommended
+A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.
+Security findings (matches)
+80 critical
+Evidence by dependency use
+80 applicability unknown
+What changed
+Compared with the previous assessment
+0 newly detected security advisories · 80 previously reported advisories still present. Detection dates describe this project; publication dates are unavailable here.
+1 new fix available
+What needs attention
+80 critical security advisories across 80 identified software packages.
+Recommended action
+Confirm whether the affected software is used in production and have your technology team review applicable updates.
+&lt;https://127.0.0.1/?target=6&amp;evaluation=8&amp;critical=1&amp;review=1|Review critical findings&gt; · &lt;https://127.0.0.1/?target=6&amp;evaluation=8|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">A.S.E. advisory evaluation #8 is available for target #6.<br>Finding changes: 1 new fix available</div></div></article><article><h3>Email</h3><p><strong>A.S.E. advisory evaluation #8</strong></p><details open><summary>Plain-text email body</summary><pre>A.S.E. advisory evaluation #8 is available for target #6.
+Finding changes: 1 new fix available
+</pre></details></article></div></section><section id="remediation"><h2>Verified remediation</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: fixture</h4><div class="block"><strong>Verified remediation</strong></div><div class="block"><strong>What changed</strong><br>A follow-up assessment verified that the previously affected deployment now uses a fixed version.</div><div class="block"><strong>Recommended action</strong><br>Continue monitoring for recurrence.</div><div class="block"><a class="action" href="https://127.0.0.1/#remediation?target=1&amp;occurrence=1">View verification evidence</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: fixture
+Verified remediation
+What changed
+A follow-up assessment verified that the previously affected deployment now uses a fixed version.
+Recommended action
+Continue monitoring for recurrence.
+&lt;https://127.0.0.1/#remediation?target=1&amp;occurrence=1|View verification evidence&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">Verified a deployed fix for target #1. Remediation #1. Affected assessment #2.<br>FIXTURE-1 · pkg:npm/fixture@1.0.0 · Verified fix: pkg:npm/fixture@2.0.0</div></div></article><article><h3>Email</h3><p><strong>A.S.E. verified remediation #1</strong></p><details open><summary>Plain-text email body</summary><pre>Verified a deployed fix for target #1. Remediation #1. Affected assessment #2.
+</pre></details></article></div></section><section id="reopened"><h2>Reopened advisory</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Synthetic reopened</h4><div class="block"><strong>Prompt technical review recommended</strong></div><div class="block"><strong>What changed</strong><br>1 reopened after verified remediation</div><div class="block"><strong>Recommended action</strong><br>Check what changed in the deployment, restore the verified fix where applicable, and verify it again.</div><div class="block"><a class="action" href="https://127.0.0.1/#evidence?target=4&amp;evaluation=5">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Synthetic reopened
+Prompt technical review recommended
+What changed
+1 reopened after verified remediation
+Recommended action
+Check what changed in the deployment, restore the verified fix where applicable, and verify it again.
+&lt;https://127.0.0.1/#evidence?target=4&amp;evaluation=5|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">P1: A.S.E. advisory evaluation #5 is available for target #4.<br>Finding changes: 1 reopened after verified remediation<br><br>Finding sample from the saved scan<br>FIXTURE-REOPENED · pkg:npm/lifecycle-fixture-1@1.0.0 · unknown · published fix: review advisory<br>P1 · Prioritize remediation · high severity and high EPSS · https://osv.dev/vulnerability/FIXTURE-REOPENED</div></div></article><article><h3>Email</h3><p><strong>P1: A.S.E. advisory evaluation #5</strong></p><details open><summary>Plain-text email body</summary><pre>P1: A.S.E. advisory evaluation #5 is available for target #4.
+Finding changes: 1 reopened after verified remediation
+</pre></details></article></div></section><section id="behavior"><h2>Package behavior review</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Synthetic behavior</h4><div class="block"><strong>Package behavior needs review</strong></div><div class="block"><strong>What changed</strong><br>A package associated with this project&#x27;s deployed inventory showed behavior that warrants investigation.</div><div class="block"><strong>Recommended action</strong><br>Ask your technology team to verify the package origin and behavior before deciding on remediation.</div><div class="block"><a class="action" href="https://127.0.0.1/#evidence?behavior=1">View package behavior evidence</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Synthetic behavior
+Package behavior needs review
+What changed
+A package associated with this project&#x27;s deployed inventory showed behavior that warrants investigation.
+Recommended action
+Ask your technology team to verify the package origin and behavior before deciding on remediation.
+&lt;https://127.0.0.1/#evidence?behavior=1|View package behavior evidence&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">P1: A.S.E. package behavior review #1 is available for target #7.</div></div></article><article><h3>Email</h3><p><strong>P1: A.S.E. package behavior review #1</strong></p><details open><summary>Plain-text email body</summary><pre>P1: A.S.E. package behavior review #1 is available for target #7.
+</pre></details></article></div></section><section id="coverage-unavailable"><h2>Assessment with unavailable evidence</h2><div class="channels"><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Synthetic coverage-unavailable</h4><div class="block"><strong>Security assessment available for review</strong></div><div class="block"><strong>What changed</strong><br>A security assessment is ready to review.</div><div class="block"><strong>Recommended action</strong><br>Review the assessment coverage and evidence with your technology team to determine whether action is needed.</div><div class="block"><a class="action" href="https://127.0.0.1/#evidence?target=5&amp;evaluation=6">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Synthetic coverage-unavailable
+Security assessment available for review
+What changed
+A security assessment is ready to review.
+Recommended action
+Review the assessment coverage and evidence with your technology team to determine whether action is needed.
+&lt;https://127.0.0.1/#evidence?target=5&amp;evaluation=6|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article><article><h3>Microsoft Teams</h3><div class="card teams"><div class="block ">A.S.E. advisory evaluation #6 is available for target #5.</div></div></article><article><h3>Email</h3><p><strong>A.S.E. advisory evaluation #6</strong></p><details open><summary>Plain-text email body</summary><pre>A.S.E. advisory evaluation #6 is available for target #5.
+</pre></details></article></div></section><section id="password-recovery"><h2>Password recovery</h2><p>Email recovery link redacted for this preview.</p><article><p><strong>Reset your A.S.E. password</strong></p><details open><summary>Plain-text email body</summary><pre>Open the link below to reset your A.S.E. password. It expires in 15 minutes and can be used once.
+
+http://127.0.0.1:41227/#reset=REDACTED
+
+If you did not request a reset, you can ignore this email.
+</pre></details></article></section><section id="scheduled-first"><h2>Scheduled Grype first assessments</h2><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Storefront API (fixture)</h4><div class="block">🔴 <strong>Prompt technical review recommended</strong></div><div class="block">A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.<br><br><strong>Security findings (matches)</strong><br>🔴 8 critical · 🟠 1 high<br><br><strong>Evidence by dependency use</strong><br>9 applicability unknown</div><div class="block"><strong>What changed</strong><br>First comparable assessment for this project.</div><div class="block"><strong>What needs attention</strong><br>7 critical security advisories across 7 identified software packages.</div><div class="block"><strong>Recommended action</strong><br>Confirm whether the affected software is used in production and have your technology team review applicable updates.</div><div class="block"><a class="action" href="http://127.0.0.1:18787/?target=1&amp;evaluation=2&amp;critical=1&amp;review=1">Review critical findings</a> · <a class="action" href="http://127.0.0.1:18787/?target=1&amp;evaluation=2">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Storefront API (fixture)
+Prompt technical review recommended
+A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.
+Security findings (matches)
+8 critical · 1 high
+Evidence by dependency use
+9 applicability unknown
+What changed
+First comparable assessment for this project.
+What needs attention
+7 critical security advisories across 7 identified software packages.
+Recommended action
+Confirm whether the affected software is used in production and have your technology team review applicable updates.
+&lt;http://127.0.0.1:18787/?target=1&amp;evaluation=2&amp;critical=1&amp;review=1|Review critical findings&gt; · &lt;http://127.0.0.1:18787/?target=1&amp;evaluation=2|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Local checkout (fixture)</h4><div class="block">🔴 <strong>Prompt technical review recommended</strong></div><div class="block">A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.<br><br><strong>Security findings (matches)</strong><br>🔴 1 critical<br><br><strong>Evidence by dependency use</strong><br>1 applicability unknown</div><div class="block"><strong>What changed</strong><br>First comparable assessment for this project.</div><div class="block"><strong>What needs attention</strong><br>1 critical security advisory across 1 identified software package.</div><div class="block"><strong>Recommended action</strong><br>Confirm whether the affected software is used in production and have your technology team review applicable updates.</div><div class="block"><a class="action" href="http://127.0.0.1:18787/?target=2&amp;evaluation=3&amp;critical=1&amp;review=1">Review critical findings</a> · <a class="action" href="http://127.0.0.1:18787/?target=2&amp;evaluation=3">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Local checkout (fixture)
+Prompt technical review recommended
+A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.
+Security findings (matches)
+1 critical
+Evidence by dependency use
+1 applicability unknown
+What changed
+First comparable assessment for this project.
+What needs attention
+1 critical security advisory across 1 identified software package.
+Recommended action
+Confirm whether the affected software is used in production and have your technology team review applicable updates.
+&lt;http://127.0.0.1:18787/?target=2&amp;evaluation=3&amp;critical=1&amp;review=1|Review critical findings&gt; · &lt;http://127.0.0.1:18787/?target=2&amp;evaluation=3|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article></section><section id="scheduled-changes"><h2>Scheduled Grype severity and fix changes</h2><article><h3>Slack</h3><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Storefront API (fixture)</h4><div class="block">🔴 <strong>Prompt technical review recommended</strong></div><div class="block">A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.<br><br><strong>Security findings (matches)</strong><br>🔴 7 critical · 🟠 2 high<br><br><strong>Evidence by dependency use</strong><br>9 applicability unknown</div><div class="block"><strong>What changed</strong><br>Compared with the previous assessment<br>0 newly detected security advisories · 8 previously reported advisories still present. Detection dates describe this project; publication dates are unavailable here.<br>1 severity changed</div><div class="block"><strong>What needs attention</strong><br>6 critical security advisories across 6 identified software packages.</div><div class="block"><strong>Recommended action</strong><br>Confirm whether the affected software is used in production and have your technology team review applicable updates.</div><div class="block"><a class="action" href="http://127.0.0.1:18787/?target=1&amp;evaluation=6&amp;critical=1&amp;review=1">Review critical findings</a> · <a class="action" href="http://127.0.0.1:18787/?target=1&amp;evaluation=6">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Storefront API (fixture)
+Prompt technical review recommended
+A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.
+Security findings (matches)
+7 critical · 2 high
+Evidence by dependency use
+9 applicability unknown
+What changed
+Compared with the previous assessment
+0 newly detected security advisories · 8 previously reported advisories still present. Detection dates describe this project; publication dates are unavailable here.
+1 severity changed
+What needs attention
+6 critical security advisories across 6 identified software packages.
+Recommended action
+Confirm whether the affected software is used in production and have your technology team review applicable updates.
+&lt;http://127.0.0.1:18787/?target=1&amp;evaluation=6&amp;critical=1&amp;review=1|Review critical findings&gt; · &lt;http://127.0.0.1:18787/?target=1&amp;evaluation=6|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details><div class="card" style="--accent:#666"><div class="brand">A.S.E. | Infinri</div><h4>Security update: Storefront API (fixture)</h4><div class="block">🔴 <strong>Prompt technical review recommended</strong></div><div class="block">A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.<br><br><strong>Security findings (matches)</strong><br>🔴 7 critical · 🟠 2 high<br><br><strong>Evidence by dependency use</strong><br>9 applicability unknown</div><div class="block"><strong>What changed</strong><br>Compared with the previous assessment<br>0 newly detected security advisories · 8 previously reported advisories still present. Detection dates describe this project; publication dates are unavailable here.<br>1 new fix available</div><div class="block"><strong>What needs attention</strong><br>6 critical security advisories across 6 identified software packages.</div><div class="block"><strong>Recommended action</strong><br>Confirm whether the affected software is used in production and have your technology team review applicable updates.</div><div class="block"><a class="action" href="http://127.0.0.1:18787/?target=1&amp;evaluation=8&amp;critical=1&amp;review=1">Review critical findings</a> · <a class="action" href="http://127.0.0.1:18787/?target=1&amp;evaluation=8">View technical report</a></div><p class="context">Monitored by A.S.E. · Engineered by Infinri</p></div><details><summary>Accessible Slack fallback</summary><pre>Security update: Storefront API (fixture)
+Prompt technical review recommended
+A.S.E. found known vulnerabilities in software dependencies associated with this project. Production exposure requires deployment evidence.
+Security findings (matches)
+7 critical · 2 high
+Evidence by dependency use
+9 applicability unknown
+What changed
+Compared with the previous assessment
+0 newly detected security advisories · 8 previously reported advisories still present. Detection dates describe this project; publication dates are unavailable here.
+1 new fix available
+What needs attention
+6 critical security advisories across 6 identified software packages.
+Recommended action
+Confirm whether the affected software is used in production and have your technology team review applicable updates.
+&lt;http://127.0.0.1:18787/?target=1&amp;evaluation=8&amp;critical=1&amp;review=1|Review critical findings&gt; · &lt;http://127.0.0.1:18787/?target=1&amp;evaluation=8|View technical report&gt;
+Monitored by A.S.E. · Engineered by Infinri</pre></details></article></section></main></body></html>
