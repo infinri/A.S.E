@@ -2,7 +2,24 @@
 
 Use a dedicated, unprivileged operator account on an isolated pilot server. Start with SQLite, one worker and one trusted local project. For a small pilot of up to five similar projects, the constrained reference used 1 vCPU and 2 GiB. Provision 16 GiB of usable application data space, or 24 GiB when raw catalog refresh inputs or local backups share the volume. Budget the OS, source or OCI extraction space and independent backup retention separately. Concurrent production load and recovery still require owner acceptance. [Sizing evidence](storage-management.md#volume-requirements) · [Constrained trial](deployment-feasibility-2026-12.md)
 
-## Verify and install the private package
+## Build the source-only release
+
+V2.0.0 is published as source; signed native bundles are not yet available. For evaluation, use the [locked source build](development-testing.md#build-and-initialize) and verify the full tag commit (`f979acf2cc826e99330e951aafc0aaafdc99d488`). From the reviewed checkout, install the built binary under the operator account:
+
+```sh
+cargo +1.100.1 build --locked --release --bin ase
+install -d -m 0700 "$HOME/.local/bin"
+install -m 0755 target/release/ase "$HOME/.local/bin/ase"
+export PATH="$HOME/.local/bin:$PATH"
+bundle="$PWD/packaging"
+ase --version
+```
+
+Then continue at [Initialize and scan](#initialize-and-scan).
+
+## Verify and install a future signed private package
+
+Use this alternative only when an owner-authorized, matching signed bundle is available.
 
 1. Run `uname -m` on the server. Obtain the matching Ubuntu archive, manifest, signature, SBOM and checksum together from the maintainer. Obtain the authorized public key and full expected V2.0.0 commit independently. Use an archive qualified for the host architecture.
 2. Use Python 3 and OpenSSL 3 to verify the package against the authorized key and commit. In the commands below, replace the verifier path with the trusted checkout location, and stage the bundle in `$HOME/ase-staging`. Continue after verification succeeds. [Trust and verification](release.md#owner-signature-and-trust)
