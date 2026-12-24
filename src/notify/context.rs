@@ -27,6 +27,10 @@ pub(super) struct FindingContext {
     decision: Option<crate::priority::SavedDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_conflict: Option<Value>,
+    #[serde(skip)]
+    severity: String,
+    #[serde(skip)]
+    applicability: &'static str,
 }
 
 // One bounded sample per delivery run. Never cache errors or rendered provider payloads.
@@ -137,76 +141,97 @@ async fn findings_context(
         .flatten()
         .filter_map(|change| Some((change.advisory.as_str(), change.purl.as_deref()?)))
         .collect();
-    let mut context = |id: &str, purl: &str, parsed: &PackageUrl, fix: Option<&str>| {
-        if !seen.insert((id.to_owned(), purl.to_owned())) {
-            return None;
-        }
-        let safe_id = id.len() <= 128
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-        let advisory_url = if safe_id && id.starts_with("GHSA-") {
-            Some(format!("https://github.com/advisories/{id}"))
-        } else if safe_id && provider == "OSV" {
-            Some(format!("https://osv.dev/vulnerability/{id}"))
-        } else if safe_id && id.starts_with("CVE-") {
-            Some(format!("https://www.cve.org/CVERecord?id={id}"))
-        } else {
-            None
-        };
-        let mut path = graph
-            .as_ref()
-            .and_then(|report| report.dependency_path(purl));
-        let relationship = match path.as_ref().map(Vec::len) {
-            Some(2) => "direct",
-            Some(_) => "transitive",
-            None => "unknown",
-        };
-        if let Some(path) = &mut path {
-            for label in path {
-                *label = plain(label);
+    let mut context =
+        |id: &str, purl: &str, parsed: &PackageUrl, fix: Option<&str>, severity: Option<&str>| {
+            if !seen.insert((id.to_owned(), purl.to_owned())) {
+                return None;
             }
-        }
-        let dependency_scope = scopes.get(purl).copied().unwrap_or_default();
-        let provider_conflict = comparison
-            .as_ref()
-            .and_then(|report| crate::correlation::finding_conflict(report, &provider, purl, id));
-        let decision = osv_advisories
-            .get(id)
-            .and_then(|entry| crate::priority::saved_decision(entry, purl, dependency_scope))
-            .map(|mut decision| {
-                decision.reason = plain(&decision.reason);
-                decision.matched_rule = decision.matched_rule.as_deref().map(plain);
-                decision.applicability_conflict =
-                    decision.applicability_conflict.as_deref().map(plain);
-                if provider_conflict.is_some() {
-                    decision.action = crate::correlation::REVIEW_PROVIDER_CONFLICT;
+            let safe_id = id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            let advisory_url = if safe_id && id.starts_with("GHSA-") {
+                Some(format!("https://github.com/advisories/{id}"))
+            } else if safe_id && provider == "OSV" {
+                Some(format!("https://osv.dev/vulnerability/{id}"))
+            } else if safe_id && id.starts_with("CVE-") {
+                Some(format!("https://www.cve.org/CVERecord?id={id}"))
+            } else {
+                None
+            };
+            let mut path = graph
+                .as_ref()
+                .and_then(|report| report.dependency_path(purl));
+            let relationship = match path.as_ref().map(Vec::len) {
+                Some(2) => "direct",
+                Some(_) => "transitive",
+                None => "unknown",
+            };
+            if let Some(path) = &mut path {
+                for label in path {
+                    *label = plain(label);
                 }
-                decision
+            }
+            let dependency_scope = scopes.get(purl).copied().unwrap_or_default();
+            let provider_conflict = comparison.as_ref().and_then(|report| {
+                crate::correlation::finding_conflict(report, &provider, purl, id)
             });
-        Some(FindingContext {
-            advisory: plain(id),
-            package: plain(purl),
-            affected_version: parsed.version().map(plain),
-            published_fix: fix.filter(|_| provider_conflict.is_none()).map(plain),
-            advisory_url,
-            dependency_relationship: relationship,
-            dependency_scope,
-            dependency_path: path,
-            decision,
-            provider_conflict,
-        })
-    };
+            let decision = osv_advisories
+                .get(id)
+                .and_then(|entry| crate::priority::saved_decision(entry, purl, dependency_scope))
+                .map(|mut decision| {
+                    decision.reason = plain(&decision.reason);
+                    decision.matched_rule = decision.matched_rule.as_deref().map(plain);
+                    decision.applicability_conflict =
+                        decision.applicability_conflict.as_deref().map(plain);
+                    if provider_conflict.is_some() {
+                        decision.action = crate::correlation::REVIEW_PROVIDER_CONFLICT;
+                    }
+                    decision
+                });
+            Some(FindingContext {
+                advisory: plain(id),
+                package: plain(purl),
+                affected_version: parsed.version().map(plain),
+                published_fix: fix.filter(|_| provider_conflict.is_none()).map(plain),
+                advisory_url,
+                dependency_relationship: relationship,
+                dependency_scope,
+                dependency_path: path,
+                decision,
+                provider_conflict,
+                severity: severity
+                    .map(plain)
+                    .or_else(|| {
+                        osv_advisories
+                            .get(id)
+                            .and_then(|entry| crate::priority::saved_assessment(entry, purl))
+                            .and_then(|assessment| assessment["cvss"].as_f64())
+                            .filter(|score| (0.0..=10.0).contains(score))
+                            .map(|score| format!("CVSS {score:.1}"))
+                    })
+                    .unwrap_or_else(|| "Unknown severity".to_owned()),
+                applicability: match evaluation["dependency_applicability"][purl].as_str() {
+                    Some("production") => "Production dependency use",
+                    Some("development_or_build") => "Development or build use",
+                    Some("inactive_test_data") => "Test fixture data",
+                    _ => "Production exposure unverified",
+                },
+            })
+        };
     if let Some(report) = &grype {
         Ok(report
             .findings
             .iter()
             .enumerate()
             .filter_map(|(index, finding)| {
-                if changes.is_some() && !finding_ids.contains(&(index + 1)) {
+                let purl = finding.artifact.purl.as_deref()?;
+                if changes.is_some()
+                    && !finding_ids.contains(&(index + 1))
+                    && !selectors.contains(&(finding.vulnerability.id.as_str(), purl))
+                {
                     return None;
                 }
-                let purl = finding.artifact.purl.as_deref()?;
                 let parsed = crate::inventory::usable_purl(
                     Some(purl),
                     Some(&finding.artifact.version),
@@ -217,7 +242,16 @@ async fn findings_context(
                     .contains_key(purl)
                     .then(|| crate::grype_remediation::verified_fixed_version(report, finding))
                     .flatten();
-                context(&finding.vulnerability.id, purl, &parsed, fix)
+                context(
+                    &finding.vulnerability.id,
+                    purl,
+                    &parsed,
+                    fix,
+                    Some(
+                        crate::grype_triage::Severity::from_report(&finding.vulnerability.severity)
+                            .label(),
+                    ),
+                )
             })
             .take(FINDINGS_LIMIT)
             .collect())
@@ -240,7 +274,7 @@ async fn findings_context(
                             .is_some_and(|revision| advisory["modified"].as_str() == Some(revision))
                     })
                     .and_then(|advisory| crate::osv::saved_published_fix(advisory, &parsed));
-                context(id, purl, &parsed, fix)
+                context(id, purl, &parsed, fix, None)
             })
             .take(FINDINGS_LIMIT)
             .collect())
@@ -263,13 +297,15 @@ fn plain(value: &str) -> String {
 
 pub(super) fn finding_text(findings: &[FindingContext]) -> String {
     let mut text = String::new();
-    for finding in findings {
+    for finding in findings.iter().take(3) {
         let fix = finding.published_fix.as_deref().unwrap_or("unknown");
         text.push_str(&format!(
-            "\n{} · {} · {} · published fix: {}",
-            finding.advisory, finding.package, finding.dependency_relationship, fix
+            "\n{} · {}\n{} · {} · Publisher-reported fix: {}",
+            finding.advisory, finding.package, finding.severity, finding.applicability, fix
         ));
-        if let Some(scope) = finding.dependency_scope.label() {
+        if finding.applicability == "Production exposure unverified"
+            && let Some(scope) = finding.dependency_scope.label()
+        {
             text.push_str(&format!(" · {scope}"));
         }
         if let Some(decision) = &finding.decision {
@@ -303,9 +339,6 @@ pub(super) fn finding_text(findings: &[FindingContext]) -> String {
                 "\n{}",
                 crate::correlation::REVIEW_PROVIDER_CONFLICT
             ));
-        }
-        if let Some(url) = &finding.advisory_url {
-            text.push_str(&format!(" · {url}"));
         }
     }
     text.trim_start().to_owned()

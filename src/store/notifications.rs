@@ -77,13 +77,15 @@ pub(crate) struct RemediationNotice {
     pub advisory: String,
     pub purl: String,
     pub fixed_purls: Vec<u8>,
+    pub fixed_scan_id: i64,
+    pub provider: String,
 }
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct NotificationAssessment {
     pub provider: String,
     pub evaluated_at: i64,
-    pub osv_report: Option<Vec<u8>>,
+    pub report: Vec<u8>,
 }
 
 // The evaluation lock (or SQLite write transaction) keeps this set stable
@@ -376,7 +378,7 @@ impl AdvisoryStore<'_> {
         macro_rules! read {
             ($db:expr, $selectors:literal) => {{
                 sqlx::QueryBuilder::new(concat!(
-                    "SELECT ", $selectors, ", r.occurrence_id AS occurrence, r.fixed_purls
+                    "SELECT ", $selectors, ", r.occurrence_id AS occurrence, r.fixed_purls, r.fixed_scan_id
                      FROM advisory_remediations r JOIN advisory_occurrences o ON o.id = r.occurrence_id
                      WHERE r.id = "
                 ))
@@ -389,11 +391,11 @@ impl AdvisoryStore<'_> {
             }};
         }
         Ok(match self {
-            Self::Sqlite(db) => read!(db, "o.advisory_id AS advisory, o.purl"),
-            Self::Postgres(db) => read!(db, "o.advisory_id AS advisory, o.purl"),
+            Self::Sqlite(db) => read!(db, "o.advisory_id AS advisory, o.purl, o.provider"),
+            Self::Postgres(db) => read!(db, "o.advisory_id AS advisory, o.purl, o.provider"),
             Self::Mysql(db) => read!(
                 db,
-                "CONVERT(o.advisory_id USING utf8mb4) AS advisory, CONVERT(o.purl USING utf8mb4) AS purl"
+                "CONVERT(o.advisory_id USING utf8mb4) AS advisory, CONVERT(o.purl USING utf8mb4) AS purl, CONVERT(o.provider USING utf8mb4) AS provider"
             ),
         })
     }
@@ -402,7 +404,6 @@ impl AdvisoryStore<'_> {
         self,
         target: i64,
         evaluation: i64,
-        include_osv_report: bool,
     ) -> Result<Option<NotificationAssessment>> {
         macro_rules! read {
             ($db:expr, $provider:literal, $date:literal) => {
@@ -411,19 +412,11 @@ impl AdvisoryStore<'_> {
                     $provider,
                     " AS provider, ",
                     $date,
-                    " AS evaluated_at, "
-                ))
-                .push(if include_osv_report {
-                    "CASE WHEN s.provider = 'OSV' THEN e.report END AS osv_report"
-                } else {
-                    "NULL AS osv_report"
-                })
-                .push(
-                    " FROM advisory_evaluations e
+                    " AS evaluated_at, e.report AS report FROM advisory_evaluations e
                      JOIN provider_scans s ON s.id = e.scan_id
                      JOIN inventory_snapshots i ON i.id = s.snapshot_id
-                     WHERE e.id = ",
-                )
+                    WHERE e.id = "
+                ))
                 .push_bind(evaluation)
                 .push(" AND i.target_id = ")
                 .push_bind(target)

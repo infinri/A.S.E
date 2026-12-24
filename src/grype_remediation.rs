@@ -276,6 +276,8 @@ pub(crate) async fn evaluate_scan(
         "distro": report.distro,
         "dpkg_remediation_coverage": if release.is_some() { "supported_release" } else { "unknown" },
         "tracked_matches": matches.len(),
+        "provider_matches": report.coverage.provider_matches,
+        "inventory_components": report.coverage.inventory_components,
         "untracked_matches": unmatched,
         "npm_rollback_candidates": rollbacks.iter().filter(|(purl, _)| purl.starts_with("pkg:npm/")).count(),
         "rollback_candidates": rollbacks.len(),

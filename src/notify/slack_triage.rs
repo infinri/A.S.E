@@ -66,7 +66,16 @@ pub(super) fn render(notice: &Notice) -> Value {
     if !notice.scope.is_empty() {
         blocks.push(section(format!("*{}*", literal(&notice.scope, 180))));
     }
+    if !notice.fields.is_empty() {
+        blocks.push(json!({"type":"section","fields":notice.fields.iter().map(|(label, value)|
+            json!({"type":"mrkdwn","text":format!("*{label}*\n{}", literal(value, 600)),"verbatim":true})).collect::<Vec<_>>() }));
+    }
     for (label, detail) in &notice.sections {
+        if *label == "Recommended action"
+            && (!notice.fields.is_empty() || notice.sections.len() > 1)
+        {
+            blocks.push(json!({"type":"divider"}));
+        }
         let text = detail
             .lines()
             .map(|line| literal(line, 1800))
@@ -94,33 +103,48 @@ pub(super) fn render(notice: &Notice) -> Value {
     json!({"text":fallback,"blocks":blocks,"unfurl_links":false,"unfurl_media":false,"mrkdwn":false})
 }
 
-pub(super) async fn other_payload(
+pub(super) async fn other_notice(
     store: AdvisoryStore<'_>,
     lease: &DeliveryLease,
     kind: NotificationKind,
     base: Option<&Url>,
     changes: Option<&[Change]>,
-) -> anyhow::Result<Value> {
-    let mut notice = Notice::for_lease(lease, kind, false);
-    let projects = store.portfolio_projects(Some(&[lease.target_id])).await?;
-    notice.scope = projects.first().map_or_else(
-        || "Project".to_owned(),
-        |project| literal(&crate::grype_triage::project_name(&project.name), 180),
-    );
-    notice.outcome(kind, lease.urgent_priority);
+    show_project: bool,
+    include_findings: bool,
+) -> anyhow::Result<Notice> {
+    let saved = if matches!(kind, NotificationKind::Advisory) {
+        store
+            .notification_assessment(lease.target_id, lease.evaluation_id)
+            .await?
+    } else {
+        None
+    };
+    let grype = saved
+        .as_ref()
+        .is_some_and(|row| row.provider == crate::grype::NAME);
+    let report = saved
+        .as_ref()
+        .and_then(|row| serde_json::from_slice::<Value>(&row.report).ok());
+    let mut notice = Notice::for_lease(lease, kind, grype);
+    if show_project
+        && let Some(project) = store
+            .portfolio_projects(Some(&[lease.target_id]))
+            .await?
+            .first()
+    {
+        notice.scope = literal(&crate::grype_triage::project_name(&project.name), 180);
+    }
+    notice.outcome(kind);
     let occurrence = match kind {
         NotificationKind::Advisory => {
-            let saved = store
-                .notification_assessment(lease.target_id, lease.evaluation_id, true)
-                .await?;
-            let report = saved.as_ref().and_then(|saved| {
+            if let Some(saved) = &saved {
                 notice.assessment_provenance(&saved.provider, saved.evaluated_at);
-                saved
-                    .osv_report
-                    .as_deref()
-                    .and_then(|report| serde_json::from_slice::<Value>(report).ok())
-            });
-            if let Some(report) = &report {
+            }
+            if grype {
+                if let Some(report) = &report {
+                    grype_results(&mut notice, report);
+                }
+            } else if let Some(report) = &report {
                 osv_results(&mut notice, report, lease.urgent_priority, changes);
             } else {
                 notice.add(
@@ -129,27 +153,132 @@ pub(super) async fn other_payload(
                 );
             }
             if let Some(changes) = changes {
-                let change = if let Some(report) = &report {
-                    osv_change(store, lease, changes, report)
-                        .await
-                        .unwrap_or_else(|_| super::change_text(&super::change_summary(changes)))
+                let change = if !grype && let Some(report) = &report {
+                    osv_change(store, lease, changes, report).await.ok()
                 } else {
-                    super::change_text(&super::change_summary(changes))
+                    None
                 };
-                notice.add("What changed", change);
+                notice.add(
+                    "What changed",
+                    change.unwrap_or_else(|| super::change_text(&super::change_summary(changes))),
+                );
             }
             None
         }
-        NotificationKind::VerifiedRemediation if base.is_some() => {
-            Some(store.notification_remediation(lease).await?.occurrence)
+        NotificationKind::VerifiedRemediation => {
+            let proof = store.notification_remediation(lease).await?;
+            notice.fields.push((
+                "Follow-up evidence",
+                format!(
+                    "{} scan #{}",
+                    match proof.provider.as_str() {
+                        crate::grype::NAME => "Grype",
+                        "OSV" => "OSV",
+                        _ => "Provider",
+                    },
+                    proof.fixed_scan_id
+                ),
+            ));
+            if include_findings {
+                let fixes: Vec<String> = serde_json::from_slice(&proof.fixed_purls)?;
+                notice.fields.extend([
+                    ("Advisory", literal(&proof.advisory, 128)),
+                    ("Previously affected", literal(&proof.purl, 170)),
+                    (
+                        "Verified fixed release",
+                        fixes
+                            .iter()
+                            .take(3)
+                            .map(|purl| literal(purl, 170))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    ),
+                ]);
+            }
+            Some(proof.occurrence)
         }
-        _ => None,
+        NotificationKind::PackageBehavior => {
+            if include_findings
+                && let Some((package, provider, raw)) =
+                    crate::store::package_behavior::notification_review(store, lease).await?
+            {
+                let provider = match provider.as_str() {
+                    "guarddog" => "GuardDog",
+                    "openssf_package_analysis" => "OpenSSF Package Analysis",
+                    _ => "Provider unavailable",
+                };
+                notice.fields.extend([
+                    ("Package", literal(&package, 170)),
+                    ("Review provider", provider.to_owned()),
+                    (
+                        "Production exposure",
+                        "Unverified by this provider review".to_owned(),
+                    ),
+                ]);
+                let report: Value = serde_json::from_slice(&raw)?;
+                let signals = report["signals"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|signal| signal["rule"].as_str())
+                    .take(3)
+                    .map(|rule| literal(rule, 96))
+                    .collect::<Vec<_>>();
+                if !signals.is_empty() {
+                    notice.heading = "Suspicious package behavior reported";
+                    notice.add("Reported behavior rules", signals.join(" · "));
+                } else if let Some(phases) = report["phases"].as_object() {
+                    let observations = ["install", "import", "execute"]
+                        .into_iter()
+                        .filter_map(|phase| {
+                            let activity = phases.get(phase)?.as_object()?;
+                            let counts = [
+                                ("socket_records", "socket"),
+                                ("command_records", "command"),
+                                ("file_write_records", "file-write"),
+                            ]
+                            .into_iter()
+                            .filter_map(|(field, label)| {
+                                activity
+                                    .get(field)?
+                                    .as_u64()
+                                    .map(|count| format!("{count} {label}"))
+                            })
+                            .collect::<Vec<_>>();
+                            (!counts.is_empty())
+                                .then(|| format!("{phase}: {} records", counts.join(" · ")))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    notice.add("Recorded sandbox observations", observations);
+                }
+            }
+            None
+        }
     };
-    notice.next_step(kind, lease.urgent_priority, changes);
     if let Some(base) = base {
-        notice.link_record(base, lease, kind, false, occurrence);
+        notice.link_record(base, lease, kind, grype, occurrence);
     }
-    Ok(render(&notice))
+    Ok(notice)
+}
+
+fn grype_results(notice: &mut Notice, report: &Value) {
+    for (key, label) in [
+        ("inventory_components", "Inventory components submitted"),
+        ("provider_matches", "Provider matches"),
+        ("tracked_matches", "Tracked findings"),
+        ("ignored_matches", "Provider-ignored matches"),
+    ] {
+        if let Some(count) = report[key].as_u64() {
+            notice.fields.push((label, count.to_string()));
+        }
+    }
+    if report["inventory_components"].as_u64().is_none() {
+        notice.add(
+            "Assessment coverage",
+            "The saved assessment does not report a submitted-component count.",
+        );
+    }
 }
 
 fn osv_results(
@@ -159,10 +288,25 @@ fn osv_results(
     changes: Option<&[Change]>,
 ) {
     let coverage = &report["match_coverage"];
-    let status = match coverage["status"].as_str() {
-        Some("queried") => "Complete for the recorded provider scope",
-        Some("partial") => "Partial",
+    let queries = coverage["package_queries"].as_u64();
+    let matches = report["matched_packages_and_advisories"].as_u64();
+    let status = match (queries, coverage["status"].as_str()) {
+        (Some(0), _) => "No package selectors assessed",
+        (Some(_), Some("queried")) => "Complete for the recorded provider scope",
+        (Some(_), Some("partial")) => "Partial",
         _ => "Unknown",
+    };
+    notice.assessment_followup = match (queries, matches, coverage["status"].as_str()) {
+        (Some(0), _, _) => Some(
+            "Review package eligibility and rerun the assessment with supported versioned selectors.",
+        ),
+        (Some(_), Some(0), Some("queried")) => Some(
+            "Continue monitoring the assessed inventory and reassess when dependencies change.",
+        ),
+        (_, _, Some("partial")) => Some(
+            "Review the covered findings, then assess skipped or excluded dependencies where possible.",
+        ),
+        _ => None,
     };
     let mut result = status.to_owned();
     for (field, label) in [
@@ -171,22 +315,58 @@ fn osv_results(
         ("excluded_selectors", "selectors excluded"),
     ] {
         if let Some(count) = coverage[field].as_u64()
-            && (field == "package_queries" || count > 0)
+            && count > 0
         {
+            let label = match (field, count) {
+                ("package_queries", 1) => "package selector assessed",
+                ("skipped_components", 1) => "component skipped",
+                ("excluded_selectors", 1) => "selector excluded",
+                _ => label,
+            };
             result.push_str(&format!(" · {count} {label}"));
         }
     }
-    notice.add("Assessment coverage", result);
-    if let Some(matches) = report["matched_packages_and_advisories"].as_u64() {
+    notice.fields.push(("Assessment coverage", result));
+    if priority.is_some() && (queries.is_none_or(|count| count == 0) || matches == Some(0)) {
+        notice.heading = "Priority alert needs evidence review";
+        notice.tone = Tone::Information;
+        notice.add("Saved priority", "This assessment does not establish the coverage or matches needed to explain the queued priority.");
+    }
+    if queries.is_some_and(|count| count > 0)
+        && let Some(matches) = matches
+    {
         match matches {
             0 => notice.add(
                 "Assessment results",
                 "No advisory matches within the recorded assessment scope.",
             ),
+            1 => notice.add("Assessment results", "1 recorded package-advisory match."),
             _ => notice.add(
                 "Assessment results",
                 format!("{matches} recorded package-advisory matches."),
             ),
+        }
+    }
+    if coverage["status"] == "partial" && queries.is_some_and(|count| count > 0) {
+        notice.add(
+            "Assessment limitations",
+            "Results cover the assessed selectors. Skipped or excluded packages still need review.",
+        );
+    }
+    if let Some(applicability) = report["dependency_applicability"].as_object() {
+        let production = applicability
+            .values()
+            .filter(|state| *state == "production")
+            .count();
+        let unknown = applicability
+            .values()
+            .filter(|state| *state == "unknown")
+            .count();
+        if production > 0 || unknown > 0 {
+            notice.fields.push((
+                "Deployment applicability",
+                format!("{production} production dependencies · {unknown} with unknown use"),
+            ));
         }
     }
     let Some((priority, changes)) = priority.zip(changes) else {
@@ -339,12 +519,8 @@ async fn saved_osv_report(
     evaluation: i64,
 ) -> anyhow::Result<Value> {
     Ok(
-        match store
-            .notification_assessment(target, evaluation, true)
-            .await?
-            .and_then(|saved| saved.osv_report)
-        {
-            Some(report) => serde_json::from_slice(&report)?,
+        match store.notification_assessment(target, evaluation).await? {
+            Some(saved) => serde_json::from_slice(&saved.report)?,
             None => Value::Null,
         },
     )
@@ -396,12 +572,13 @@ async fn assessment_change(store: AdvisoryStore<'_>, triage: &Triage) -> String 
     )
 }
 
-pub(super) async fn payload(
+pub(super) async fn grype_notice(
     store: AdvisoryStore<'_>,
     triage: &Triage,
     base: Option<&Url>,
     changes: Option<&[Change]>,
-) -> Value {
+    include_findings: bool,
+) -> Notice {
     let findings = triage.groups.iter().flatten();
     let actionable = || {
         findings
@@ -450,6 +627,19 @@ pub(super) async fn payload(
         "No vulnerability matches within this assessment scope.".to_owned()
     };
     notice.add("Security findings (matches)", findings);
+    notice.fields.push((
+        "Provider-reported matches",
+        scope.iter().sum::<usize>().to_string(),
+    ));
+    if let Ok(Some(saved)) = store
+        .notification_assessment(triage.target, triage.evaluation)
+        .await
+        && let Some(count) = serde_json::from_slice::<Value>(&saved.report)
+            .ok()
+            .and_then(|report| report["tracked_matches"].as_u64())
+    {
+        notice.fields.push(("Tracked findings", count.to_string()));
+    }
     let mut coverage = format!("{} inventory components submitted", triage.components);
     if triage.ignored_matches > 0 {
         coverage.push_str(&format!(
@@ -524,6 +714,47 @@ pub(super) async fn payload(
         notice.add("What needs attention", attention);
     }
 
+    if include_findings {
+        let changed: BTreeSet<_> = changes
+            .into_iter()
+            .flatten()
+            .flat_map(|change| change.finding_ids.iter().copied())
+            .collect();
+        let selectors: BTreeSet<_> = changes
+            .into_iter()
+            .flatten()
+            .filter_map(|change| Some((change.advisory.as_str(), change.purl.as_deref()?)))
+            .collect();
+        let sample = actionable()
+            .filter(|row| {
+                changes.is_none()
+                    || changed.contains(&row.id)
+                    || row
+                        .purl
+                        .as_deref()
+                        .is_some_and(|purl| selectors.contains(&(row.advisory.as_str(), purl)))
+            })
+            .take(3)
+            .map(|row| {
+                let fix = if row.provider_conflict.is_some() {
+                    "conflicting provider evidence"
+                } else {
+                    row.fixed_version.as_deref().unwrap_or("unknown")
+                };
+                format!(
+                    "{} · {} {}\n{} · Publisher-reported fix: {}",
+                    literal(&row.advisory, 128),
+                    literal(&row.package, 105),
+                    literal(&row.installed_version, 75),
+                    row.severity.label(),
+                    literal(fix, 75)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        notice.add("Affected software and advisories", sample);
+    }
+
     if has_matches {
         let action = if actionable().any(|row| row.provider_conflict.is_some()) {
             crate::correlation::REVIEW_PROVIDER_CONFLICT
@@ -537,6 +768,8 @@ pub(super) async fn payload(
             "Ask your developer or technology provider to review the findings and apply applicable updates."
         };
         notice.add("Recommended action", action);
+    } else {
+        notice.add("Recommended action", "Continue scheduled assessments and review the submitted inventory when software changes.");
     }
     if let Some(base) = base {
         if counts.critical > 0 {
@@ -550,5 +783,5 @@ pub(super) async fn payload(
             grype_url(base, triage.target, triage.evaluation, false),
         ));
     }
-    render(&notice)
+    notice
 }

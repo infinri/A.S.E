@@ -233,7 +233,7 @@ grype_summary = ["security"]
             server.shutdown()
     first, local_payload = sorted(first_deliveries, key=lambda payload: "Storefront" not in payload["text"])
     assert first["blocks"][0]["text"]["text"] == "Vulnerability assessment summary"
-    sections = [block["text"]["text"] for block in first["blocks"] if block["type"] == "section"]
+    sections = [block["text"]["text"] for block in first["blocks"] if block["type"] == "section" and "text" in block]
     assert "*Storefront API (fixture)*" in sections
     assert "*Security findings (matches)*\n8 critical · 1 high" in sections
     assert "*What changed*\nFirst comparable assessment for this project." in sections
@@ -296,7 +296,7 @@ def verify_links(first, local_payload):
 
     pages = {}
     for payload in (first, local_payload):
-        sections = "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section")
+        sections = "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section" and "text" in block)
         links = re.findall(r"<([^>]+)\|(Review critical findings|View technical report)>", sections)
         assert len(links) == 2
         for url, label in links:
@@ -358,7 +358,12 @@ def render(outputs, payloads, pages):
             if block["type"] == "header":
                 blocks.append(f'<h2>{escape(block["text"]["text"])}</h2>')
             elif block["type"] == "section":
-                blocks.append(f'<section>{markup(block["text"]["text"])}</section>')
+                content = [field["text"] for field in block.get("fields", [])]
+                if "text" in block:
+                    content.insert(0, block["text"]["text"])
+                blocks.append('<section>' + ''.join(f'<div>{markup(value)}</div>' for value in content) + '</section>')
+            elif block["type"] == "divider":
+                blocks.append("<hr>")
             elif block["type"] == "context":
                 blocks.append(f'<footer>{escape(block["elements"][0]["text"])}</footer>')
         cards.append("<article>" + "".join(blocks) + "</article>")

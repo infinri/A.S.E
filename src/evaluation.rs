@@ -178,6 +178,10 @@ pub(crate) async fn evaluate_with_sources(
         "stored scan is incomplete or its provider coverage is inconsistent"
     );
     let findings = &matches.provider_report.findings;
+    ensure!(
+        findings.is_empty() || matches.coverage.package_queries > 0,
+        "stored scan reports advisory matches without any assessed selectors"
+    );
     if let Some(selectors) = &matches.queried_purls {
         ensure!(
             selectors.len() == matches.coverage.package_queries

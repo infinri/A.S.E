@@ -56,9 +56,11 @@ pub(super) struct Notice {
     pub heading: &'static str,
     pub tone: Tone,
     pub scope: String,
+    pub fields: Vec<(&'static str, String)>,
     pub sections: Vec<(&'static str, String)>,
     pub links: Vec<(&'static str, Url)>,
     pub provenance: Option<String>,
+    pub assessment_followup: Option<&'static str>,
 }
 
 impl Notice {
@@ -67,9 +69,11 @@ impl Notice {
             heading,
             tone,
             scope,
+            fields: Vec::new(),
             sections: Vec::new(),
             links: Vec::new(),
             provenance: None,
+            assessment_followup: None,
         }
     }
 
@@ -130,31 +134,21 @@ impl Notice {
         self.provenance = Some(format!("{provider} · {time}"));
     }
 
-    pub(super) fn outcome(&mut self, kind: NotificationKind, priority: Option<i64>) {
+    pub(super) fn outcome(&mut self, kind: NotificationKind) {
         match kind {
-            NotificationKind::Advisory => match priority {
-                Some(2) => self.add(
-                    "Why immediate action is needed",
-                    "The saved policy decision qualifies this advisory group for immediate action.",
-                ),
-                Some(1) => self.add(
-                    "Why this matters",
-                    "The saved policy decision qualifies this advisory group for high-priority review.",
-                ),
-                _ => {}
-            },
+            NotificationKind::Advisory => {}
             NotificationKind::VerifiedRemediation => self.add(
                 "Verification",
                 "A follow-up assessment verified resolution within the assessed deployment scope.",
             ),
             NotificationKind::PackageBehavior => self.add(
-                "Reported behavior",
-                "A provider review of a package in the selected deployment warrants investigation. Malicious activity remains unconfirmed.",
+                "Review status",
+                "A provider flagged this release for investigation. Malicious activity remains unconfirmed.",
             ),
         }
     }
 
-    pub(super) fn next_step(
+    pub(super) fn delivery_next_step(
         &mut self,
         kind: NotificationKind,
         priority: Option<i64>,
@@ -170,6 +164,11 @@ impl Notice {
             {
                 "Check what changed in the deployment, restore the verified fix where applicable, and verify it again."
             }
+            NotificationKind::Advisory
+                if priority.is_some() && matches!(self.tone, Tone::Information) =>
+            {
+                "Open the saved assessment and reconcile the recorded priority with its coverage and matches."
+            }
             NotificationKind::Advisory => match priority {
                 Some(2) => {
                     "Investigate the qualifying evidence immediately. Verify deployment exposure and apply an applicable publisher-reported fix when available."
@@ -178,7 +177,7 @@ impl Notice {
                     "Review the qualifying evidence, then plan remediation based on exposure and available fixes."
                 }
                 _ => {
-                    "Review the assessment coverage and address findings that apply to the deployment."
+                    self.assessment_followup.unwrap_or("Review the assessment coverage and address findings that apply to the deployment.")
                 }
             },
             NotificationKind::VerifiedRemediation => {
@@ -220,9 +219,14 @@ impl Notice {
             ),
             NotificationKind::VerifiedRemediation => {
                 let Some(occurrence) = occurrence else { return };
+                let Some(verification) = lease.remediation_id else {
+                    return;
+                };
                 (
                     "View verification evidence",
-                    format!("remediation?target={target}&occurrence={occurrence}"),
+                    format!(
+                        "remediation?target={target}&occurrence={occurrence}&verification={verification}"
+                    ),
                 )
             }
             NotificationKind::PackageBehavior => (
@@ -246,6 +250,9 @@ impl Notice {
         if !self.scope.is_empty() {
             text.push_str(&format!("\n{}", self.scope));
         }
+        for (label, value) in &self.fields {
+            text.push_str(&format!("\n{label}: {value}"));
+        }
         for (label, detail) in &self.sections {
             text.push_str(&format!("\n\n{label}\n{detail}"));
         }
@@ -264,6 +271,12 @@ impl Notice {
             }),
             json!({"type": "TextBlock", "text": self.scope, "wrap": true}),
         ];
+        if !self.fields.is_empty() {
+            body.push(
+                json!({"type":"FactSet","facts": self.fields.iter().map(|(title, value)|
+                json!({"title": title, "value": teams_literal(value)})).collect::<Vec<_>>() }),
+            );
+        }
         for (label, detail) in &self.sections {
             body.push(json!({
                 "type": "TextBlock", "text": label, "weight": "bolder", "wrap": true

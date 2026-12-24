@@ -137,7 +137,7 @@ def capture(binary, output, baseline, dashboard, with_history=True):
         if not baseline:
             blocks = payload["blocks"]
             assert blocks[0]["text"]["text"] == "Vulnerability assessment summary"
-            sections = [block["text"]["text"] for block in blocks if block["type"] == "section"]
+            sections = [block["text"]["text"] for block in blocks if block["type"] == "section" and "text" in block]
             assert "*Storefront*" in sections
             assert "*Security findings (matches)*\n6 critical · 3 high · 1 medium · 1 low" in sections
             change = next(section for section in sections if section.startswith("*What changed*"))

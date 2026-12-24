@@ -33,6 +33,29 @@ pub(super) async fn delivery_status(store: AdvisoryStore<'_>, id: i64) -> Result
     }))
 }
 
+pub(crate) async fn notification_review(
+    store: AdvisoryStore<'_>,
+    lease: &DeliveryLease,
+) -> Result<Option<(String, String, Vec<u8>)>> {
+    Ok(with_store!(store, db, {
+        let mut query = QueryBuilder::new(
+            "SELECT e.purl, e.provider, e.report FROM package_behavior_deliveries d
+             JOIN package_behavior_evidence e ON e.id = d.evidence_id WHERE d.id = ",
+        );
+        query
+            .push_bind(lease.id)
+            .push(" AND d.target_id = ")
+            .push_bind(lease.target_id)
+            .push(" AND d.evidence_id = ")
+            .push_bind(lease.evaluation_id)
+            .push(" AND d.destination = ")
+            .push_bind(&lease.destination)
+            .build_query_as()
+            .fetch_optional(&db.pool)
+            .await?
+    }))
+}
+
 pub async fn queue(
     store: AdvisoryStore<'_>,
     config: &Config,

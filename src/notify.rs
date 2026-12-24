@@ -110,7 +110,7 @@ impl Destination {
     }
 
     pub(crate) fn finding_details_enabled(&self) -> bool {
-        matches!(self, Self::Webhook(destination) | Self::Teams(destination) if destination.include_findings)
+        matches!(self, Self::Slack(destination) | Self::Webhook(destination) | Self::Teams(destination) if destination.include_findings)
     }
 
     pub(crate) fn validate_dashboard_base(&self) -> Result<()> {
@@ -272,33 +272,18 @@ fn webhook_payload(lease: &DeliveryLease, kind: NotificationKind) -> Value {
     payload
 }
 
-async fn restricted_notice(
+async fn add_finding_sample(
+    notice: &mut Notice,
+    sample: &mut FindingSample,
     store: AdvisoryStore<'_>,
     lease: &DeliveryLease,
-    kind: NotificationKind,
-    summary: Option<&BTreeMap<Reason, usize>>,
-) -> (Notice, bool) {
-    let assessment = if matches!(kind, NotificationKind::Advisory) {
-        store
-            .notification_assessment(lease.target_id, lease.evaluation_id, false)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    let grype = assessment
-        .as_ref()
-        .is_some_and(|item| item.provider == crate::grype::NAME);
-    let mut notice = Notice::for_lease(lease, kind, grype);
-    if let Some(assessment) = assessment {
-        notice.assessment_provenance(&assessment.provider, assessment.evaluated_at);
+    changes: Option<&[Change]>,
+) {
+    match sample.get(store, lease, changes).await {
+        Ok([]) => {}
+        Ok(findings) => notice.add("Affected software and advisories", finding_text(findings)),
+        Err(_) => notice.add("Finding details", "Saved finding details are unavailable."),
     }
-    notice.outcome(kind, lease.urgent_priority);
-    if let Some(summary) = summary {
-        notice.add("What changed", change_text(summary));
-    }
-    (notice, grype)
 }
 
 #[derive(Subcommand)]
@@ -450,8 +435,10 @@ pub(crate) async fn deliver(
         let outcome = match destination {
             PreparedDestination::Http(client, provider, endpoint, include_findings, base) => {
                 let payload = match provider {
-                    HttpProvider::Slack => {
-                        let triage = if matches!(kind, NotificationKind::Advisory)
+                    HttpProvider::Slack | HttpProvider::Teams => {
+                        let slack = matches!(provider, HttpProvider::Slack);
+                        let triage = if slack
+                            && matches!(kind, NotificationKind::Advisory)
                             && lease.urgent_priority.is_none()
                         {
                             crate::grype_triage::load(
@@ -464,18 +451,51 @@ pub(crate) async fn deliver(
                         } else {
                             None
                         };
-                        if let Some(triage) = triage {
-                            slack_triage::payload(store, &triage, base.as_ref(), changes.as_deref())
-                                .await
+                        let mut notice = if let Some(triage) = &triage {
+                            slack_triage::grype_notice(
+                                store,
+                                triage,
+                                base.as_ref(),
+                                changes.as_deref(),
+                                *include_findings,
+                            )
+                            .await
                         } else {
-                            slack_triage::other_payload(
+                            slack_triage::other_notice(
                                 store,
                                 &lease,
                                 kind,
                                 base.as_ref(),
                                 changes.as_deref(),
+                                slack || *include_findings,
+                                *include_findings,
                             )
                             .await?
+                        };
+                        if triage.is_none()
+                            && *include_findings
+                            && matches!(kind, NotificationKind::Advisory)
+                        {
+                            add_finding_sample(
+                                &mut notice,
+                                &mut sample,
+                                store,
+                                &lease,
+                                changes.as_deref(),
+                            )
+                            .await;
+                        }
+                        if triage.is_none() {
+                            notice.delivery_next_step(
+                                kind,
+                                lease.urgent_priority,
+                                changes.as_deref(),
+                            );
+                        }
+                        if slack {
+                            slack_triage::render(&notice)
+                        } else {
+                            notice.teams()
                         }
                     }
                     HttpProvider::Webhook => {
@@ -505,55 +525,21 @@ pub(crate) async fn deliver(
                         }
                         payload
                     }
-                    HttpProvider::Teams => {
-                        let (mut notice, grype) =
-                            restricted_notice(store, &lease, kind, summary.as_ref()).await;
-                        let mut occurrence = None;
-                        if *include_findings && matches!(kind, NotificationKind::Advisory) {
-                            match sample.get(store, &lease, changes.as_deref()).await {
-                                Ok([]) => {}
-                                Ok(findings) => notice.add(
-                                    "Finding sample from the saved assessment",
-                                    finding_text(findings),
-                                ),
-                                Err(_) => notice
-                                    .add("Assessment results", "Finding context is unavailable."),
-                            }
-                        }
-                        if (*include_findings || base.is_some())
-                            && matches!(kind, NotificationKind::VerifiedRemediation)
-                        {
-                            let proof = store.notification_remediation(&lease).await?;
-                            occurrence = Some(proof.occurrence);
-                            if *include_findings {
-                                let fixes: Vec<String> =
-                                    serde_json::from_slice(&proof.fixed_purls)?;
-                                let fixed = fixes
-                                    .iter()
-                                    .take(4)
-                                    .map(|purl| slack_triage::literal(purl, 170))
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                notice.add("Verification evidence", format!(
-                                    "Advisory: {}\nPrevious release: {}\nVerified release: {fixed}",
-                                    slack_triage::literal(&proof.advisory, 128),
-                                    slack_triage::literal(&proof.purl, 170),
-                                ));
-                            }
-                        }
-                        notice.next_step(kind, lease.urgent_priority, changes.as_deref());
-                        if let Some(base) = base {
-                            notice.link_record(base, &lease, kind, grype, occurrence);
-                        }
-                        notice.teams()
-                    }
                 };
                 send_http(client, provider, endpoint, &lease, &payload).await
             }
             PreparedDestination::Email(destination) => {
-                let (mut notice, _) =
-                    restricted_notice(store, &lease, kind, summary.as_ref()).await;
-                notice.next_step(kind, lease.urgent_priority, changes.as_deref());
+                let mut notice = slack_triage::other_notice(
+                    store,
+                    &lease,
+                    kind,
+                    None,
+                    changes.as_deref(),
+                    false,
+                    false,
+                )
+                .await?;
+                notice.delivery_next_step(kind, lease.urgent_priority, changes.as_deref());
                 destination.send(&lease, &notice).await
             }
         };

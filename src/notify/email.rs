@@ -159,6 +159,14 @@ fn multipart(notice: &Notice) -> MultiPart {
             r#"<p style="margin:0 0 16px;color:#C5B9A5">{scope}</p>"#
         );
     }
+    for (label, value) in &notice.fields {
+        let label = html_escape(label);
+        let value = html_escape(value);
+        let _ = write!(
+            html,
+            r#"<p style="margin:4px 0;overflow-wrap:anywhere"><span style="color:#C5B9A5">{label}</span> <strong>{value}</strong></p>"#
+        );
+    }
     for (label, detail) in &notice.sections {
         let label = html_escape(label);
         let detail = html_escape(detail).replace('\n', "<br>");
