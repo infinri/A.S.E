@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] (standalone A.S.E. V2 candidate `2.0.0-rc.1`)
+## [2.0.0]
 
 ### Added
 
@@ -25,6 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Release status
 
-The internal V2 and V3 engineering milestones are qualified for their documented scope. Owner-controlled production acceptance, independent specialist review and public signed release remain pending. See the [engineering matrix](docs/rebuild/engineering-completion.md).
+The stable release uses the exact approved source revision and its signed native bundles. The [release procedure](docs/rebuild/release.md) describes the required receipts. Independent specialist review, extended production monitoring and larger-scale performance work continue separately.
 
 [Historical PHP changelog](https://github.com/infinri/A.S.E/blob/bb426e96777e474a983be5d4a00e3b7065a6e2f7/CHANGELOG.md#historical-unreleased-php-changes)

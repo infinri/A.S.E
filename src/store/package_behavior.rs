@@ -111,7 +111,7 @@ pub enum Command {
 
 mod outbox;
 pub use outbox::queue;
-pub(crate) use outbox::{authorized_routes, claim};
+pub(crate) use outbox::{authorized_routes, claim, notification_review};
 
 #[derive(Serialize, sqlx::FromRow)]
 struct Receipt {

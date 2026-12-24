@@ -3,7 +3,7 @@ use std::{io::Write, sync::Arc};
 use axum::{
     Extension, Json,
     extract::{MatchedPath, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -360,9 +360,25 @@ pub(super) async fn browser_headers(
     if !hosts.iter().any(|allowed| Some(allowed.as_str()) == host) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let is_brand_asset = matches!(*request.method(), Method::GET | Method::HEAD)
+        && matches!(
+            request.uri().path(),
+            "/infinri-logo-champagne.webp"
+                | "/fonts/cinzel-variable.woff2"
+                | "/fonts/sourcesans3-variable.woff2"
+                | "/fonts/jetbrainsmono-variable.woff2"
+        );
     let mut response = next.run(request).await;
+    let cache_control = if is_brand_asset && response.status().is_success() {
+        "public, max-age=86400"
+    } else {
+        "no-store"
+    };
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("same-origin"),
@@ -374,7 +390,7 @@ pub(super) async fn browser_headers(
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         ),
     );
     response

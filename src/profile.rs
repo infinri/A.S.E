@@ -341,7 +341,10 @@ pub(crate) fn update(
             match (provider, db_cache) {
                 (LocalProvider::Grype, Some(cache)) => {
                     crate::grype::resolve_cache(&cache)?;
-                    settings["db_cache"] = toml::Value::try_from(cache)?;
+                    settings
+                        .as_table_mut()
+                        .context("invalid provider settings")?
+                        .insert("db_cache".into(), toml::Value::try_from(cache)?);
                 }
                 (LocalProvider::Syft, None) => (),
                 _ => anyhow::bail!("supply --db-cache only for Grype"),

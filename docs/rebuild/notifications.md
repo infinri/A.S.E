@@ -22,11 +22,25 @@ allowed_host = "notifications.example.org"
 
 Use `provider = "teams"` for an approved Teams Workflows webhook that accepts
 an Adaptive Card. Specify its actual workflow hostname in `allowed_host`.
+For Slack, Teams and security email, set `dashboard_base_url` on the destination when its
+audience is approved to receive authenticated record links. Use an HTTPS root
+URL or a loopback HTTP URL for a local test. The dashboard verifies each
+recipient’s access to the linked project.
+Without a dashboard URL, use the project and saved record references in the
+message to locate the evidence after sign-in. Assessment and evidence links
+open the full saved results when the message shows a preview.
 Keep each configured destination ID attached to one logical recipient when
 rotating credentials. The worker accepts HTTPS on port 443, matches the
 configured hostname exactly, and disables redirects.
 [Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) ·
 [Teams Workflows webhooks](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)
+
+In **Your Apps**, select the Slack app that owns the configured incoming
+webhook. In **Basic Information → Display Information**, set the display name
+to **A.S.E. Security Intelligence**, upload the [512 × 512 Infinri ram](../../dashboard/infinri-ram.png)
+as the app icon, and save. Use **Incoming Webhooks** to confirm the isolated
+test channel before sending an acceptance message. Incoming webhooks inherit
+their app identity. [Slack Your Apps](https://api.slack.com/apps) · [Slack app display settings](https://docs.slack.dev/surfaces/app-home/#using-the-about-tab)
 
 ```sh
 ase --config ase.toml notify enqueue --evaluation 42 --destination security --destination audit
@@ -184,6 +198,8 @@ from = "ase@example.org"
 to = "triage@example.org"
 username_env = "ASE_SMTP_USERNAME"
 password_env = "ASE_SMTP_PASSWORD"
+# Optional authenticated record links for this recipient
+dashboard_base_url = "https://ase.example.org/"
 ```
 
 The worker loads SMTP credentials from its environment. Use
@@ -194,7 +210,9 @@ that cannot upgrade stops before authentication or message submission.
 [Lettre SMTP TLS modes](https://docs.rs/lettre/0.11.25/lettre/transport/smtp/struct.AsyncSmtpTransport.html)
 
 The same `notify enqueue`, `notify deliver`, and `notify status` commands
-work with email destinations. SMTP 4xx and transport errors retry with
+work with email destinations. The HTML and plain-text bodies use the same
+record scope. Package-level details are available after dashboard sign-in.
+SMTP 4xx and transport errors retry with
 bounded backoff, and definitive SMTP 5xx responses record terminal failure.
 Acceptance by the relay records the delivery as delivered. The saved
 delivery key determines a stable Message-ID across retries. SMTP relay
@@ -308,6 +326,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp \
   --add-host hooks.slack.com:127.0.0.1 --add-host teams.test:127.0.0.1 \
   --add-host audit.test:127.0.0.1 --add-host smtp.test:127.0.0.1 \
+  --add-host api.osv.dev:127.0.0.1 --add-host api.first.org:127.0.0.1 --add-host www.cisa.gov:127.0.0.1 \
   -v "$PWD/target/debug/ase:/ase:ro" -v "$PWD/qualification/notification_delivery.py:/fixture.py:ro" \
   mcr.microsoft.com/playwright/python:v1.51.0-noble python3 /fixture.py /ase
 ```
@@ -337,6 +356,13 @@ advisory or the saved evaluation for full evidence.
 Automatic deliveries sample the exact findings that triggered the route.
 Explicit manual deliveries retain the saved evaluation sample. Review the
 destination's data access before enabling it.
+
+On approved Slack and Teams destinations, the same option includes the affected
+and verified fixed releases for remediation, and the package and provider's
+reported behavior for package reviews. SMTP security messages give the project
+and evidence record IDs under their existing disclosure rules. The dashboard's
+integration destination view shows which Slack and Teams destinations have
+finding details and authenticated links enabled.
 
 A ticket relay can consume the generic HTTPS payload and use
 `Idempotency-Key` to deduplicate delivery retries. Use a separate persisted

@@ -848,6 +848,7 @@ mod tests {
         }))?;
         let advisory = Advisory {
             id: "OSV-1".into(),
+            summary: None,
             aliases: vec![],
             modified: "".into(),
             published: None,
@@ -935,6 +936,7 @@ mod tests {
         let scan = deployed_scan();
         let mut advisory = Advisory {
             id: "OSV-1".into(),
+            summary: None,
             aliases: vec![cve.into()],
             modified: "".into(),
             published: None,
@@ -1001,6 +1003,7 @@ mod tests {
         let scan = deployed_scan();
         let advisory = Advisory {
             id: "OSV-SYNTHETIC".into(),
+            summary: None,
             aliases: vec!["ASE-JAVA-FIXTURE".into()],
             modified: "".into(),
             published: None,

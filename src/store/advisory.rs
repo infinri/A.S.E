@@ -538,6 +538,7 @@ mod tests {
                 .first()
                 .map(|finding| Advisory {
                     id: finding.id.clone(),
+                    summary: None,
                     aliases: vec![],
                     modified: finding.modified.clone(),
                     published: None,
@@ -730,6 +731,80 @@ mod tests {
         let history = store.occurrence_history(target, occurrence, 0).await?;
         let states = history["states"].as_array().unwrap();
         assert_eq!(states.len(), 5);
+        let assessments = store.portfolio_current_assessments(&[target]).await?;
+        assert_eq!(assessments.len(), 2);
+        assert!(
+            assessments
+                .iter()
+                .any(|record| record.id == restored && record.provider == "OSV")
+        );
+        assert!(
+            assessments
+                .iter()
+                .any(|record| record.id == grype_eval && record.provider == "grype")
+        );
+        assert!(store.portfolio_current_assessments(&[]).await?.is_empty());
+        let mut grype_alias_context = None;
+        store
+            .portfolio_evaluations(&[target], Some(grype_eval), true, false, |evaluation| {
+                grype_alias_context = Some(evaluation.has_osv_evidence);
+                true
+            })
+            .await?;
+        assert_eq!(grype_alias_context, Some(true));
+        let last_assessment = store.portfolio_last_assessments(&[target]).await?;
+        assert_eq!(
+            last_assessment,
+            vec![(
+                target,
+                assessments.iter().map(|row| row.date).max().unwrap()
+            )]
+        );
+        assert!(
+            store
+                .portfolio_last_assessments(&[missing_target])
+                .await?
+                .is_empty()
+        );
+        let selected = store.portfolio_occurrences(&[target], 20, true).await?;
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(|record| record.selected_observation));
+        let page = store
+            .portfolio_occurrence_page(&[target], 1, true, Some(selected[0].id), Some(0))
+            .await?;
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, selected[1].id);
+        assert_eq!(page[0].active_exception_id, None);
+        assert_eq!(store.portfolio_verified_fix_count(&[target]).await?, 0);
+        let projects = store
+            .portfolio_project_page(Some(&[target]), None, 1)
+            .await?;
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, target);
+        assert!(
+            store
+                .portfolio_project_page(Some(&[target]), Some(target), 1)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(
+            store.portfolio_finding_source(occurrence, true).await?,
+            Some((target, Some(purl.to_owned())))
+        );
+        assert_eq!(
+            store.portfolio_finding_source(grype_eval, false).await?,
+            Some((target, None))
+        );
+        let mut evaluated_grype = false;
+        store
+            .portfolio_evaluations(&[target], None, true, true, |evaluation| {
+                if evaluation.id == grype_eval {
+                    evaluated_grype = evaluation.grype_assessment.is_some();
+                }
+                true
+            })
+            .await?;
+        assert!(evaluated_grype);
         for (row, (evaluation, state)) in states.iter().zip([
             (first_eval, "observed"),
             (confirmation, "not_observed"),
@@ -742,6 +817,20 @@ mod tests {
             assert_eq!(row["baseline"], false);
             let _ = chrono::DateTime::parse_from_rfc3339(row["evaluated_at"].as_str().unwrap())?;
         }
+        assert_eq!(
+            store
+                .portfolio_occurrence_changes(&[target], 0)
+                .await?
+                .len(),
+            4
+        );
+        assert!(store.portfolio_occurrence_changes(&[], 0).await?.is_empty());
+        assert!(
+            store
+                .portfolio_occurrence_changes(&[target], crate::runtime::unix_seconds()? + 60)
+                .await?
+                .is_empty()
+        );
         assert_eq!(
             store
                 .occurrence_history(target, occurrence, withdrawn)

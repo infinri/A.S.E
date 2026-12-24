@@ -25,6 +25,7 @@ struct PersistedScan {
 struct PersistedCoverage {
     package_queries: usize,
     skipped: Vec<serde::de::IgnoredAny>,
+    excluded_selectors: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -32,6 +33,8 @@ struct ScanCoverage<'a> {
     status: &'a str,
     package_queries: usize,
     skipped_components: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excluded_selectors: Option<usize>,
     exact_selectors_recorded: bool,
 }
 
@@ -114,6 +117,27 @@ pub(crate) async fn evaluate(
     active_policies: &[crate::risk_policy::Activation],
     expected_scan: Option<i64>,
 ) -> Result<EvaluationOutcome> {
+    evaluate_with_sources(
+        store,
+        target,
+        provider,
+        schedule,
+        active_policies,
+        expected_scan,
+        true,
+    )
+    .await
+}
+
+pub(crate) async fn evaluate_with_sources(
+    store: AdvisoryStore<'_>,
+    target: i64,
+    provider: &impl AdvisoryProvider,
+    schedule: Option<(&EvaluationLease, &NotificationRoutes)>,
+    active_policies: &[crate::risk_policy::Activation],
+    expected_scan: Option<i64>,
+    additional_sources: bool,
+) -> Result<EvaluationOutcome> {
     let scan = store
         .latest_scan(target, Some(provider.name()))
         .await?
@@ -128,12 +152,14 @@ pub(crate) async fn evaluate(
     );
     ensure!(
         expected_scan.is_none_or(|id| id == scan.id),
-        "the OSV report changed before the scheduled evaluation"
+        "the OSV report differs from the expected scan"
     );
     let previous = store.evaluation_generation(scan.id).await?;
     let matches: PersistedScan =
         serde_json::from_slice(&scan.report).context("could not read matches from stored scan")?;
-    let expected_status = if matches.coverage.skipped.is_empty() {
+    let expected_status = if matches.coverage.skipped.is_empty()
+        && matches.coverage.excluded_selectors.unwrap_or(0) == 0
+    {
         "queried"
     } else {
         "partial"
@@ -152,6 +178,10 @@ pub(crate) async fn evaluate(
         "stored scan is incomplete or its provider coverage is inconsistent"
     );
     let findings = &matches.provider_report.findings;
+    ensure!(
+        findings.is_empty() || matches.coverage.package_queries > 0,
+        "stored scan reports advisory matches without any assessed selectors"
+    );
     if let Some(selectors) = &matches.queried_purls {
         ensure!(
             selectors.len() == matches.coverage.package_queries
@@ -162,7 +192,14 @@ pub(crate) async fn evaluate(
             "stored scan coverage does not match its queried selectors"
         );
     }
-    let details = provider.enrich(findings).await?;
+    let details = if !additional_sources
+        && expected_scan.is_some()
+        && matches.coverage.excluded_selectors.is_some()
+    {
+        provider.enrich_reviewed(findings).await?
+    } else {
+        provider.enrich(findings).await?
+    };
     let observed_at = UNIX_EPOCH.elapsed()?.as_secs();
     let observed_at_signed = i64::try_from(observed_at)?;
     let mut by_id = BTreeMap::new();
@@ -220,13 +257,17 @@ pub(crate) async fn evaluate(
             });
         }
     }
-    let cves = details
-        .iter()
-        .filter(|advisory| !by_id[advisory.id.as_str()])
-        .flat_map(Advisory::identifiers)
-        .filter(|id| is_cve(id))
-        .collect();
-    let sources = intelligence::fetch_signals(cves).await?;
+    let sources = if additional_sources {
+        let cves = details
+            .iter()
+            .filter(|advisory| !by_id[advisory.id.as_str()])
+            .flat_map(Advisory::identifiers)
+            .filter(|id| is_cve(id))
+            .collect();
+        intelligence::fetch_signals(cves).await?
+    } else {
+        Intelligence::default()
+    };
     let mut advisories = details
         .iter()
         .map(|advisory| {
@@ -279,6 +320,7 @@ pub(crate) async fn evaluate(
             status: &matches.status,
             package_queries: matches.coverage.package_queries,
             skipped_components: matches.coverage.skipped.len(),
+            excluded_selectors: matches.coverage.excluded_selectors,
             exact_selectors_recorded: matches.queried_purls.is_some(),
         },
         sources,
@@ -640,6 +682,7 @@ mod tests {
     fn active_malicious_package_report_is_urgent_without_cve_scores() -> Result<()> {
         let mut advisory = Advisory {
             id: "MAL-2026-123".into(),
+            summary: None,
             aliases: vec![],
             modified: "2026-12-01T00:00:00Z".into(),
             severity: vec![],
@@ -664,6 +707,7 @@ mod tests {
     fn explicit_aliases_resolve_without_guessing_between_multiple_cves() -> Result<()> {
         let mut advisory = Advisory {
             id: "GHSA-35jh-r3h4-6jhm".into(),
+            summary: None,
             aliases: vec!["CVE-2021-23337".into(), "CVE-malformed".into()],
             modified: "2026-12-04T00:00:00Z".into(),
             published: None,
@@ -717,6 +761,7 @@ mod tests {
     fn evaluates_package_severity_without_spreading_it_to_other_packages() -> Result<()> {
         let advisory = Advisory {
             id: "TEST-1".into(),
+            summary: None,
             aliases: vec![],
             modified: "2026-12-01T00:00:00Z".into(),
             published: None,

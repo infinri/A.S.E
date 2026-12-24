@@ -71,6 +71,21 @@ pub struct EvaluationSchedule {
     pub actions: ScheduledActions,
 }
 
+#[derive(Default, sqlx::FromRow)]
+pub(crate) struct ScheduleFacts {
+    pub enabled: Option<bool>,
+    pub interval_seconds: Option<i64>,
+    pub next_due_at: Option<i64>,
+    pub lease_expires_at: Option<i64>,
+    pub last_succeeded_at: Option<i64>,
+    pub last_failed_at: Option<i64>,
+    pub consecutive_failures: Option<i64>,
+    pub rematch_observation_id: Option<i64>,
+    pub scan_grype: Option<bool>,
+    pub refresh_inventory: Option<bool>,
+    pub evaluate_osv: Option<bool>,
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct EvaluationLease {
     #[sqlx(skip)]

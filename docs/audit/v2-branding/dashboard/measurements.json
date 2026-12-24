@@ -1,0 +1,510 @@
+{
+  "workload": "Cold sign-in first visit, same-context document return, warm Notifications to Overview after successful sign-in. Seven interleaved repetitions per viewport.",
+  "before": {
+    "assets": {
+      "/": {
+        "status": 200,
+        "bytes": 17166,
+        "mime": "text/html; charset=utf-8",
+        "cache": "no-store"
+      },
+      "/app.css": {
+        "status": 200,
+        "bytes": 30524,
+        "mime": "text/css",
+        "cache": "no-store"
+      },
+      "/app.js": {
+        "status": 200,
+        "bytes": 269097,
+        "mime": "text/javascript",
+        "cache": "no-store"
+      },
+      "/system.js": {
+        "status": 200,
+        "bytes": 58596,
+        "mime": "text/javascript",
+        "cache": "no-store"
+      },
+      "/infinri-mark.svg": {
+        "status": 200,
+        "bytes": 31432,
+        "mime": "image/svg+xml",
+        "cache": "no-store"
+      },
+      "/infinri-logo-champagne.webp": {
+        "status": 404,
+        "bytes": 0,
+        "mime": null,
+        "cache": "no-store"
+      },
+      "/fonts/cinzel-variable.woff2": {
+        "status": 404,
+        "bytes": 0,
+        "mime": null,
+        "cache": "no-store"
+      },
+      "/fonts/sourcesans3-variable.woff2": {
+        "status": 404,
+        "bytes": 0,
+        "mime": null,
+        "cache": "no-store"
+      },
+      "/fonts/jetbrainsmono-variable.woff2": {
+        "status": 404,
+        "bytes": 0,
+        "mime": null,
+        "cache": "no-store"
+      }
+    },
+    "screens": {
+      "desktop": {
+        "signInFonts": [],
+        "keyboardFocus": "passed",
+        "viewportFit": "passed",
+        "sameOrigin": "passed"
+      },
+      "mobile": {
+        "signInFonts": [],
+        "keyboardFocus": "passed",
+        "viewportFit": "passed",
+        "sameOrigin": "passed"
+      }
+    },
+    "desktop": {
+      "coldSignInP50": 56,
+      "returnToSignInP50": 36,
+      "warmOverviewP50": 27,
+      "samples": [
+        {
+          "cold": 55,
+          "returnTime": 36,
+          "warm": 30,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 56,
+          "returnTime": 36,
+          "warm": 29,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 59,
+          "returnTime": 37,
+          "warm": 26,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 59,
+          "returnTime": 35,
+          "warm": 27,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 61,
+          "returnTime": 42,
+          "warm": 26,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 49,
+          "returnTime": 31,
+          "warm": 26,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 45,
+          "returnTime": 31,
+          "warm": 27,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        }
+      ]
+    },
+    "mobile": {
+      "coldSignInP50": 49,
+      "returnToSignInP50": 31,
+      "warmOverviewP50": 26,
+      "samples": [
+        {
+          "cold": 49,
+          "returnTime": 31,
+          "warm": 26,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 50,
+          "returnTime": 31,
+          "warm": 27,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 46,
+          "returnTime": 28,
+          "warm": 26,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 47,
+          "returnTime": 30,
+          "warm": 28,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 57,
+          "returnTime": 35,
+          "warm": 27,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 46,
+          "returnTime": 32,
+          "warm": 26,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        },
+        {
+          "cold": 53,
+          "returnTime": 33,
+          "warm": 26,
+          "coldBrandBytes": {},
+          "returnBrandBytes": {}
+        }
+      ]
+    }
+  },
+  "after": {
+    "assets": {
+      "/": {
+        "status": 200,
+        "bytes": 17306,
+        "mime": "text/html; charset=utf-8",
+        "cache": "no-store"
+      },
+      "/app.css": {
+        "status": 200,
+        "bytes": 31960,
+        "mime": "text/css",
+        "cache": "no-store"
+      },
+      "/app.js": {
+        "status": 200,
+        "bytes": 269403,
+        "mime": "text/javascript",
+        "cache": "no-store"
+      },
+      "/system.js": {
+        "status": 200,
+        "bytes": 58773,
+        "mime": "text/javascript",
+        "cache": "no-store"
+      },
+      "/infinri-mark.svg": {
+        "status": 200,
+        "bytes": 31519,
+        "mime": "image/svg+xml",
+        "cache": "no-store"
+      },
+      "/infinri-logo-champagne.webp": {
+        "status": 200,
+        "bytes": 26026,
+        "mime": "image/webp",
+        "cache": "public, max-age=86400"
+      },
+      "/fonts/cinzel-variable.woff2": {
+        "status": 200,
+        "bytes": 48008,
+        "mime": "font/woff2",
+        "cache": "public, max-age=86400"
+      },
+      "/fonts/sourcesans3-variable.woff2": {
+        "status": 200,
+        "bytes": 169404,
+        "mime": "font/woff2",
+        "cache": "public, max-age=86400"
+      },
+      "/fonts/jetbrainsmono-variable.woff2": {
+        "status": 200,
+        "bytes": 71656,
+        "mime": "font/woff2",
+        "cache": "public, max-age=86400"
+      }
+    },
+    "screens": {
+      "desktop": {
+        "signInFonts": [
+          [
+            "Cinzel",
+            "loaded"
+          ],
+          [
+            "Source Sans 3",
+            "loaded"
+          ],
+          [
+            "JetBrains Mono",
+            "unloaded"
+          ]
+        ],
+        "keyboardFocus": "passed",
+        "viewportFit": "passed",
+        "sameOrigin": "passed"
+      },
+      "mobile": {
+        "signInFonts": [
+          [
+            "Cinzel",
+            "loaded"
+          ],
+          [
+            "Source Sans 3",
+            "loaded"
+          ],
+          [
+            "JetBrains Mono",
+            "unloaded"
+          ]
+        ],
+        "keyboardFocus": "passed",
+        "viewportFit": "passed",
+        "sameOrigin": "passed"
+      }
+    },
+    "desktop": {
+      "coldSignInP50": 63,
+      "returnToSignInP50": 40,
+      "warmOverviewP50": 28,
+      "samples": [
+        {
+          "cold": 68,
+          "returnTime": 43,
+          "warm": 28,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 62,
+          "returnTime": 40,
+          "warm": 28,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 63,
+          "returnTime": 40,
+          "warm": 29,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 72,
+          "returnTime": 46,
+          "warm": 29,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 64,
+          "returnTime": 39,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 52,
+          "returnTime": 34,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 56,
+          "returnTime": 35,
+          "warm": 28,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        }
+      ]
+    },
+    "mobile": {
+      "coldSignInP50": 55,
+      "returnToSignInP50": 33,
+      "warmOverviewP50": 27,
+      "samples": [
+        {
+          "cold": 55,
+          "returnTime": 36,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 54,
+          "returnTime": 34,
+          "warm": 26,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 50,
+          "returnTime": 33,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 57,
+          "returnTime": 33,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 62,
+          "returnTime": 37,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 57,
+          "returnTime": 32,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        },
+        {
+          "cold": 50,
+          "returnTime": 33,
+          "warm": 27,
+          "coldBrandBytes": {
+            "/infinri-logo-champagne.webp": 26326,
+            "/fonts/cinzel-variable.woff2": 48308,
+            "/fonts/sourcesans3-variable.woff2": 169704
+          },
+          "returnBrandBytes": {
+            "/infinri-logo-champagne.webp": 0,
+            "/fonts/cinzel-variable.woff2": 0,
+            "/fonts/sourcesans3-variable.woff2": 0
+          }
+        }
+      ]
+    }
+  },
+  "missingFontAndLogoSignIn": "passed"
+}

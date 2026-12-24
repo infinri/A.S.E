@@ -27,6 +27,16 @@ distribution, and a supported release still requires the advisory and
 deployed package proof before closure.
 [Remediation fixtures](remediation.md) and [inventory qualification](validation.md).
 
+## Coverage limits
+
+Inventory coverage, advisory matching, deployed function evidence and verified
+remediation have separate eligibility rules. Keep provider versions and the
+catalog current. Treat omitted selectors and missing deployment evidence as
+unknown. Use the specific provider, ecosystem and release receipts when
+deciding whether an observed package is covered. Hosted integration and
+production workload acceptance are recorded separately in the
+[owner checklist](v2-owner-acceptance.md).
+
 ## Mixed repositories and infrastructure
 
 The December 8, 2026 Linux CLI run used pinned Syft 1.57.2 to discover

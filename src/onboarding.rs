@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 use crate::{
-    Config, config::Driver, discovery, doctor, grype, provider_install,
-    provider_setup::LocalProvider, runtime::Database,
+    Config, config::Driver, doctor, grype, provider_install, provider_setup::LocalProvider,
+    runtime::Database,
 };
 
 #[derive(Args)]
@@ -225,24 +225,16 @@ pub async fn initialize(options: &Setup) -> Result<Value> {
 }
 
 async fn initialize_cache(settings: &Value, cache: &Path) -> Result<()> {
-    let work = tempfile::tempdir()?;
-    let executable = Path::new(
-        settings["executable"]
-            .as_str()
-            .context("missing Grype executable")?,
-    );
-    let staged = discovery::stage_verified_provider(
-        executable,
+    grype::initialize_catalog(
+        Path::new(
+            settings["executable"]
+                .as_str()
+                .context("missing Grype executable")?,
+        ),
         settings["sha256"].as_str().context("missing Grype pin")?,
-        work.path(),
-        "grype",
-    )?;
-    let mut cmd = discovery::isolated_command(&staged, work.path());
-    cmd.args(["db", "update"])
-        .env("GRYPE_DB_CACHE_DIR", grype::cache_argument(cache)?)
-        .env("GRYPE_CHECK_FOR_APP_UPDATE", "false");
-    discovery::run_bounded(&mut cmd, Duration::from_secs(600), "grype").await?;
-    Ok(())
+        cache,
+    )
+    .await
 }
 
 #[derive(Args)]
@@ -256,6 +248,9 @@ pub struct Start {
     /// Allow the worker to run verified local providers on opted-in schedules.
     #[arg(long)]
     trusted_local_providers: bool,
+    /// Allow online renewal of the pinned Grype catalog using this profile.
+    #[arg(long)]
+    refresh_grype_catalog: bool,
     /// Allow recurring SBOM lookups for exactly this registered remote source.
     #[arg(long)]
     refresh_source: Option<String>,
@@ -290,6 +285,24 @@ pub async fn work(
             || start.watch_organization.is_some(),
         "enable local providers, advisory lookups, or an explicit notification destination for this worker"
     );
+    let grype_profile = if start.refresh_grype_catalog {
+        ensure!(
+            start.trusted_local_providers || initial.worker.trusted_local_providers,
+            "Grype catalog renewal requires trusted local providers"
+        );
+        Some(profile.context("Grype catalog renewal requires a writable profile")?)
+    } else {
+        None
+    };
+    let mut catalog_task: Option<tokio::task::JoinHandle<Result<chrono::DateTime<chrono::Utc>>>> =
+        None;
+    let mut next_catalog_check = tokio::time::Instant::now();
+    let mut catalog_clean = true;
+    if start.once
+        && let Some(profile) = grype_profile
+    {
+        catalog_clean = report_catalog_check(grype::renew_catalog(profile).await);
+    }
     let db = Database::open(initial, path).await?;
     let root = start
         .watch_root
@@ -306,6 +319,34 @@ pub async fn work(
         let poll = tokio::time::Instant::now() >= next_poll;
         if poll {
             next_poll = tokio::time::Instant::now() + interval;
+        }
+        if poll
+            && !start.once
+            && let Some(profile) = grype_profile
+        {
+            if catalog_task
+                .as_ref()
+                .is_some_and(tokio::task::JoinHandle::is_finished)
+            {
+                let result = catalog_task
+                    .take()
+                    .unwrap()
+                    .await
+                    .context("Grype catalog task stopped");
+                let succeeded = report_catalog_check(result.and_then(|result| result));
+                next_catalog_check = tokio::time::Instant::now()
+                    + if succeeded {
+                        Duration::from_secs(6 * 3600)
+                    } else {
+                        Duration::from_secs(15 * 60)
+                    };
+            }
+            if catalog_task.is_none() && tokio::time::Instant::now() >= next_catalog_check {
+                let profile = profile.to_path_buf();
+                catalog_task = Some(tokio::spawn(
+                    async move { grype::renew_catalog(&profile).await },
+                ));
+            }
         }
         let loaded = profile.map(|path| Config::load(Some(path))).transpose()?;
         let config = loaded.as_ref().unwrap_or(initial);
@@ -324,7 +365,7 @@ pub async fn work(
                 .all(|name| config.notifications.contains_key(name)),
             "unknown notification destination"
         );
-        let mut clean = true;
+        let mut clean = catalog_clean;
         if poll && (root.is_some() || start.watch_organization.is_some()) {
             let result = crate::enrollment::refresh(
                 &db,
@@ -375,6 +416,19 @@ pub async fn work(
         }
         if !more_jobs && !more_deliveries {
             tokio::time::sleep(interval).await;
+        }
+    }
+}
+
+fn report_catalog_check(result: Result<chrono::DateTime<chrono::Utc>>) -> bool {
+    match result {
+        Ok(built) => {
+            eprintln!("Grype catalog verified (built {})", built.to_rfc3339());
+            true
+        }
+        Err(error) => {
+            eprintln!("Grype catalog renewal failed: {error:#}");
+            false
         }
     }
 }

@@ -1,6 +1,8 @@
 # A.S.E. V2 release candidate record
 
-The accepted engineering candidate is `2.0.0-rc.1` at `bb29b5a081e7311e7cfb3a894d5f554059f51e41`. The release documentation records the evidence for this revision and its qualified baselines. Owner production acceptance and stable distribution are pending.
+The accepted engineering candidate is `2.0.0-rc.1` at `bb29b5a081e7311e7cfb3a894d5f554059f51e41`. This historical record covers that revision and its qualified baselines. See the [stable release procedure](release.md) for V2.0.0.
+
+The Infinri dashboard and notification refinement has its own source revision and qualification record. The subsequent correction was approved for the V2.0.0 feature freeze. [Branding acceptance](../audit/v2-branding.md) · [Notification correction](../audit/v2-notification-correction/README.md)
 
 | Evidence | Scope |
 | --- | --- |

@@ -165,8 +165,8 @@ def exercise_dashboard(url, password, guarddog, executable, slack_url=None, outp
                 expect(page.get_by_role("heading", name=PURL, exact=True)).to_have_count(0)
                 return
             page.get_by_role("link", name="Evidence", exact=True).click()
-            if not page.locator("#behaviorControls").evaluate("(control) => control.open"):
-                page.get_by_text("Package behavior reviews", exact=True).click()
+            page.get_by_role("link", name="Package Reviews", exact=True).click()
+            page.get_by_role("link", name="Import Evidence", exact=True).click()
             page.get_by_label("Exact package URL").fill(PURL)
             page.get_by_label("Provider JSON receipt").set_input_files(str(guarddog))
             page.get_by_role("button", name="Import evidence").click()
@@ -175,7 +175,7 @@ def exercise_dashboard(url, password, guarddog, executable, slack_url=None, outp
             page.get_by_label("Reason", exact=True).fill("dashboard review contract")
             page.get_by_role("button", name="Record decision").click()
             expect(page.get_by_role("cell", name="dashboard review contract")).to_be_visible()
-            expect(page.get_by_role("cell", name="dismissed", exact=True)).to_be_visible()
+            expect(page.get_by_text("Dismissed", exact=True)).to_be_visible()
             page.get_by_role("button", name="Sign out", exact=True).click()
             expect(page.get_by_role("heading", name=PURL, exact=True)).to_have_count(0)
         finally:
@@ -320,7 +320,8 @@ def exercise(binary, root, database, transport, dashboard, browser_executable, s
             assert len(key) == 32
             if slack_outputs:
                 from slack_grype_triage import render
-                assert "Package behavior needs review" in payload["text"]
+                assert "package behavior" in payload["text"].lower()
+                assert "unconfirmed" in payload["text"].lower()
                 assert all(detail not in payload["text"] for detail in (PURL, "1.2.3", "Evidence #"))
                 slack_url = re.search(r"<([^>]+)\|View package behavior evidence>",
                     "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section"))[1]
@@ -369,7 +370,7 @@ def exercise(binary, root, database, transport, dashboard, browser_executable, s
             assert len(receipt["events"]) == (6 if transport else 4)
             assert request("/api/package-behavior?" + urlencode({"provider": "guarddog", "purl": PURL}),
                            operator, guarddog.read_bytes())[0] == 200
-            assert b"Package behavior reviews" in request("/", operator)[1]
+            assert b"Package behavior reviews" in request("/app.js", operator)[1]
             assert b"showBehavior" in request("/app.js", operator)[1]
             assert request("/view-api/package-behavior", operator)[0] == 404
             if dashboard:

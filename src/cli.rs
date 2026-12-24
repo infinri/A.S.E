@@ -123,6 +123,9 @@ struct ScanArgs {
     /// Authorize sending package names and versions to OSV.
     #[arg(long)]
     allow_provider_upload: bool,
+    /// JSON file containing the selected observation ID and its reviewed package URLs.
+    #[arg(long, requires = "allow_provider_upload")]
+    approved_selectors: Option<PathBuf>,
     /// Absolute path to a verified Grype executable.
     #[arg(long, requires = "grype_sha256")]
     grype: Option<PathBuf>,
@@ -200,6 +203,12 @@ struct EvaluateArgs {
     /// Authorize lookup of public advisory and CVE IDs at OSV, CISA and FIRST.
     #[arg(long)]
     allow_advisory_lookup: bool,
+    /// Retrieve OSV advisory details without requesting CISA KEV or FIRST EPSS.
+    #[arg(long, requires = "allow_advisory_lookup")]
+    osv_only: bool,
+    /// Require this saved OSV match before looking up advisory metadata.
+    #[arg(long, requires = "osv_only", value_parser = clap::value_parser!(i64).range(1..))]
+    scan: Option<i64>,
 }
 
 #[derive(clap::Args)]

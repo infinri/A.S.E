@@ -57,6 +57,8 @@ def prepare(binary, output, root=None, notices=(), *, revision=None):
     guides.extend(root / "docs/assets" / name for name in ("ase-v2-banner.webp", "ase-v2-dashboard.webp", "ase-v2-inventory.webp"))
     guides.extend(sorted((root / "docs/rebuild").glob("*.md")))
     files.extend((p, p.relative_to(root).as_posix()) for p in guides)
+    files.extend((p, p.relative_to(root).as_posix())
+                 for p in sorted((root / "dashboard/fonts").glob("*-OFL.txt")))
     collectors = (
         "artifact_integrity.py", "runtime_native_collect.py", "runtime_native_support.py", "runtime_nuget.py",
         "runtime_npm_php_deployment.py", "runtime_npm_php.py", "runtime_npm.py",

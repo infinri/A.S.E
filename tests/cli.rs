@@ -2016,6 +2016,12 @@ async fn doctor_reports_current_and_degraded_monitoring_evidence() -> anyhow::Re
         good["operations"]["targets"][0]["providers"]["OSV"]["status"],
         "current"
     );
+    let providers = &good["operations"]["targets"][0]["providers"];
+    assert_eq!(providers["OSV"]["scheduled"], false);
+    assert!(providers["OSV"]["action"].is_null());
+    assert_eq!(providers["OSV"]["part_of_health"], true);
+    assert_eq!(providers["grype"]["status"], "missing");
+    assert_eq!(providers["grype"]["part_of_health"], false);
     // An expired final lease still needs recovery when the route has been removed.
     sqlx::query("INSERT INTO package_behavior_evidence(evidence_key,release_key,purl,provider,report,recorded_at,principal) VALUES('e','r','pkg:npm/example@1.0.0','guarddog',x'7b7d',1,'operator')")
         .execute(&pool).await?;

@@ -235,7 +235,9 @@ impl Credential {
                 | "/portfolio/overview"
                 | "/portfolio/projects"
                 | "/portfolio/technologies"
+                | "/portfolio/technologies/detail"
                 | "/portfolio/vulnerabilities"
+                | "/portfolio/vulnerabilities/detail"
                 | "/portfolio/evidence"
                 | "/portfolio/remediation"
                 | "/portfolio/activity"
@@ -250,6 +252,14 @@ impl Credential {
                 && id
                     .parse::<i64>()
                     .is_ok_and(|record| record > 0 && record.to_string() == id);
+        }
+        if let Some(event) = path.strip_prefix("/portfolio/activity/detail/") {
+            return event.split_once('-').is_some_and(|(kind, id)| {
+                matches!(kind, "inventory" | "evaluation" | "occurrence")
+                    && id
+                        .parse::<i64>()
+                        .is_ok_and(|record| record > 0 && record.to_string() == id)
+            });
         }
         let Some((target, resource)) = path
             .strip_prefix("/targets/")

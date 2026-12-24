@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>A.S.E. Security Console</title>
+<title>A.S.E. Security Console | Infinri</title>
+<meta name="theme-color" content="#090707">
+<link rel="icon" type="image/svg+xml" href="/infinri-mark.svg">
 <link rel="stylesheet" href="/app.css">
 <script src="/system.js" defer></script>
 <script src="/app.js" defer></script>
@@ -12,7 +14,7 @@
 <main id="authentication">
   <div class="sign-in panel">
     <div class="brand">
-      <img class="brand-mark" src="/infinri-mark.svg" width="46" height="46" alt="Infinri">
+      <img class="brand-mark" src="/infinri-logo-champagne.webp?v=73b25d05" width="46" height="46" alt="Infinri">
       <div><strong>A.S.E.</strong><small>Security Console</small></div>
     </div>
     <h1 id="authHeading">Sign in to A.S.E.</h1>
@@ -78,72 +80,76 @@
       <button id="refresh" class="secondary" type="button">Refresh</button>
     </header>
     <div class="page-content">
-      <div class="page-heading"><h1 id="pageHeading" tabindex="-1"></h1><p id="pageDescription"></p></div>
-      <div id="workspaceStatus"></div>
-      <section id="overviewContent" hidden></section>
-      <div id="projectRegistration" hidden>
-        <details>
-          <summary>Register project</summary>
-          <form id="registerForm">
-            <label>Source or technology <input name="source" required aria-describedby="projectSourceHelp"></label>
-            <label>Display name <input name="name"></label>
-            <label>Owner <input name="owner"></label>
-            <label>Declared technology version <input name="version"></label>
-            <button>Register project</button>
-          </form>
-          <p class="muted" id="projectSourceHelp">Use a repository, a path available to the worker, a container, or a declared technology and version.</p>
-        </details>
+      <div class="page-heading">
+        <h1 id="pageHeading" tabindex="-1"></h1><p id="pageDescription"></p>
+        <button id="addProject" type="button" aria-haspopup="dialog" hidden>Add Project</button>
       </div>
+      <div id="workspaceStatus"></div>
+      <div id="projectContext" hidden>
+        <div class="detail-toolbar">
+          <a class="back-link" href="#projects">All projects</a>
+          <label>Project <select id="target"></select></label>
+        </div>
+        <nav id="projectNav" aria-label="Project sections"></nav>
+      </div>
+      <section id="overviewContent" hidden></section>
       <section id="portfolioContent" hidden><div id="portfolioFilters"></div><div id="portfolioData"></div><div id="resultDetail"></div></section>
 <section id="systemExtras">
 <div id="systemPage"></div>
 <section id="configurationExtras" hidden>
-<details id="profileControls" hidden><summary>Worker permissions</summary>
+<section id="profileControls" class="panel">
+<h2>Worker permissions</h2>
+<p>Allowing local providers is optional. An operator can authorize a worker to run pinned local tools after the host administrator binds Syft or Grype and verifies the executable. A worker picks up profile changes at its next batch. Restart a worker launched with explicit command-line approval to revoke that approval.</p>
+<p>External source access and inventory transmission require separate permissions. Review provider data handling in <a href="#integrations">Integrations</a>.</p>
 <p id="providerStatus"></p>
-<form id="workerForm"><label><input type="checkbox" name="trusted"> Allow the worker to run configured, pinned local providers</label><button>Save provider permission</button></form>
-</details>
+<form id="workerForm" hidden><label><input type="checkbox" name="trusted"> Allow the worker to run configured, pinned local providers</label><button>Save provider permission</button></form>
+<p id="workerStatus" class="status" role="status"></p>
+</section>
+<section id="riskTools" class="panel" hidden>
+<h2>Advanced tools</h2>
 <details><summary>Simulate business risk</summary>
+<p>Test an existing policy with deployment evidence. The simulator reads the input in A.S.E. and leaves saved priorities, policies and the notification queue unchanged.</p>
 <form id="riskForm">
-<label>Priority signals (JSON)<textarea name="signals" required>{}</textarea></label>
-<label>Policy file <input type="file" name="policy" accept=".json,application/json" required></label>
+<label>Input method <select name="mode"><option value="guided">Guided inputs</option><option value="advanced">Advanced JSON and files</option></select></label>
+<label>Business risk policy file <input type="file" name="policy" accept=".json,application/json" required></label>
+<fieldset class="risk-inputs" id="riskSignals">
+<legend>Priority signals</legend>
+<p class="muted">Provide a CVSS score or vector. Leave unverified signals unknown.</p>
+<label>CVSS base score (0 to 10) <input type="number" name="cvss" min="0" max="10" step="any"></label>
+<label>CVSS vector <input name="vector" autocomplete="off"></label>
+<label>EPSS probability (0 to 1) <input type="number" name="epss" min="0" max="1" step="any"></label>
+<label>Listed in CISA KEV <select name="kev"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></select></label>
+<label>Known ransomware association <select name="ransomware"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></select></label>
+<label>Affected component installed <select name="installed"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></select></label>
+</fieldset>
+<fieldset class="risk-inputs" id="riskContext">
+<legend>Deployment context</legend>
+<label>Business criticality <select name="business_criticality"><option value="">Unknown</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+<label>Deployment tier <select name="deployment"><option value="">Unknown</option><option value="development">Development</option><option value="test">Test</option><option value="staging">Staging</option><option value="production">Production</option></select></label>
+<label>Internet exposed <select name="internet_exposed"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></select></label>
+<label>Affected code reachable <select name="reachable"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></select></label>
+<label>Compensating control verified <select name="compensating_control_verified"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></select></label>
+<label>Remediation available <select name="remediation_available"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></select></label>
+<label>Affected projects <input type="number" name="affected_projects" min="0" max="9007199254740991" step="1"></label>
+</fieldset>
+<fieldset class="risk-inputs" id="riskAdvanced" hidden disabled>
+<legend>Advanced evidence inputs</legend>
+<p class="muted">For a CISA CVE record, include the expected CVE and mission in the context file. For govulncheck, include go_component in the context and omit a manual reachability assertion.</p>
+<label>Priority signals (JSON)<textarea name="signals" rows="4" spellcheck="false" required>{}</textarea></label>
 <label>Deployment context file <input type="file" name="context" accept=".json,application/json" required></label>
 <label>CISA CVE record (optional) <input type="file" name="ssvc_record" accept=".json,application/json"></label>
 <label>govulncheck stream (optional) <input type="file" name="govulncheck"></label>
-<button>Simulate priority</button></form><pre id="riskResult"></pre></details>
-</section>
-<section id="notificationExtras" hidden>
-<details id="notificationRoutes" hidden><summary>Owner routing</summary>
-<form id="routeForm"><label>Owner <input name="owner" list="routeOwners" required></label><datalist id="routeOwners"></datalist>
-<label>Highest-priority alerts (P0) <select name="p0" multiple></select></label><label>Highest and high priority (P0 and P1) <select name="p1" multiple></select></label>
-<label>Grype scan summaries <select name="grype_summary" multiple></select></label>
-<label>Verified remediations <select name="verified_remediation" multiple></select></label>
-<button>Save route</button><button name="remove" type="button" class="secondary">Remove route</button></form>
-<p id="noRouteDestinations" hidden>Add a notification destination in <a href="#integrations">Integrations</a> to route alerts.</p>
-</details>
-<section class="panel"><h2>Evaluation deliveries</h2><label>Project <select id="deliveryTarget"></select></label><div id="deliveryPanel"></div></section>
-</section>
-<section id="health" hidden></section>
-</section>
-<details id="behaviorControls" hidden><summary>Package behavior reviews</summary>
-<form id="behaviorImport">
-<label>Provider <select name="provider"><option value="guarddog">GuardDog</option><option value="openssf">OpenSSF Package Analysis</option></select></label>
-<label>Exact package URL <input name="purl" maxlength="2048" required></label>
-<label>Provider JSON receipt <input type="file" name="receipt" accept=".json,application/json" required></label>
-<button>Import evidence</button>
+</fieldset>
+<button>Simulate priority</button>
 </form>
-<button id="behaviorLoad" type="button">Load saved evidence</button>
-<div id="behaviorList"></div><div id="behaviorDetail"></div>
+<p id="riskStatus" class="status" role="status"></p><div id="riskResult"></div>
 </details>
+</section>
+</section>
+</section>
 <section id="projectDetail" hidden>
-<div class="detail-toolbar"><a class="back-link" href="#projects">All projects</a><label>Project <select id="target"></select></label></div>
-<details id="inventoryPolicyControls" hidden><summary>Inventory policy</summary>
-<form id="inventoryPolicyForm">
-<label>Policy file <input type="file" name="policy" accept=".json,application/json" required></label>
-<label>As of <input type="date" name="asOf" required></label>
-<label>Evaluate <select name="scope"><option value="combined">License and lifecycle</option><option value="license">License</option><option value="lifecycle">Lifecycle</option></select></label>
-<button>Evaluate inventory</button>
-</form><pre id="inventoryPolicyResult"></pre></details>
-<template id="targetControls"><section>
+
+<template id="targetControls">
 <form class="assignment"><label>Target owner <input name="owner" required></label><button>Save owner</button></form>
 <details><summary>Configure recurring schedule</summary>
 <form class="schedule">
@@ -160,19 +166,56 @@
 </form>
 <p class="muted">A worker must be running with permission for the selected tasks.</p>
 </details>
-<details><summary>Permanently delete project</summary>
+<dialog class="investigation-dialog" aria-labelledby="purgeHeading">
+<header class="section-heading"><h2 id="purgeHeading">Permanently delete project</h2><button type="button" class="secondary" data-close>Cancel</button></header>
 <p>Stop workers and other writers before deleting this project. Its registration, schedule, and stored evidence will be removed. A minimal deletion record remains in the audit history.</p>
 <form class="purge">
 <label>Enter project ID <strong data-project-id></strong> to confirm <input name="confirm" inputmode="numeric" pattern="[0-9]+" required autocomplete="off"></label>
 <button>Permanently delete project</button>
 </form>
-</details></section></template>
+<p class="status" role="status" data-tone="error"></p>
+</dialog></template>
 <div id="detail"></div>
+<details id="inventoryPolicyControls" hidden><summary>Inventory policy</summary>
+<form id="inventoryPolicyForm">
+<label>Policy file <input type="file" name="policy" accept=".json,application/json" required></label>
+<label>As of <input type="date" name="asOf" required></label>
+<label>Evaluate <select name="scope"><option value="combined">License and lifecycle</option><option value="license">License</option><option value="lifecycle">Lifecycle</option></select></label>
+<button>Evaluate inventory</button>
+</form><pre id="inventoryPolicyResult"></pre></details>
 <form id="importForm" hidden><label>Import a local CycloneDX or SPDX JSON file<input type="file" id="sbom" accept=".json,application/json" required></label><button>Import inventory</button></form>
 <p id="importNote" hidden>Import selects a new inventory with unknown deployment context for this target.</p></section>
     </div>
   </main>
 </div>
+<dialog id="projectRegistration" aria-labelledby="addProjectHeading">
+  <header class="section-heading">
+    <h2 id="addProjectHeading">Add Project</h2>
+    <button id="closeProjectRegistration" class="secondary" type="button">Close</button>
+  </header>
+  <form id="registerForm">
+    <label>Source type
+      <select name="sourceType" autofocus>
+        <option value="repository">Git repository</option>
+        <option value="local">Local project or artifact</option>
+        <option value="container">Container image</option>
+        <option value="technology">Declared technology</option>
+      </select>
+    </label>
+    <label id="repositoryProvider">Repository provider <select name="provider"></select></label>
+    <label><span id="projectSourceLabel">Repository URL or path</span>
+      <input name="source" required maxlength="1024" spellcheck="false" autocomplete="off" aria-describedby="projectSourceHelp">
+    </label>
+    <p id="projectSourceHelp" class="muted"></p>
+    <label id="projectVersion" hidden>Version <input name="version" maxlength="128" disabled placeholder="3.5.0"></label>
+    <div class="project-registration-identity">
+      <label>Project name (optional) <input name="name" maxlength="128" placeholder="Customer portal"></label>
+      <label>Owner (optional) <input name="owner" maxlength="128" placeholder="Web operations"></label>
+    </div>
+    <button type="submit">Register project</button>
+    <p id="projectRegistrationStatus" class="status" role="status"></p>
+  </form>
+</dialog>
 <dialog id="accountSecurity" aria-labelledby="accountHeading">
   <header class="section-heading">
     <h2 id="accountHeading">Account security</h2>

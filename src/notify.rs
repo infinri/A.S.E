@@ -1,10 +1,12 @@
 mod context;
 mod email;
+mod presentation;
 mod slack_triage;
 
 use std::collections::{BTreeMap, VecDeque};
 
-use self::context::{FindingSample, report_context_unavailable};
+use self::context::{FindingSample, add_findings};
+use self::presentation::Notice;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -89,7 +91,7 @@ pub struct HttpDestination {
 }
 
 enum PreparedDestination {
-    Http(Client, HttpProvider, Url, bool),
+    Http(Client, HttpProvider, Url, bool, Option<Url>),
     Email(Box<email::PreparedEmail>),
 }
 
@@ -103,14 +105,28 @@ impl Destination {
         }
     }
 
+    pub(crate) fn dashboard_links_enabled(&self) -> bool {
+        self.dashboard_base().is_some()
+    }
+
+    fn dashboard_base(&self) -> Option<&str> {
+        match self {
+            Self::Slack(destination) | Self::Teams(destination) | Self::Webhook(destination) => {
+                destination.dashboard_base_url.as_deref()
+            }
+            Self::Email(destination) => destination.dashboard_base_url.as_deref(),
+        }
+    }
+
+    pub(crate) fn finding_details_enabled(&self) -> bool {
+        matches!(self, Self::Slack(destination) | Self::Webhook(destination) | Self::Teams(destination) if destination.include_findings)
+    }
+
     pub(crate) fn validate_dashboard_base(&self) -> Result<()> {
-        if let Self::Slack(destination) | Self::Webhook(destination) | Self::Teams(destination) =
-            self
-            && let Some(base) = &destination.dashboard_base_url
-        {
+        if let Some(base) = self.dashboard_base() {
             ensure!(
-                matches!(self, Self::Slack(_)) && slack_triage::dashboard_base(base).is_some(),
-                "Slack dashboard_base_url requires HTTPS or loopback HTTP, without credentials or a fragment"
+                !matches!(self, Self::Webhook(_)) && slack_triage::dashboard_base(base).is_some(),
+                "Slack, Teams or email dashboard_base_url requires HTTPS or loopback HTTP, without credentials or a fragment"
             );
         }
         Ok(())
@@ -140,6 +156,10 @@ impl Destination {
             provider,
             endpoint,
             destination.include_findings,
+            destination
+                .dashboard_base_url
+                .as_deref()
+                .and_then(slack_triage::dashboard_base),
         ))
     }
 }
@@ -201,41 +221,6 @@ fn notification_priority(lease: &DeliveryLease) -> Option<&'static str> {
     }
 }
 
-fn evaluation_subject(lease: &DeliveryLease, kind: NotificationKind) -> String {
-    let subject = match kind {
-        NotificationKind::Advisory => {
-            format!("A.S.E. advisory evaluation #{}", lease.evaluation_id)
-        }
-        NotificationKind::VerifiedRemediation => {
-            format!(
-                "A.S.E. verified remediation #{}",
-                lease.remediation_id.unwrap_or_default()
-            )
-        }
-        NotificationKind::PackageBehavior => {
-            format!("A.S.E. package behavior review #{}", lease.evaluation_id)
-        }
-    };
-    match notification_priority(lease) {
-        Some(priority) => format!("{priority}: {subject}"),
-        None => subject,
-    }
-}
-
-fn evaluation_message(lease: &DeliveryLease, kind: NotificationKind) -> String {
-    if let Some(remediation) = lease.remediation_id {
-        return format!(
-            "Verified a deployed fix for target #{}. Remediation #{}. Affected assessment #{}.",
-            lease.target_id, remediation, lease.evaluation_id,
-        );
-    }
-    format!(
-        "{} is available for target #{}.",
-        evaluation_subject(lease, kind),
-        lease.target_id
-    )
-}
-
 fn change_summary(changes: &[Change]) -> BTreeMap<Reason, usize> {
     let mut counts = BTreeMap::new();
     for change in changes {
@@ -263,76 +248,46 @@ fn change_text(counts: &BTreeMap<Reason, usize>) -> String {
         .join(" · ")
 }
 
-impl HttpProvider {
-    fn payload(&self, lease: &DeliveryLease, kind: NotificationKind) -> Value {
-        match self {
-            HttpProvider::Webhook => {
-                let mut payload = match kind {
-                    NotificationKind::Advisory => json!({
-                        "type": "ase.evaluation.saved",
-                        "schema_version": 1,
-                        "target_id": lease.target_id,
-                        "evaluation_id": lease.evaluation_id,
-                    }),
-                    NotificationKind::VerifiedRemediation => json!({
-                        "type": "ase.remediation.verified",
-                        "schema_version": 1,
-                        "target_id": lease.target_id,
-                        "evaluation_id": lease.evaluation_id,
-                        "remediation_id": lease.remediation_id,
-                    }),
-                    NotificationKind::PackageBehavior => json!({
-                        "type": "ase.package_behavior.review",
-                        "schema_version": 1,
-                        "target_id": lease.target_id,
-                        "evidence_id": lease.evaluation_id,
-                        "maliciousness": "unconfirmed",
-                    }),
-                };
-                if let Some(priority) = notification_priority(lease) {
-                    payload["priority"] = json!(priority);
-                }
-                payload
-            }
-            HttpProvider::Slack => json!({ "text": evaluation_message(lease, kind) }),
-            HttpProvider::Teams => json!({
-                "type": "message",
-                "attachments": [{
-                    "contentType": "application/vnd.microsoft.card.adaptive",
-                    "content": {
-                        "type": "AdaptiveCard",
-                        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-                        "version": "1.0",
-                        "body": [{"type": "TextBlock", "text": evaluation_message(lease, kind), "wrap": true}],
-                    },
-                }],
-            }),
-        }
+fn webhook_payload(lease: &DeliveryLease, kind: NotificationKind) -> Value {
+    let mut payload = match kind {
+        NotificationKind::Advisory => json!({
+            "type": "ase.evaluation.saved",
+            "schema_version": 1,
+            "target_id": lease.target_id,
+            "evaluation_id": lease.evaluation_id,
+        }),
+        NotificationKind::VerifiedRemediation => json!({
+            "type": "ase.remediation.verified",
+            "schema_version": 1,
+            "target_id": lease.target_id,
+            "evaluation_id": lease.evaluation_id,
+            "remediation_id": lease.remediation_id,
+        }),
+        NotificationKind::PackageBehavior => json!({
+            "type": "ase.package_behavior.review",
+            "schema_version": 1,
+            "target_id": lease.target_id,
+            "evidence_id": lease.evaluation_id,
+            "maliciousness": "unconfirmed",
+        }),
+    };
+    if let Some(priority) = notification_priority(lease) {
+        payload["priority"] = json!(priority);
     }
+    payload
+}
 
-    fn enrich_remediation(
-        &self,
-        payload: &mut Value,
-        notice: crate::store::notifications::RemediationNotice,
-    ) -> Result<()> {
-        let fixes: Vec<String> = serde_json::from_slice(&notice.fixed_purls)?;
-        if matches!(self, Self::Webhook) {
-            payload["advisory"] = json!(notice.advisory);
-            payload["affected_purl"] = json!(notice.purl);
-            payload["fixed_purls"] = json!(fixes);
-        } else {
-            let detail = slack_triage::literal(
-                &format!(
-                    "{} · {} · Verified fix: {}",
-                    notice.advisory,
-                    notice.purl,
-                    fixes.join(", ")
-                ),
-                900,
-            );
-            self.append(payload, &format!("\n{detail}"));
-        }
-        Ok(())
+async fn add_finding_sample(
+    notice: &mut Notice,
+    sample: &mut FindingSample,
+    store: AdvisoryStore<'_>,
+    lease: &DeliveryLease,
+    changes: Option<&[Change]>,
+) {
+    match sample.get(store, lease, changes).await {
+        Ok([]) => {}
+        Ok(findings) => add_findings(notice, findings),
+        Err(_) => notice.add("Finding details", "Saved finding details are unavailable."),
     }
 }
 
@@ -483,59 +438,114 @@ pub(crate) async fn deliver(
         };
         let summary = changes.as_deref().map(change_summary);
         let outcome = match destination {
-            PreparedDestination::Http(client, provider, endpoint, include_findings) => {
-                let payload = if matches!(provider, HttpProvider::Slack) {
-                    let base = match config.notifications.get(&lease.destination) {
-                        Some(Destination::Slack(destination)) => destination
-                            .dashboard_base_url
-                            .as_deref()
-                            .and_then(slack_triage::dashboard_base),
-                        _ => None,
-                    };
-                    let triage = if matches!(kind, NotificationKind::Advisory)
-                        && lease.urgent_priority.is_none()
-                    {
-                        crate::grype_triage::load(store, lease.target_id, lease.evaluation_id, None)
+            PreparedDestination::Http(client, provider, endpoint, include_findings, base) => {
+                let payload = match provider {
+                    HttpProvider::Slack | HttpProvider::Teams => {
+                        let slack = matches!(provider, HttpProvider::Slack);
+                        let triage = if slack
+                            && matches!(kind, NotificationKind::Advisory)
+                            && lease.urgent_priority.is_none()
+                        {
+                            crate::grype_triage::load(
+                                store,
+                                lease.target_id,
+                                lease.evaluation_id,
+                                None,
+                            )
                             .await?
-                    } else {
-                        None
-                    };
-                    if let Some(triage) = triage {
-                        slack_triage::payload(store, &triage, base.as_ref(), changes.as_deref())
+                        } else {
+                            None
+                        };
+                        let mut notice = if let Some(triage) = &triage {
+                            slack_triage::grype_notice(
+                                store,
+                                triage,
+                                base.as_ref(),
+                                changes.as_deref(),
+                                *include_findings,
+                            )
                             .await
-                    } else {
-                        slack_triage::other_payload(
-                            store,
-                            &lease,
-                            kind,
-                            base.as_ref(),
-                            changes.as_deref(),
-                        )
-                        .await?
-                    }
-                } else {
-                    let mut payload = provider.payload(&lease, kind);
-                    if let Some(summary) = &summary {
-                        provider.enrich_changes(&mut payload, summary);
-                    }
-                    if *include_findings && matches!(kind, NotificationKind::Advisory) {
-                        match sample.get(store, &lease, changes.as_deref()).await {
-                            Ok(findings) => provider.enrich(&mut payload, findings),
-                            Err(_) => report_context_unavailable(provider, &mut payload),
+                        } else {
+                            slack_triage::other_notice(
+                                store,
+                                &lease,
+                                kind,
+                                base.as_ref(),
+                                changes.as_deref(),
+                                slack || *include_findings,
+                                *include_findings,
+                            )
+                            .await?
+                        };
+                        if triage.is_none()
+                            && *include_findings
+                            && matches!(kind, NotificationKind::Advisory)
+                        {
+                            add_finding_sample(
+                                &mut notice,
+                                &mut sample,
+                                store,
+                                &lease,
+                                changes.as_deref(),
+                            )
+                            .await;
+                        }
+                        if triage.is_none() {
+                            notice.delivery_next_step(
+                                kind,
+                                lease.urgent_priority,
+                                changes.as_deref(),
+                            );
+                        }
+                        if slack {
+                            slack_triage::render(&notice)
+                        } else {
+                            notice.teams()
                         }
                     }
-                    if *include_findings && matches!(kind, NotificationKind::VerifiedRemediation) {
-                        provider.enrich_remediation(
-                            &mut payload,
-                            store.notification_remediation(&lease).await?,
-                        )?;
+                    HttpProvider::Webhook => {
+                        let mut payload = webhook_payload(&lease, kind);
+                        if let Some(summary) = &summary {
+                            payload["finding_changes"] = json!(summary);
+                        }
+                        if *include_findings {
+                            match kind {
+                                NotificationKind::Advisory => {
+                                    match sample.get(store, &lease, changes.as_deref()).await {
+                                        Ok([]) => {}
+                                        Ok(findings) => payload["finding_sample"] = json!(findings),
+                                        Err(_) => payload["finding_context"] = json!("unavailable"),
+                                    }
+                                }
+                                NotificationKind::VerifiedRemediation => {
+                                    let proof = store.notification_remediation(&lease).await?;
+                                    let fixes: Vec<String> =
+                                        serde_json::from_slice(&proof.fixed_purls)?;
+                                    payload["advisory"] = json!(proof.advisory);
+                                    payload["affected_purl"] = json!(proof.purl);
+                                    payload["fixed_purls"] = json!(fixes);
+                                }
+                                NotificationKind::PackageBehavior => {}
+                            }
+                        }
+                        payload
                     }
-                    payload
                 };
                 send_http(client, provider, endpoint, &lease, &payload).await
             }
             PreparedDestination::Email(destination) => {
-                destination.send(&lease, kind, summary.as_ref()).await
+                let mut notice = slack_triage::other_notice(
+                    store,
+                    &lease,
+                    kind,
+                    destination.dashboard_base.as_ref(),
+                    changes.as_deref(),
+                    false,
+                    false,
+                )
+                .await?;
+                notice.delivery_next_step(kind, lease.urgent_priority, changes.as_deref());
+                destination.send(&lease, &notice).await
             }
         };
         let at = crate::runtime::unix_seconds()?;
@@ -677,23 +687,38 @@ mod tests {
             remediation_id: None,
             idempotency_key: "stable".into(),
         };
-        let manual = HttpProvider::Webhook.payload(&lease, NotificationKind::Advisory);
+        let manual = webhook_payload(&lease, NotificationKind::Advisory);
         assert_eq!(manual["evaluation_id"], 2);
         assert!(manual.get("priority").is_none());
         lease.urgent_priority = Some(2);
         assert_eq!(
-            HttpProvider::Webhook.payload(&lease, NotificationKind::Advisory)["priority"],
+            webhook_payload(&lease, NotificationKind::Advisory)["priority"],
             "P0"
         );
+        let mut notice = Notice::for_lease(&lease, NotificationKind::Advisory, false);
         assert!(
-            HttpProvider::Slack.payload(&lease, NotificationKind::Advisory)["text"]
+            slack_triage::render(&notice)["text"]
                 .as_str()
                 .unwrap()
-                .starts_with("P0: A.S.E. advisory evaluation #2")
+                .starts_with("Project #3\nP0 · Immediate action required")
         );
-        let message = HttpProvider::Teams.payload(&lease, NotificationKind::Advisory);
+        let message = notice.teams();
         assert_eq!(message["attachments"][0]["content"]["type"], "AdaptiveCard");
         assert!(!message.to_string().contains("ASE_SECRET"));
+        assert!(
+            message["attachments"][0]["content"]
+                .get("actions")
+                .is_none()
+        );
+        let base = slack_triage::dashboard_base("https://console.example.org/?sso=1").unwrap();
+        notice.link_record(&base, &lease, NotificationKind::Advisory, false, None);
+        let message = notice.teams();
+        let action = &message["attachments"][0]["content"]["actions"][0];
+        assert_eq!(action["type"], "Action.OpenUrl");
+        assert_eq!(
+            action["url"],
+            "https://console.example.org/?sso=1#evidence?target=3&evaluation=2"
+        );
     }
 
     #[tokio::test]
@@ -728,7 +753,7 @@ mod tests {
             &HttpProvider::Webhook,
             &url,
             &lease,
-            &HttpProvider::Webhook.payload(&lease, NotificationKind::Advisory),
+            &webhook_payload(&lease, NotificationKind::Advisory),
         )
         .await;
         assert!(matches!(
@@ -802,7 +827,11 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()?;
         let provider = HttpProvider::Slack;
-        let payload = provider.payload(&lease, NotificationKind::Advisory);
+        let payload = slack_triage::render(&Notice::for_lease(
+            &lease,
+            NotificationKind::Advisory,
+            false,
+        ));
         for (name, _, _, delivered) in cases {
             let outcome = send_http(&client, &provider, &url, &lease, &payload).await;
             assert!(

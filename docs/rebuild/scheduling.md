@@ -19,6 +19,16 @@ The first step captures the registered source using Syft. The resulting observat
 
 Grype scans the selected CycloneDX or SPDX 2.3 JSON inventory and evaluates its saved report. The worker reuses a scheduled scan only for the same selection generation, verified executable pin and validated catalog build and schema. Grype's offline catalog status command checks the current cache before reuse. Reselecting a previously observed deployment advances the generation and triggers a fresh scan. If execution stopped after saving a scan but before evaluation, the next attempt can evaluate the saved report. The receipt includes the snapshot, scan and evaluation IDs for completed steps.
 
+Grype checks the local catalog's age and integrity on each scan. For a worker
+authorized to reach Anchore, start it with `--refresh-grype-catalog` and a writable
+profile. The worker checks on startup and every six hours, retries a failed check
+after 15 minutes, and validates a replacement in a separate cache before changing
+the profile. It continues processing jobs while the check runs. Failed checks
+leave the current cache in place and scans still enforce the existing age limit.
+The updater sends no project inventory. Workers started without this flag use the
+operator-provided catalog and require a separate refresh procedure.
+[Anchore database maintenance](https://oss.anchore.com/docs/guides/vulnerability/database/)
+
 Select just `--refresh-inventory` for inventory-only monitoring, or just `--scan-grype` for a target with an independently captured inventory. The worker leaves local jobs unclaimed until authorized with `--trusted-local-providers`. A foreground worker started with `ase start` also accepts the local authority explicitly enabled by the setup profile.
 
 ## Remote inventory refresh

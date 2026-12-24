@@ -1,6 +1,6 @@
 # A.S.E. V2 (Automated Security Evaluator)
 
-**Proposed v2.0.0 release notes.** The accepted engineering candidate is `2.0.0-rc.1` at `bb29b5a`. Production acceptance and signed distribution are pending. [Candidate evidence](rebuild/v2-candidate.md)
+**Version 2.0.0**
 
 A.S.E. discovers software, monitors known vulnerabilities and helps teams verify that a fix reached the application they run. Infinri developed V2 as a standalone Rust application with a browser dashboard, command line and authenticated API. The historical PHP integration remains available in the repository history.
 
@@ -13,24 +13,24 @@ A.S.E. discovers software, monitors known vulnerabilities and helps teams verify
 - Review proposed updates, verify the deployed change and track a recurrence after rollback. Organization-scoped access, OIDC gateway integration, policies and audit records support shared installations.
 
 - Check proposed dependency changes in GitHub Actions or GitLab CI. GitHub can also upload a protected-push SBOM. Deployment identity is evaluated separately.
-- Enable finding context in Slack, Teams and generic HTTPS notifications. The optional ticket helper supports GitHub Issues, Jira Cloud and Linear.
+- Route notifications to Slack, Teams, SMTP and generic HTTPS. Finding context is opt-in where supported. Messages use persisted assessment and verification IDs, distinguish coverage gaps from an assessed no-match result, and report Grype changes separately from verified remediation. The optional ticket helper supports GitHub Issues, Jira Cloud and Linear.
 - Preserve exact inventory exports while storing compressible new inventories in a smaller lossless format. Existing rows remain readable. [Storage management](rebuild/storage-management.md)
 - Use native installation or run the standalone worker and dashboard with Linux Docker Compose.
 
 ## Install or upgrade
 
-Choose Ubuntu x86-64 or ARM64, macOS Intel or Apple silicon, or Windows x86-64. SQLite runs locally. PostgreSQL, MySQL and MariaDB require a provisioned server and credentials. Follow the [installation guide](https://github.com/infinri/A.S.E/blob/master/docs/getting-started.md) to verify your native bundle, initialize storage, configure providers and register the first application.
+Choose Ubuntu x86-64 or ARM64, macOS Intel or Apple silicon, or Windows x86-64. SQLite runs locally. PostgreSQL, MySQL and MariaDB require a provisioned server and credentials. Follow the [installation guide](https://github.com/infinri/A.S.E/blob/v2.0.0/docs/getting-started.md) to verify your native bundle, initialize storage, configure providers and register the first application.
 
-For an existing standalone deployment, stop writers, verify a restorable database backup, install the verified binary in a new directory, run `ase --config /path/to/existing/ase.toml init` to apply pending migrations, then run `doctor` with the same profile before resuming monitoring. Retain the previous binary, profile and recovery point for rollback. For an installation using the historical PHP tools, set up V2 separately and register the intended sources. [Package verification, upgrade and rollback](https://github.com/infinri/A.S.E/blob/master/docs/rebuild/release.md)
+For an existing standalone deployment, stop writers, verify a restorable database backup, install the verified binary in a new directory, run `ase --config /path/to/existing/ase.toml init` to apply pending migrations, then run `doctor` with the same profile before resuming monitoring. Retain the previous binary, profile and recovery point for rollback. For an installation using the historical PHP tools, set up V2 separately and register the intended sources. [Package verification, upgrade and rollback](https://github.com/infinri/A.S.E/blob/v2.0.0/docs/rebuild/release.md)
 
 ## Sizing and acceptance
 
 Start a small isolated SQLite pilot with one worker, 1 vCPU and 2 GiB. Budget 16 GiB of usable data space, or 24 GiB when catalog refresh inputs or local backups share the volume. On the packed 100-project SQLite fixture with four paced clients at 1 vCPU and 2 GiB, active Overview p95 was 359–414 ms, above the 250 ms sizing target. [Ubuntu 24.04 runbook](rebuild/ubuntu-24-04.md) · [Measured workload](rebuild/v2-candidate.md)
 
-Owner acceptance requires private source and receiver receipts, protected remediation and rollback, production IdP and organization isolation, licensed comparisons, independent restore, five-platform owner verification and signing, and specialist disposition. [Owner acceptance checklist](rebuild/v2-owner-acceptance.md)
+Private Git and OCI access, hosted notification rendering and delivery, production identity and organization setup, ticketing and licensed comparisons depend on the selected services and credentials. Verify each integration in the intended environment and record its receipt. Qualification of local fixtures does not establish a specific customer's hosted integration or production capacity. Independent specialist reviews, extended monitoring and larger-scale optimization continue separately. [Owner acceptance checklist](rebuild/v2-owner-acceptance.md)
 
 ## Security and support
 
-Keep the local operator token, database and profile private. Provider installation and catalog refresh need approved downloads. Review outbound permissions before enabling online lookups, inventory uploads or external notifications. Findings depend on inventory completeness, provider coverage and catalog freshness. [Security operations](https://github.com/infinri/A.S.E/blob/master/docs/security-operations.md)
+Keep the local operator token, database and profile private. Provider installation and catalog refresh need approved downloads. Review outbound permissions before enabling online lookups, inventory uploads or external notifications. Findings depend on inventory completeness, provider coverage and catalog freshness. [Security operations](https://github.com/infinri/A.S.E/blob/v2.0.0/docs/security-operations.md)
 
-[Documentation](https://github.com/infinri/A.S.E/blob/master/docs/README.md) · [Support](https://github.com/infinri/A.S.E/issues) · [Report a vulnerability privately](https://github.com/infinri/A.S.E/security/policy)
+[Documentation](https://github.com/infinri/A.S.E/blob/v2.0.0/docs/README.md) · [Support](https://github.com/infinri/A.S.E/issues) · [Report a vulnerability privately](https://github.com/infinri/A.S.E/security/policy)

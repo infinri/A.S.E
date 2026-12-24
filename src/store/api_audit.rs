@@ -67,6 +67,19 @@ impl AdvisoryStore<'_> {
         Ok(())
     }
 
+    pub(crate) async fn audit_event(self, id: i64) -> Result<Option<serde_json::Value>> {
+        let event = with_store!(self, db, {
+            let mut sql = QueryBuilder::new(
+                "SELECT id,started_at,finished_at,principal,request_method,route_template,resource_ids,http_status FROM api_audit WHERE id=",
+            );
+            sql.push_bind(id);
+            sql.build_query_as::<Event>()
+                .fetch_optional(&db.pool)
+                .await?
+        });
+        Ok(event.map(|event| serde_json::json!(event)))
+    }
+
     pub async fn audit_events(self, after: i64) -> Result<serde_json::Value> {
         ensure!(after >= 0, "invalid audit cursor");
         let mut events = with_store!(self, db, {

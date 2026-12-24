@@ -431,6 +431,21 @@ pub(crate) async fn run_bounded(
     duration: Duration,
     provider: &'static str,
 ) -> Result<Vec<u8>> {
+    let (stdout, status, diagnostics) =
+        bounded_provider_output(command, duration, provider).await?;
+    ensure!(
+        status.success(),
+        "{provider} failed with {status} and {diagnostics} bytes of diagnostics"
+    );
+    ensure!(!stdout.is_empty(), "{provider} returned no output");
+    Ok(stdout)
+}
+
+pub(crate) async fn bounded_provider_output(
+    command: &mut Command,
+    duration: Duration,
+    provider: &'static str,
+) -> Result<(Vec<u8>, std::process::ExitStatus, usize)> {
     let mut child = command
         .spawn()
         .with_context(|| format!("starting verified {provider} executable"))?;
@@ -465,13 +480,7 @@ pub(crate) async fn run_bounded(
             return Err(error);
         }
     };
-    ensure!(
-        status.success(),
-        "{provider} failed with {status} and {} bytes of diagnostics",
-        stderr.len()
-    );
-    ensure!(!stdout.is_empty(), "{provider} returned no output");
-    Ok(stdout)
+    Ok((stdout, status, stderr.len()))
 }
 
 async fn read_bounded(

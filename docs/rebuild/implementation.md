@@ -2,6 +2,20 @@
 
 This historical ledger records decisions at the time of each checkpoint. See the [engineering completion matrix](engineering-completion.md) for final qualification and the [customer guide](../getting-started.md) for current installation.
 
+## V2 runtime architecture
+
+The standalone Rust executable serves the CLI, authenticated API and embedded
+dashboard. Inventory acquisition records source and deployment identity. Scheduled
+workers lease jobs and use configured providers to persist observations, assessments
+and tracked findings in SQLite, PostgreSQL, MySQL or MariaDB.
+
+Dashboard queries and notification delivery draw from persisted records. The
+outbox tracks delivery by destination and the configured disclosure policy
+controls finding details. Verification episodes capture the affected deployment,
+fixed version and follow-up evidence. Incomplete coverage keeps lifecycle
+decisions open. A later affected observation can reopen a verified finding.
+[Monitoring](monitoring.md) · [Notifications](notifications.md) · [Remediation](remediation.md)
+
 ## M0 baseline
 
 The baseline is `210efb58d05f1451cbf885b453831ca999ac54b3` on `master`.

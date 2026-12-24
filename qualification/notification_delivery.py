@@ -2,7 +2,7 @@
 import argparse
 from base64 import b64encode
 from collections import defaultdict
-from email import message_from_bytes
+from email import message_from_bytes, policy
 from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,9 +20,10 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+from urllib.parse import parse_qs, urlsplit
 
 
-def qualify_recovery(binary, root, profile, env, received, delivered):
+def qualify_recovery(binary, root, profile, env, received, delivered, legacy, capture):
     recipient = "operator@example.test"
     password = secrets.token_urlsafe(24)
     env = env | {"ASE_BROWSER_AUTH_DB": str(root / "auth.db")}
@@ -57,7 +58,13 @@ def qualify_recovery(binary, root, profile, env, received, delivered):
             assert delivered.wait(10), "recovery retry did not reach the relay"
             message, = received
             assert message["To"] == recipient
-            assert re.search(re.escape(origin) + r"/#reset=[a-f0-9]{64}", message.get_payload(decode=True).decode())
+            plain = next(part for part in message.walk() if part.get_content_type() == "text/plain")
+            assert re.search(re.escape(origin) + r"/#reset=[a-f0-9]{64}", plain.get_payload(decode=True).decode())
+            if not legacy:
+                html = verify_branded_email(message)
+                assert re.search(re.escape(origin) + r"/#reset=[a-f0-9]{64}", html), "recovery link missing in HTML"
+            if capture:
+                capture_email(capture, "password-recovery", message, redact_recovery=True)
         finally:
             dashboard.terminate()
             dashboard.wait(timeout=5)
@@ -65,11 +72,18 @@ def qualify_recovery(binary, root, profile, env, received, delivered):
 
 
 def qualify(binary, root, outputs=None, interrupted_destination="webhook", metrics=None,
-            foreground_outage=False, recovery_only=False):
+            foreground_outage=False, recovery_only=False, capture=None, legacy=False, previous_branding=False):
     hosts = {"slack": "hooks.slack.com", "teams": "teams.test", "webhook": "audit.test", "email": "smtp.test"}
+    providers = ("api.osv.dev", "api.first.org", "www.cisa.gov") if capture and not recovery_only else ()
+    advisories = {
+        "fixture-priority-p0": ("CVE-2099-9000101", "N"),
+        "fixture-priority-p1": ("CVE-2099-9000102", "L"),
+    }
+    revision = "2025-01-01T00:00:00Z"
     if recovery_only:
         hosts = {"email": hosts["email"]}
-    assert all(socket.gethostbyname(host) == "127.0.0.1" for host in hosts.values())
+    receiver_names = (*hosts.values(), *providers)
+    assert all(socket.gethostbyname(host) == "127.0.0.1" for host in receiver_names)
     ca, ca_key, csr, cert, key = [root / name for name in ("ca.pem", "ca.key", "request", "cert.pem", "server.key")]
     def openssl(*args):
         return subprocess.run(["openssl", *args], check=True, capture_output=True).stdout
@@ -78,13 +92,14 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=ASE fixture", "-keyout", key, "-out", csr)
     extensions = root / "extensions"
     extensions.write_text("extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,"
-                          + ",".join("DNS:" + h for h in hosts.values()))
+                          + ",".join("DNS:" + h for h in receiver_names))
     openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial",
             "-out", cert, "-days", "1", "-extfile", extensions)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
     received = defaultdict(list)
     receive_times = defaultdict(list)
+    received_sizes = defaultdict(list)
     timings = {}
     accepted, release = Event(), Event()
     refused, recovery_delivered = Event(), Event()
@@ -94,6 +109,14 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
     class Webhook(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
+
+        def reply_json(self, value):
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def dashboard(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -115,7 +138,25 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                 upstream.close()
 
         def do_GET(self):
-            if outputs and self.headers.get("Host") == "127.0.0.1":
+            host = self.headers.get("Host")
+            if host == "api.osv.dev":
+                advisory = self.path.removeprefix("/v1/vulns/")
+                package, privileges = next((name, privileges) for name, (cve, privileges) in advisories.items()
+                                           if cve == advisory)
+                self.reply_json({
+                    "id": advisory, "modified": revision, "summary": "Synthetic publisher advisory",
+                    "severity": [{"type": "CVSS_V3", "score": f"CVSS:3.1/AV:N/AC:L/PR:{privileges}/UI:N/S:U/C:H/I:H/A:H"}],
+                    "affected": [{"package": {"ecosystem": "npm", "name": package},
+                                  "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "2.0.0"}]}]}],
+                })
+            elif host == "api.first.org":
+                cve, = parse_qs(urlsplit(self.path).query)["cve"]
+                self.reply_json({"status-code": 200, "offset": 0, "total": 1,
+                                 "data": [{"cve": cve, "epss": "0.95", "date": "2026-12-01"}]})
+            elif host == "www.cisa.gov":
+                self.reply_json({"catalogVersion": "fixture", "dateReleased": revision, "count": 1,
+                                 "vulnerabilities": [{"cveID": advisories["fixture-priority-p0"][0]}]})
+            elif outputs and host == "127.0.0.1":
                 self.dashboard()
             else:
                 self.send_error(404)
@@ -125,8 +166,16 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                 self.dashboard()
                 return
             destination = self.path.removeprefix("/")
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            received[destination].append((self.headers["Idempotency-Key"], body))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Host") == "api.osv.dev":
+                assert self.path == "/v1/querybatch"
+                by_purl = {f"pkg:npm/{name}@1.0.0": cve for name, (cve, _) in advisories.items()}
+                self.reply_json({"results": [
+                    {"vulns": [{"id": cve, "modified": revision}]} if (cve := by_purl.get(query["package"]["purl"])) else {}
+                    for query in json.loads(body)["queries"]]})
+                return
+            received[destination].append((self.headers["Idempotency-Key"], json.loads(body)))
+            received_sizes[destination].append(len(body))
             receive_times[destination].append(time.perf_counter())
             if destination == "interrupted" and len(received[destination]) == 1:
                 accepted.set()
@@ -160,6 +209,7 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                         response = b"451 temporary refusal"
                     else:
                         received["email"].append(message_from_bytes(body))
+                        received_sizes["email"].append(len(body))
                         receive_times["email"].append(time.perf_counter())
                         response = b"250 queued"
                 elif verb == b"QUIT":
@@ -184,33 +234,44 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
             else:
                 variable = "FIXTURE_" + name.upper()
                 env[variable] = f"https://{host}/{name}"
-                print(f'allowed_host="{host}"\nendpoint_env="{variable}"\ninclude_findings=true', file=file)
-                if name == "slack":
+                print(f'allowed_host="{host}"\nendpoint_env="{variable}"\ninclude_findings={str(name != "slack").lower()}', file=file)
+                if name == "slack" or (name == "teams" and not legacy):
                     print(f'dashboard_base_url="{base}"', file=file)
+        if not recovery_only:
+            print(f'[notification_routes.fixture]\np1 = {json.dumps(list(hosts))}\nverified_remediation = {json.dumps(list(hosts))}', file=file)
     if recovery_only:
         with ThreadingTCPServer(("127.0.0.1", 465), Relay) as relay:
             relay.socket = tls.wrap_socket(relay.socket, server_side=True)
             Thread(target=relay.serve_forever, daemon=True).start()
             try:
-                qualify_recovery(binary, root, profile, env, received["email"], recovery_delivered)
+                qualify_recovery(binary, root, profile, env, received["email"], recovery_delivered, legacy, capture)
             finally:
                 relay.shutdown()
         return
 
-    def run(*args, success=True):
-        result = subprocess.run([binary, "--config", profile, *args], cwd=root, env=env, capture_output=True, timeout=45)
+    def run(*args, success=True, prefix=()):
+        result = subprocess.run([*prefix, binary, "--config", profile, *args], cwd=root, env=env,
+                                capture_output=True, timeout=45)
         assert (result.returncode == 0) == success, (args, result.stdout, result.stderr)
-        return json.loads(result.stdout)
+        return json.loads(result.stdout) if result.stdout else None
 
     def timed_delivery(label, *args, success=True):
         before = {name: len(values) for name, values in receive_times.items()}
+        usage = root / "command-usage"
+        timer = Path("/usr/bin/time")
+        prefix = (timer, "-f", "%M %U %S", "-o", usage) if timer.exists() else ()
         started = time.perf_counter()
-        result = run(*args, success=success)
+        result = run(*args, success=success, prefix=prefix)
         timings[label] = {
             "command_ms": (time.perf_counter() - started) * 1000,
             "receiver_ms": {name: [(value - started) * 1000 for value in values[before.get(name, 0):]]
                             for name, values in receive_times.items() if len(values) > before.get(name, 0)},
+            "payload_bytes": {name: values[before.get(name, 0):] for name, values in received_sizes.items()
+                              if len(values) > before.get(name, 0)},
         }
+        if prefix:
+            peak, user, system = usage.read_text().splitlines()[-1].split()
+            timings[label].update(peak_rss_kib=int(peak), user_cpu_s=float(user), system_cpu_s=float(system))
         return result
 
     run("add", "fixture", "--version", "1")
@@ -230,7 +291,8 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
         db.execute("UPDATE advisory_evaluations SET report=? WHERE id=?",
                    (json.dumps({"observed_at_unix_seconds": now - 60,
                                 "advisories": [{"advisory": {"id": "DETECTED-BEFORE"}}]}).encode(), prior))
-        report = {"observed_at_unix_seconds": now, "advisories": []}
+        report = {"observed_at_unix_seconds": now, "advisories": [], "matched_packages_and_advisories": 4,
+                  "match_coverage": {"status": "queried", "package_queries": 1, "skipped_components": 0}}
         from datetime import datetime, timezone
         for name, delay in (("PREVIOUSLY-PUBLISHED", 90), ("NEWLY-PUBLISHED", 30),
                             ("PUBLICATION-UNKNOWN", None), ("DETECTED-BEFORE", None)):
@@ -267,52 +329,113 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
         assert len(received["webhook"]) == 2 and received["webhook"][0] == received["webhook"][1]
         assert received["webhook"][0][0] and received["webhook"][0][1]["evaluation_id"] == int(evaluation)
         timings["rate_limit_retry"]["retry_seconds"] = receive_times["webhook"][1] - receive_times["webhook"][0]
-        assert "Security assessment available for review" in received["slack"][0][1]["text"]
+        assert ("Security assessment available for review" if legacy else "Security assessment recorded") in received["slack"][0][1]["text"]
         assert "3 security advisories newly detected for this project" in received["slack"][0][1]["text"]
         assert "1 previously detected advisory now meets the notification criteria" in received["slack"][0][1]["text"]
         assert "1 published since the previous assessment · 1 already published" in received["slack"][0][1]["text"]
         assert "1 with unverified publication timing" in received["slack"][0][1]["text"]
         assert received["teams"][0][1]["attachments"][0]["content"]["type"] == "AdaptiveCard"
         assert received["email"][0]["To"] == "inbox@example.test" and received["email"][0]["Message-ID"]
-        # The lifecycle fixture exercises verification. Replay its persisted
-        # evidence shape here to exercise every transport through its real client.
-        with sqlite3.connect(root / "ase.db") as db:
-            db.execute("PRAGMA foreign_keys=ON")
-            scan, = db.execute("SELECT scan_id FROM advisory_evaluations WHERE id=?", (evaluation,)).fetchone()
-            occurrence = db.execute(
-                "INSERT INTO advisory_occurrences(target_id,provider,purl,advisory_id,state,"
-                "first_evaluation_id,last_match_evaluation_id,state_evaluation_id) "
-                "VALUES (1,'OSV','pkg:npm/fixture@1.0.0','FIXTURE-1','observed',?,?,?)", (evaluation,) * 3
-            ).lastrowid
-            remediation = db.execute(
-                "INSERT INTO advisory_remediations(occurrence_id,package_key,affected_evaluation_id,"
-                "fixed_scan_id,advisory_modified,fixed_purls) VALUES (?,'npm:0:fixture',?,?,'fixture',?)",
-                (occurrence, evaluation, scan, b'["pkg:npm/fixture@2.0.0"]'),
-            ).lastrowid
-            db.executemany(
-                "INSERT INTO notification_deliveries(evaluation_id,destination,remediation_id,queued_at,next_attempt_at)"
-                " VALUES (?,?,?,unixepoch(),unixepoch())",
-                [(evaluation, name, remediation) for name in hosts],
-            )
+        from data_lifecycle import record
+        from slack_grype_triage import scanner_match
+        remediation_target = run("add", "fixture:remediation", "--name", "Synthetic remediation fixture",
+                                 "--owner", "fixture")["id"]
+        advisory = "CVE-2099-9000201"
+        built = datetime.now(timezone.utc).isoformat()
+        inventory_path = root / "remediation-inventory.json"
+
+        def persist_grype(version, affected):
+            package = {"type": "library", "name": "fixture-deb", "version": version, "bom-ref": "fixture-deb",
+                       "purl": f"pkg:deb/debian/fixture-deb@{version}?arch=amd64&distro=debian-12"}
+            record(inventory_path, [package])
+            run("import", str(inventory_path), "--target", str(remediation_target), "--context", "deployed")
+            match = scanner_match(package, advisory, "/fixture-dpkg", "2.0.0", "High")
+            match["artifact"]["type"] = "deb"
+            match["vulnerability"]["namespace"] = "debian:distro:debian:12"
+            match["match_types"] = ["exact-direct-match"]
+            report = {"status": "provider_report", "provider_report": {"provider": "grype", "provider_version": "fixture",
+                      "distro": {"name": "debian", "version": "12"}, "database": {"schema_version": "6", "built": built},
+                      "coverage": {"inventory_components": 1, "provider_matches": int(affected), "provider_ignored_matches": 0},
+                      "findings": [match] if affected else []}}
+            with sqlite3.connect(root / "ase.db") as db:
+                snapshot, observation = db.execute(
+                    "SELECT o.snapshot_id, h.observation_id FROM inventory_heads h JOIN inventory_observations o "
+                    "ON o.id=h.observation_id WHERE h.target_id=?", (remediation_target,)).fetchone()
+                scan = db.execute("INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(?,?,'grype',?)",
+                                  (snapshot, observation, json.dumps(report).encode())).lastrowid
+            evaluated = run("evaluate", "--target", str(remediation_target), "--provider", "grype")["evaluation_id"]
+            return evaluated, scan, package["purl"]
+
+        affected_evaluation, _, affected_purl = persist_grype("1.0.0", True)
+        occurrence, = run("lifecycle", "--target", str(remediation_target))["occurrences"]
+        _, fixed_scan, fixed_purl = persist_grype("2.0.0", False)
+        proof = run("remediate", "--target", str(remediation_target), "--provider", "grype",
+                    "--occurrence", str(occurrence["id"]))
+        assert proof["fixed_scan_id"] == fixed_scan and proof["fixed_purls"] == [fixed_purl], proof
+        remediation = proof["id"]
+        if capture and not previous_branding:
+            profile.write_text(profile.read_text().replace('include_findings=false', 'include_findings=true', 1))
+        if capture and not previous_branding and not legacy:
+            plain = next(part for part in received["email"][0].walk() if part.get_content_type() == "text/plain")
+            text = plain.get_payload(decode=True).decode()
+            assert "Saved record" in text and f"Assessment #{evaluation}" in text and base not in text
+            profile.write_text(profile.read_text().replace('provider = "email"\n',
+                                                          f'provider = "email"\ndashboard_base_url="{base}"\n', 1))
         confirmation = timed_delivery("remediation_delivery", *deliver)["attempts"]
         assert len(confirmation) == 4 and all(row["kind"] == "verified_remediation"
                                               and row["status"] == "delivered" for row in confirmation)
         assert not run(*deliver)["attempts"]
         _, payload = received["webhook"][-1]
-        assert payload == {"type": "ase.remediation.verified", "schema_version": 1, "target_id": 1,
-                           "evaluation_id": int(evaluation), "remediation_id": remediation,
-                           "advisory": "FIXTURE-1", "affected_purl": "pkg:npm/fixture@1.0.0",
-                           "fixed_purls": ["pkg:npm/fixture@2.0.0"]}
-        assert "Verified remediation" in received["slack"][-1][1]["text"]
+        assert payload == {"type": "ase.remediation.verified", "schema_version": 1, "target_id": remediation_target,
+                           "evaluation_id": affected_evaluation, "remediation_id": remediation,
+                           "advisory": advisory, "affected_purl": affected_purl,
+                           "fixed_purls": [fixed_purl]}
+        assert ("Verified remediation" if legacy else "Security remediation verified") in received["slack"][-1][1]["text"]
         messages = [payload for _, payload in received["slack"]]
-        browser_targets = ["Saved evaluation records", "Verification history"]
-        links = [re.search(r"<([^>]+)\|View (?:technical report|verification evidence)>",
-                           "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section"))[1]
-                 for payload in messages]
+        browser_targets = ["Assessment overview", "Verification history" if legacy or previous_branding else f"Verification #{remediation}"]
+        links = [next(url for url in slack_links(payload)) for payload in messages]
+        if not legacy:
+            team_links = [next(action["url"] for action in payload["attachments"][0]["content"]["actions"]
+                               if action["type"] == "Action.OpenUrl") for _, payload in received["teams"]]
+            assert team_links == links
         for payload in messages:
-            assert payload["blocks"][0]["text"]["text"] == "Security update: fixture"
+            assert payload["unfurl_links"] is False and payload["unfurl_media"] is False
+            assert "fixture" in payload["text"]
+        for payload in messages[:1] if capture and not previous_branding else messages:
             assert all(secret not in payload["text"] for secret in
-                       ("FIXTURE-1", "PREVIOUSLY-PUBLISHED", "NEWLY-PUBLISHED", "pkg:npm", "Scan #", "Evaluation #"))
+                       (advisory, "PREVIOUSLY-PUBLISHED", "NEWLY-PUBLISHED", "pkg:npm", "pkg:deb", "Evaluation #"))
+        if capture and not previous_branding and not legacy:
+            assert all(value in messages[-1]["text"] for value in
+                       (advisory, "fixture-deb 1.0.0", "fixture-deb 2.0.0", f"Grype scan #{fixed_scan}")), messages[-1]["text"]
+            plain = next(part for part in received["email"][-1].walk() if part.get_content_type() == "text/plain")
+            assert links[-1] in plain.get_payload(decode=True).decode()
+        else:
+            assert "/fixture-deb@2.0.0" in json.dumps(received["teams"][-1][1])
+        if capture and not previous_branding and not legacy:
+            assert "fixture-deb 2.0.0" in json.dumps(received["teams"][-1][1])
+        assert "remediation" in str(received["email"][-1]["Subject"]).lower()
+        assert received["email"][-1]["Message-ID"] != received["email"][0]["Message-ID"]
+        if not legacy:
+            for message in received["email"]:
+                assert "A.S.E. by Infinri" in str(message["Subject"])
+                assert "#reset=" not in verify_branded_email(message)
+        if capture:
+            capture_deliveries(capture, "assessment", received, index=0)
+            capture_deliveries(capture, "remediation", received)
+            profile.write_text(profile.read_text().replace('include_findings=false', 'include_findings=true', 1))
+            extended_captures(root, capture, received, hosts, run, timed_delivery, legacy, previous_branding)
+            behavior = json.loads((capture / "behavior-slack.json").read_text())
+            links.append(next(slack_links(behavior)))
+            browser_targets.append("pkg:pypi/ase-fixture@1.2.3")
+            for event in ("p0", "p1", "no-findings"):
+                digest = json.loads((capture / f"{event}-slack.json").read_text())
+                links.append(next(slack_links(digest)))
+                browser_targets.append("Assessment overview")
+            if not legacy and not previous_branding:
+                grype = json.loads((capture / "grype-first-slack.json").read_text())
+                _, complete, exact = slack_links(grype)
+                links.extend((complete, exact))
+                browser_targets.extend(("80 recorded matches", "CVE-2099-10000"))
         if outputs:
             from slack_grype_triage import render
             from playwright.sync_api import expect, sync_playwright
@@ -355,20 +478,27 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
                         for index, (url, heading) in enumerate(zip(links, browser_targets), 1):
                             started = time.perf_counter()
                             page.goto(url)
-                            expect(page.get_by_text(heading, exact=True)).to_be_visible()
+                            expect(page.get_by_text(heading, exact=heading != "80 recorded matches").first).to_be_visible()
+                            if index == 2:
+                                if legacy or previous_branding:
+                                    expect(page.get_by_text(fixed_purl, exact=True)).to_be_visible()
+                                else:
+                                    expect(page.get_by_text("Verified resolution", exact=True)).to_be_visible()
+                                    api_path = f"/api/targets/{remediation_target}/remediations/{occurrence['id']}?verification={remediation}"
+                                    record, = page.evaluate("async path => (await (await fetch(path)).json()).remediations", api_path)
+                                    assert record["id"] == remediation and record["fixed_purls"] == [fixed_purl], record
                             timings[f"dashboard_link_{index}_visible_ms"] = (time.perf_counter() - started) * 1000
                             page.screenshot(path=outputs / f"dashboard-{index}.png", full_page=True)
-                        expect(page.get_by_text("pkg:npm/fixture@2.0.0", exact=True)).to_be_visible()
+                            page.set_viewport_size({"width": 390, "height": 844})
+                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                            page.screenshot(path=outputs / f"dashboard-{index}-mobile.png", full_page=True)
+                            page.set_viewport_size({"width": 1280, "height": 900})
                         page.goto((outputs / "slack-triage.html").as_uri())
-                        expect(page.get_by_role("heading", name="Security update: fixture")).to_have_count(2)
                         page.screenshot(path=outputs / "slack-alerts.png", full_page=True)
                         browser.close()
                 finally:
                     dashboard.terminate()
                     dashboard.wait(timeout=15)
-        assert "pkg:npm/fixture@2.0.0" in received["teams"][-1][1]["attachments"][0]["content"]["body"][0]["text"]
-        assert "verified remediation" in received["email"][-1]["Subject"]
-        assert received["email"][-1]["Message-ID"] != received["email"][0]["Message-ID"]
         if foreground_outage:
             outage = str(run("evaluate", "--target", "1", "--allow-advisory-lookup")["evaluation_id"])
             run("notify", "enqueue", "--evaluation", outage, "--destination", "webhook")
@@ -434,6 +564,241 @@ def qualify(binary, root, outputs=None, interrupted_destination="webhook", metri
           "after worker restart. An interrupted sender was reclaimed after lease expiry.")
 
 
+def capture_deliveries(output, event, received, index=-1):
+    output.mkdir(parents=True, exist_ok=True)
+    for channel in ("slack", "teams", "webhook"):
+        payload = received[channel][index][1]
+        (output / f"{event}-{channel}.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    capture_email(output, event, received["email"][index])
+
+
+def capture_email(output, event, received, redact_recovery=False):
+    message = message_from_bytes(received.as_bytes(), policy=policy.default)
+    for header in ("Message-ID", "Date"):
+        del message[header]
+    output.mkdir(parents=True, exist_ok=True)
+    for part in message.walk():
+        extension = {"text/plain": "txt", "text/html": "html"}.get(part.get_content_type())
+        if extension:
+            content = part.get_content()
+            if redact_recovery:
+                content = re.sub(r"#reset=[a-f0-9]{64}", "#reset=REDACTED", content)
+                part.set_content(content, subtype=part.get_content_subtype())
+            (output / f"{event}-email.{extension}").write_text(content)
+    (output / f"{event}-email.eml").write_bytes(message.as_bytes())
+
+
+def verify_branded_email(message):
+    assert message.get_content_type() == "multipart/alternative"
+    parts = {part.get_content_type(): part for part in message.walk()}
+    html = parts["text/html"].get_payload(decode=True).decode()
+    plain = parts["text/plain"].get_payload(decode=True).decode()
+    assert "A.S.E. by Infinri" in html and "A.S.E. by Infinri" in plain
+    logo = parts["image/png"].get_payload(decode=True)
+    assert logo.startswith(b"\x89PNG\r\n\x1a\n") and len(logo) < 12000
+    assert parts["image/png"]["Content-ID"] == "<infinri-ram@ase.invalid>"
+    assert 'src="cid:infinri-ram@ase.invalid"' in html
+    assert not re.search(r'\b(?:src|srcset)=["\']https?://', html)
+    return html
+
+
+def slack_links(payload):
+    blocks = [*payload.get("blocks", []), *(block for attachment in payload.get("attachments", [])
+                                          for block in attachment.get("blocks", []))]
+    for block in blocks:
+        if block["type"] == "section":
+            yield from re.findall(r"<(https?://[^>|]+)\|[^>]+>", block.get("text", {}).get("text", ""))
+        if block["type"] == "actions":
+            yield from (element["url"] for element in block["elements"] if "url" in element)
+
+
+def extended_captures(root, output, received, hosts, run, timed_delivery, legacy, previous_branding):
+    from data_lifecycle import component, record
+    from package_behavior import PURL, REPORT
+    from slack_grype_triage import scanner_match
+
+    destinations = [arg for name in hosts for arg in ("--destination", name)]
+    inventory = root / "inventory.json"
+    database = root / "ase.db"
+
+    def target_for(event, packages, context="declared"):
+        target = run("add", f"fixture:{event}", "--name", f"Synthetic {event}", "--owner", "fixture")["id"]
+        record(inventory, packages)
+        run("import", inventory, "--target", str(target), "--context", context)
+        return target
+
+    def deliver(event, kind="advisory", target=None):
+        before = {name: len(received[name]) for name in hosts}
+        attempts = timed_delivery(event, "notify", "deliver", *destinations,
+                                  "--allow-notification-delivery")["attempts"]
+        assert {row["destination"] for row in attempts} == hosts.keys(), attempts
+        assert all(row["kind"] == kind and row["status"] == "delivered" and row["target_id"] == target
+                   for row in attempts), attempts
+        assert all(len(received[name]) == before[name] + 1 for name in hosts)
+        if not legacy:
+            html = verify_branded_email(received["email"][-1])
+            assert "#reset=" not in html
+        if not legacy and not previous_branding:
+            slack = received["slack"][-1][1]
+            assert len(slack["blocks"]) <= 50
+            assert [block["type"] for block in slack["blocks"][:2]] == ["section", "header"]
+            for block in slack["blocks"]:
+                if block["type"] == "section":
+                    assert len(block.get("text", {}).get("text", "")) <= 3000
+                    assert len(block.get("fields", [])) <= 10
+                    assert all(len(field["text"]) <= 2000 for field in block.get("fields", []))
+            assert len(received["email"][-1].as_bytes()) < 24000
+        capture_deliveries(output, event, received)
+        return received["webhook"][-1][1]
+
+    now = int(time.time())
+    for event in ("p0", "p1", "no-findings"):
+        name = f"fixture-priority-{event}"
+        package = {"type": "library", "name": name, "version": "1.0.0", "bom-ref": name,
+                   "purl": f"pkg:npm/{name}@1.0.0"}
+        packages = [package]
+        if event == "p1":
+            packages.append({"type": "library", "name": "unsupported-selector", "bom-ref": "unsupported"})
+        target = target_for(event, packages)
+        scan = run("scan", "--target", str(target), "--allow-provider-upload")
+        assert scan["report"]["coverage"]["package_queries"] == 1, scan
+        if event == "no-findings":
+            evaluation = run("evaluate", "--target", str(target), "--allow-advisory-lookup")["evaluation_id"]
+            run("notify", "enqueue", "--evaluation", str(evaluation), *destinations)
+        else:
+            run("schedule", "set", "--target", str(target), "--every-seconds", "300", "--allow-advisory-lookup")
+            attempt, = run("run-due", "--allow-advisory-lookup")["attempts"]
+            assert attempt["target"] == target and attempt["status"] == "succeeded", attempt
+            evaluation = attempt["evaluation_id"]
+        rows = run("notify", "status", "--evaluation", str(evaluation))
+        assert len(rows) == len(hosts) and all(row["state"] == "pending" for row in rows), rows
+        webhook = deliver(event, target=target)
+        assert webhook.get("priority") == (event.upper() if event != "no-findings" else None), webhook
+        if not legacy and not previous_branding:
+            text = received["slack"][-1][1]["text"]
+            if event == "no-findings":
+                assert "No advisory matches within the recorded assessment scope" in text, text
+            else:
+                assert f"{name} 1.0.0 (npm)" in text and "Publisher-reported fix: 2.0.0" in text, text
+                assert "EPSS probability (0–1): 0.95" in text, text
+                assert text.index(f"{name} 1.0.0") < text.index("Assessment coverage"), text
+                assert "1 package selector assessed" in text and "1 recorded package-advisory match" in text, text
+                assert ("Known Exploited Vulnerabilities" if event == "p0" else "High severity with a high EPSS probability") in text, text
+                assert ("Partial" if event == "p1" else "Complete for the recorded provider scope") in text, text
+                assert name not in received["email"][-1].as_string()
+
+    unsupported = {"type": "library", "name": "unsupported-selector", "bom-ref": "unsupported"}
+    zero = target_for("no-eligible-selectors", [unsupported])
+    scan = run("scan", "--target", str(zero), "--allow-provider-upload")
+    assert scan["status"] == "no_eligible_components" and scan["coverage"]["package_queries"] == 0, scan
+    run("evaluate", "--target", str(zero), "--allow-advisory-lookup", success=False)
+
+    for event, priority, coverage in (("reopened", 1, "queried"), ("coverage-zero-legacy", None, "queried"),
+                                      ("legacy-priority-conflict", 2, "queried"),
+                                      ("coverage-unavailable", None, "not_queried"), ("grype-first", None, None),
+                                      ("grype-comparable", None, None)):
+        grype = event.startswith("grype-")
+        packages = [component(i) for i in range(1, 81 if grype else 2)]
+        target = target_for(event, packages) if event != "grype-comparable" else grype_target
+        purl = packages[0]["purl"]
+        with sqlite3.connect(database) as db:
+            snapshot, observation = db.execute(
+                "SELECT o.snapshot_id, h.observation_id FROM inventory_heads h "
+                "JOIN inventory_observations o ON o.id=h.observation_id WHERE h.target_id=?", (target,)
+            ).fetchone()
+            if grype:
+                provider = "grype"
+                grype_target = target
+                findings = [scanner_match(item, f"CVE-2099-{10000 + i}", "/fixture.lock", None)
+                            for i, item in enumerate(packages)]
+                for row in findings:
+                    row["match_types"] = ["exact-direct-match"]
+                if not legacy and not previous_branding:
+                    findings[-2]["vulnerability"]["severity"] = "High"
+                    findings[-1]["vulnerability"]["severity"] = "Medium"
+                if event == "grype-comparable":
+                    findings[0]["vulnerability"]["fix"] = {"state": "fixed", "versions": ["2.0.0"]}
+                result = {"status": "provider_report", "provider_report": {"provider": provider,
+                          "provider_version": "fixture", "database": {"schema_version": "6", "built": "2026-01-01T00:00:00Z"},
+                          "coverage": {"inventory_components": len(packages), "provider_matches": len(findings),
+                                       "provider_ignored_matches": 0}, "findings": findings}}
+                evaluation_report = {"inventory_components": len(packages), "provider_matches": len(findings)}
+                reason = "fix_available" if event == "grype-comparable" else "discovered"
+                changes = [{"advisory": row["vulnerability"]["id"], "purl": row["artifact"]["purl"], "reasons": [reason]}
+                           for row in (findings[:1] if event == "grype-comparable" else findings)]
+            else:
+                provider = "OSV"
+                advisory = {"id": f"FIXTURE-{event.upper()}", "modified": "2026-01-01T00:00:00Z",
+                            "summary": "Synthetic dependency finding for renderer qualification."}
+                matched = event == "reopened"
+                findings = [advisory | {"purl": purl}] if matched else []
+                result = {"status": coverage, "coverage": {"package_queries": int(matched), "skipped": []},
+                          "provider_report": {"findings": findings} if coverage == "queried" else None}
+                assessment = {"priority": f"p{2 - priority}", "cvss": 9.1 if priority == 2 else 8.0,
+                              "reason": "listed in CISA KEV" if priority == 2 else "high severity and high EPSS"} if priority else {}
+                evaluation_report = {"observed_at_unix_seconds": now,
+                                     "advisories": [{"advisory": advisory, "assessment": assessment}] if matched else [],
+                                     "match_coverage": {"status": coverage, "package_queries": int(matched),
+                                                        "skipped_components": int(coverage == "partial")}}
+                if coverage == "not_queried":
+                    del evaluation_report["match_coverage"]["package_queries"]
+                if coverage == "queried":
+                    evaluation_report["matched_packages_and_advisories"] = len(findings)
+                changes = [{"advisory": advisory["id"], "purl": purl, "reasons": ["reopened"]}] if matched else None
+            scan = db.execute("INSERT INTO provider_scans(snapshot_id,observation_id,provider,report) VALUES(?,?,?,?)",
+                              (snapshot, observation, provider, json.dumps(result).encode())).lastrowid
+            evaluation = db.execute("INSERT INTO advisory_evaluations(scan_id,report) VALUES(?,?)",
+                                    (scan, json.dumps(evaluation_report).encode())).lastrowid
+        run("notify", "enqueue", "--evaluation", str(evaluation), *destinations)
+        if priority or changes:
+            with sqlite3.connect(database) as db:
+                db.execute("UPDATE notification_deliveries SET urgent_priority=?,change_report=? WHERE evaluation_id=?",
+                           (priority, json.dumps(changes).encode() if changes else None, evaluation))
+        payload = deliver(event, target=target)
+        assert payload["evaluation_id"] == evaluation and payload["type"] == "ase.evaluation.saved", payload
+        assert payload.get("priority") == (f"P{2 - priority}" if priority else None), payload
+        slack = received["slack"][-1][1]
+        assert slack["unfurl_links"] is False and slack["unfurl_media"] is False
+        links = list(slack_links(slack))
+        assert links
+        for link in links:
+            parsed = urlsplit(link)
+            params = parse_qs(parsed.query if grype else parsed.fragment.partition("?")[2])
+            assert params["target"] == [str(target)] and params["evaluation"] == [str(evaluation)], link
+        if grype:
+            for channel in ("slack", "teams", "webhook"):
+                assert len(json.dumps(received[channel][-1][1]).encode()) < 18000, (event, channel)
+        if not legacy and not previous_branding:
+            text = slack["text"]
+            expected = {
+                "reopened": ("reopened after verified remediation",),
+                "coverage-zero-legacy": ("No package selectors assessed",),
+                "legacy-priority-conflict": ("Priority alert needs evidence review", "No package selectors assessed"),
+                "coverage-unavailable": ("Assessment coverage", "Unknown"),
+                "grype-first": ("Vulnerability assessment summary", "First comparable assessment",
+                                "78 critical · 1 high · 1 medium", "Showing 3 findings"),
+                "grype-comparable": ("Compared with the previous assessment", "new fix available"),
+            }[event]
+            assert all(phrase in text for phrase in expected), (event, text)
+            if event in ("coverage-zero-legacy", "legacy-priority-conflict"):
+                assert "No advisory matches" not in text and "Complete" not in text, text
+            card = received["teams"][-1][1]["attachments"][0]["content"]
+            assert card["actions"][0]["url"] in links
+
+    package = {"type": "library", "name": "ase-fixture", "bom-ref": "fixture", "version": "1.2.3", "purl": PURL}
+    target = target_for("behavior", [package], "deployed")
+    report = root / "guarddog.json"
+    report.write_text(json.dumps(REPORT))
+    evidence = run("package-behavior-review", "import", "--provider", "guarddog", "--purl", PURL, "--report", report)["id"]
+    queued = run("package-behavior-review", "queue", "--evidence", str(evidence))
+    assert queued["queued"] == len(hosts), queued
+    assert run("package-behavior-review", "queue", "--evidence", str(evidence))["queued"] == 0
+    payload = deliver("behavior", "package_behavior", target)
+    assert payload["evidence_id"] == evidence and payload["maliciousness"] == "unconfirmed", payload
+    for artifact in output.glob("behavior-*"):
+        assert "provider-private-value" not in artifact.read_text(), artifact
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -442,7 +807,11 @@ if __name__ == "__main__":
     parser.add_argument("--metrics", type=Path)
     parser.add_argument("--foreground-outage", action="store_true")
     parser.add_argument("--recovery-only", action="store_true")
+    parser.add_argument("--capture", type=Path, help="write captured synthetic messages from each transport")
+    parser.add_argument("--legacy", action="store_true", help="verify the prior presentation when capturing a baseline")
+    parser.add_argument("--previous-branding", action="store_true", help="capture the previous branded release candidate")
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
         qualify(args.binary.resolve(), Path(directory), args.outputs.resolve() if args.outputs else None,
-                args.interrupt, args.metrics, args.foreground_outage, args.recovery_only)
+                args.interrupt, args.metrics, args.foreground_outage, args.recovery_only, args.capture, args.legacy,
+                args.previous_branding)

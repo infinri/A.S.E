@@ -205,6 +205,8 @@ if __name__ == "__main__":
                       "docs/assets/ase-v2-banner.webp", "docs/assets/ase-v2-dashboard.webp",
                       "docs/assets/ase-v2-inventory.webp"):
             assert (install / guide).is_file(), guide
+        for family in ("cinzel", "sourcesans3", "jetbrainsmono"):
+            assert (install / "dashboard/fonts" / f"{family}-OFL.txt").is_file(), family
         if args.candidate_dir:
             binary_version = subprocess.check_output([install / args.binary.name, "--version"], text=True).strip()
             assert binary_version == "ase " + candidate["version"], binary_version

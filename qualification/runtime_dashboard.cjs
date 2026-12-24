@@ -10,6 +10,7 @@ async function receiptNavigation() {
     return {
       children: [],
       dataset: {},
+      isConnected: true,
       reset() {},
       handlers: {},
       addEventListener(type, handler) { this.handlers[type] = handler; },
@@ -17,7 +18,13 @@ async function receiptNavigation() {
       querySelectorAll() { return []; },
       append(value) { this.children.push(value); },
       replaceChildren() { this.children.length = 0; },
-      elements: {owner: {addEventListener() {}}, remove: {addEventListener() {}}},
+      elements: {
+        sourceType: {value: "local", addEventListener() {}},
+        provider: {value: "https", add() {}, addEventListener() {}}, version: {},
+        source: {addEventListener() {}},
+        owner: {addEventListener() {}}, remove: {addEventListener() {}},
+        mode: {value: "guided", addEventListener() {}}, trusted: {checked: false},
+      },
     };
   }
   function getElementById(id) {
@@ -26,7 +33,8 @@ async function receiptNavigation() {
   }
   const document = {getElementById, createDocumentFragment: element};
   const context = vm.createContext({
-    document, URLSearchParams, location: {search: "?sso=1"},
+    document, URLSearchParams, location: {search: "?sso=1"}, window: {ASESystem: {repositories: {}}},
+    Option: function (text, value) { this.text = text; this.value = value; },
     fetch(url, options) {
       assert.equal(options.headers.Authorization, undefined);
       if (url === "/api/session") return Promise.resolve({status: 503, ok: false});
@@ -36,9 +44,14 @@ async function receiptNavigation() {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../dashboard/app.js"), "utf8"), context);
   // Record the production request handlers' render calls without a browser.
   vm.runInContext(`
-    table = (panel, heading) => panel.append(heading);
-    evidence = () => {};
-    button = () => {};
+    evidenceHeading = () => {};
+    renderBehaviorResults = (panel, report) => {
+      panel.replaceChildren();
+      panel.append(report.receipt.purl);
+    };
+    const receiptPanel = document.getElementById("receiptTest");
+    const receiptSignal = {aborted:false};
+    const openReceipt = id => showBehavior(receiptPanel, id, new URLSearchParams(), receiptSignal);
   `, context);
   const respond = (url, status, json, requestIndex = 0) => {
     assert(pending.get(url)?.length, "expected request " + url);
@@ -46,41 +59,27 @@ async function receiptNavigation() {
     resolve({status, ok: status < 400, json: async () => json});
   };
 
-  const controls = getElementById("behaviorLoad"), status = getElementById("status");
-  const listUrl = "/api/package-behavior?after=0";
-  await new Promise(setImmediate); // Settle the automatic SSO session request first.
-  status.textContent = "";
-  controls.handlers.click();
-  respond(listUrl, 502);
-  await new Promise(setImmediate);
-  assert.equal(status.textContent, "Request failed (HTTP 502).");
-
-  const olderList = vm.runInContext("listBehavior()", context);
-  const newerList = vm.runInContext("listBehavior()", context);
-  respond(listUrl, 200, {evidence: [], next_after: null}, 1);
-  assert.equal(await newerList, true);
-  respond(listUrl, 200, {evidence: [], next_after: 5});
-  assert.equal(await olderList, false);
-  assert.deepEqual(getElementById("behaviorList").children, ["Saved receipts"]);
-
-  const older = vm.runInContext("showBehavior(1)", context);
-  const newer = vm.runInContext("showBehavior(2)", context);
-  const report = purl => ({
-    receipt: {purl}, policy: {}, correlation: {targets: [], next_after_target: null},
-    events: [], next_after_event: null, related_receipts: [], deliveries: [],
-  });
   const detailUrl = id => "/api/package-behavior/" + id + "?after_target=0&after_event=0";
+  await new Promise(setImmediate); // Settle the automatic SSO session request first.
+  const failed = vm.runInContext("openReceipt(3)", context);
+  respond(detailUrl(3), 502);
+  await assert.rejects(failed, /Request failed \(HTTP 502\)/);
+
+  const older = vm.runInContext("openReceipt(1)", context);
+  const newer = vm.runInContext("openReceipt(2)", context);
+  const report = purl => ({receipt: {purl}});
   respond(detailUrl(2), 200, report("pkg:npm/newer@1.0.0"));
   await newer;
   respond(detailUrl(1), 200, report("pkg:npm/older@1.0.0"));
   await older;
-  const headings = getElementById("behaviorDetail").children;
+  const headings = getElementById("receiptTest").children;
   assert.equal(headings[0], "pkg:npm/newer@1.0.0");
   assert(!headings.includes("pkg:npm/older@1.0.0"));
+  const staleReceipt = vm.runInContext("openReceipt(3)", context);
   await vm.runInContext("refresh()", context);
-  assert.equal(getElementById("behaviorControls").hidden, true);
-  assert.deepEqual(getElementById("behaviorDetail").children, []);
-  assert.deepEqual(getElementById("behaviorList").children, []);
+  respond(detailUrl(3), 200, report("pkg:npm/stale@1.0.0"));
+  await staleReceipt;
+  assert(!headings.includes("pkg:npm/stale@1.0.0"));
   const form = getElementById("inventoryPolicyForm");
   const submitButton = {};
   let fileRead;

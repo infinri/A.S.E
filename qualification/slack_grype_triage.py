@@ -232,18 +232,19 @@ grype_summary = ["security"]
         finally:
             server.shutdown()
     first, local_payload = sorted(first_deliveries, key=lambda payload: "Storefront" not in payload["text"])
-    assert first["blocks"][0]["text"]["text"] == "Security update: Storefront API (fixture)"
-    assert [block["type"] for block in first["blocks"]] == ["header", *["section"] * 6, "context"]
-    sections = [block["text"]["text"] for block in first["blocks"] if block["type"] == "section"]
-    assert "Prompt technical review recommended" in sections[0]
-    assert "*Security findings (matches)*" in sections[1] and "8 critical · 🟠 1 high" in sections[1]
-    assert sections[2] == "*What changed*\nFirst comparable assessment for this project."
-    assert sections[3] == "*What needs attention*\n7 critical security advisories across 7 identified software packages."
-    assert sections[4].startswith("*Recommended action*\nConfirm whether the affected software is used in production")
-    assert "Review critical findings" in sections[5] and "View technical report" in sections[5]
+    assert next(block["text"]["text"] for block in first["blocks"] if block["type"] == "header") == "Vulnerability assessment summary"
+    sections = [block["text"]["text"] for block in first["blocks"] if block["type"] == "section" and "text" in block]
+    assert "*Storefront API (fixture)*" in sections
+    assert "*Security findings (matches)*\n8 critical · 1 high" in sections
+    assert "*What changed*\nFirst comparable assessment for this project." in sections
+    assert "*What needs attention*\n7 critical security advisories across 7 identified software packages." in sections
+    assert any(section.startswith("*Recommended action*\nConfirm whether the affected software is used in production")
+               for section in sections)
+    assert any("Review critical findings" in section and "View complete assessment" in section for section in sections)
     for payload in (first, local_payload):
         assert all(detail not in payload["text"] for detail in ("CVE-", "composer.lock", "package-lock.json", "Evaluation #"))
-        assert "Monitored by A.S.E. · Engineered by Infinri" in payload["text"]
+        assert "A.S.E. by Infinri" in payload["text"]
+        assert payload["unfurl_links"] is False and payload["unfurl_media"] is False
     write_json(outputs / "captured-slack.json", [first, local_payload])
     write_json(outputs / "captured-change-alerts.json", captured[2:])
     with subprocess.Popen([*command, "serve", "--port", "18787"], env=env, cwd=root,
@@ -278,7 +279,7 @@ grype_summary = ["security"]
             shutil.copyfile(root / "ase.db", database_copy)
         finally:
             dashboard.terminate()
-    print("Verified the approved Slack summary, severity totals and two authenticated evidence links.")
+    print("Verified the branded Slack summary, severity totals and two authenticated evidence links.")
     print("Severity and fix changes generated summaries. Repeated scans and fixture-only changes stayed quiet.")
 
 
@@ -295,8 +296,8 @@ def verify_links(first, local_payload):
 
     pages = {}
     for payload in (first, local_payload):
-        sections = "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section")
-        links = re.findall(r"<([^>]+)\|(Review critical findings|View technical report)>", sections)
+        sections = "\n".join(block["text"]["text"] for block in payload["blocks"] if block["type"] == "section" and "text" in block)
+        links = re.findall(r"<([^>]+)\|(Review critical findings|View complete assessment)>", sections)
         assert len(links) == 2
         for url, label in links:
             params = {key: value[0] for key, value in parse_qs(urlsplit(url).query).items()}
@@ -357,7 +358,12 @@ def render(outputs, payloads, pages):
             if block["type"] == "header":
                 blocks.append(f'<h2>{escape(block["text"]["text"])}</h2>')
             elif block["type"] == "section":
-                blocks.append(f'<section>{markup(block["text"]["text"])}</section>')
+                content = [field["text"] for field in block.get("fields", [])]
+                if "text" in block:
+                    content.insert(0, block["text"]["text"])
+                blocks.append('<section>' + ''.join(f'<div>{markup(value)}</div>' for value in content) + '</section>')
+            elif block["type"] == "divider":
+                blocks.append("<hr>")
             elif block["type"] == "context":
                 blocks.append(f'<footer>{escape(block["elements"][0]["text"])}</footer>')
         cards.append("<article>" + "".join(blocks) + "</article>")

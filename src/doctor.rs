@@ -1,5 +1,7 @@
 mod operations;
-mod scan_health;
+pub(crate) mod readiness;
+pub(crate) mod scan_health;
+pub(crate) mod service;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -58,23 +60,29 @@ async fn inspect_connection(
     connection: &mut (impl Migrate + operations::Reader),
     migrator: &Migrator,
     config: &Config,
-) -> Result<(&'static str, Option<operations::Operations>)> {
+) -> Result<DatabaseCheck> {
+    let started = std::time::Instant::now();
     let status = check_schema(connection, migrator).await?;
+    let schema_check_millis = started.elapsed().as_secs_f64() * 1000.0;
     let operations = if status == "current" {
         operations::collect(connection, config).await.ok()
     } else {
         None
     };
-    Ok((status, operations))
+    Ok(DatabaseCheck {
+        status,
+        operations,
+        schema_check_millis,
+    })
 }
 
-async fn database(
-    config: &Config,
-    path: Option<&Path>,
-) -> (
-    &'static str,
-    Result<(&'static str, Option<operations::Operations>)>,
-) {
+struct DatabaseCheck {
+    status: &'static str,
+    operations: Option<operations::Operations>,
+    schema_check_millis: f64,
+}
+
+async fn database(config: &Config, path: Option<&Path>) -> (&'static str, Result<DatabaseCheck>) {
     if let Some((driver, settings)) = config.mysql() {
         let result = async {
             let pool =
@@ -111,16 +119,25 @@ async fn database(
 pub(crate) async fn inspect_operations(config: &Config, path: Option<&Path>) -> OperationsReport {
     let (_, status) = database(config, path).await;
     OperationsReport {
-        operations: status.ok().and_then(|(_, operations)| operations),
+        operations: status.ok().and_then(|check| check.operations),
     }
 }
 
-pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
+async fn inspect_database(
+    config: &Config,
+    path: Option<&Path>,
+) -> (Value, Option<operations::Operations>, Option<f64>) {
     let (driver, status) = database(config, path).await;
-    let (status, operations) = status.unwrap_or(("unavailable", None));
-    let mut checks_passed = status == "current";
+    let (status, operations, latency) = match status {
+        Ok(check) => (
+            check.status,
+            check.operations,
+            Some(check.schema_check_millis),
+        ),
+        Err(_) => ("unavailable", None, None),
+    };
     let mut db = json!({"driver": driver, "migration_ledger": status});
-    if !checks_passed {
+    if status != "current" {
         db["action"] = match status {
             "unavailable" => "Check database configuration, access, and initialization.",
             _ => "Review database backups and migration history before applying schema changes.",
@@ -131,7 +148,12 @@ pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
         db["action"] =
             json!("Check read permissions and database availability for monitoring tables.");
     }
-    checks_passed &= operations
+    (db, operations, latency)
+}
+
+pub(crate) async fn inspect(config: &Config, path: Option<&Path>) -> Report {
+    let (db, operations, _) = inspect_database(config, path).await;
+    let mut checks_passed = operations
         .as_ref()
         .is_some_and(|operations| operations.checks_passed);
     let mut local_providers = BTreeMap::new();

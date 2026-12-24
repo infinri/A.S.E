@@ -1,12 +1,15 @@
-use std::time::Duration;
+use std::{fmt::Write as _, time::Duration};
 
 use anyhow::{Result, anyhow, ensure};
-use lettre::message::Mailbox;
+use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde::Deserialize;
 
-use super::{NotificationKind, evaluation_message, evaluation_subject, read_env};
+use super::{
+    presentation::{BRAND, Notice, Tone},
+    read_env,
+};
 use crate::store::notifications::{DeliveryLease, DeliveryOutcome};
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -20,6 +23,7 @@ pub struct EmailDestination {
     to: String,
     username_env: String,
     password_env: String,
+    pub(super) dashboard_base_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +36,7 @@ enum EmailTls {
 pub(super) struct PreparedEmail {
     relay: EmailRelay,
     to: Mailbox,
+    pub(super) dashboard_base: Option<reqwest::Url>,
 }
 
 pub(crate) struct EmailRelay {
@@ -50,6 +55,10 @@ impl EmailDestination {
         Ok(PreparedEmail {
             to: parse_mailbox(&self.to)?,
             relay: self.prepare_relay()?,
+            dashboard_base: self
+                .dashboard_base_url
+                .as_deref()
+                .and_then(super::slack_triage::dashboard_base),
         })
     }
 
@@ -109,39 +118,95 @@ fn parse_mailbox(value: &str) -> Result<Mailbox> {
 }
 
 impl PreparedEmail {
-    fn message(
-        &self,
-        lease: &DeliveryLease,
-        kind: NotificationKind,
-        changes: Option<&std::collections::BTreeMap<crate::store::notifications::Reason, usize>>,
-    ) -> Result<Message> {
-        let mut body = evaluation_message(lease, kind);
-        if let Some(changes) = changes {
-            body.push_str(&format!(
-                "\nFinding changes: {}",
-                super::change_text(changes)
-            ));
-        }
+    fn message(&self, lease: &DeliveryLease, notice: &Notice) -> Result<Message> {
         Message::builder()
             .from(self.relay.from.clone())
             .to(self.to.clone())
-            .subject(evaluation_subject(lease, kind))
+            .subject(format!("{} | {BRAND}", notice.heading))
             .message_id(Some(format!("<ase-{}@ase.invalid>", lease.idempotency_key)))
-            .body(body)
+            .multipart(multipart(notice))
             .map_err(|_| anyhow!("could not construct notification message"))
     }
 
-    pub(super) async fn send(
-        &self,
-        lease: &DeliveryLease,
-        kind: NotificationKind,
-        changes: Option<&std::collections::BTreeMap<crate::store::notifications::Reason, usize>>,
-    ) -> DeliveryOutcome {
-        let Ok(message) = self.message(lease, kind, changes) else {
+    pub(super) async fn send(&self, lease: &DeliveryLease, notice: &Notice) -> DeliveryOutcome {
+        let Ok(message) = self.message(lease, notice) else {
             return DeliveryOutcome::PermanentFailure;
         };
         self.relay.send(message).await
     }
+}
+
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn multipart(notice: &Notice) -> MultiPart {
+    const LOGO_ID: &str = "infinri-ram@ase.invalid";
+    let accent = notice.tone.color();
+    let title = html_escape(notice.heading);
+    let scope = html_escape(&notice.scope);
+    let footer = html_escape(&notice.footer());
+    let mut html = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title></head>
+<body style="margin:0;background:#090707;color:#E4DBD3;font-family:'Source Sans 3',Arial,sans-serif;line-height:1.5">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#090707"><tr><td align="center" style="padding:16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#1B0C0C;color:#E4DBD3;border:1px solid #401717;border-top:4px solid {accent}"><tr><td style="padding:24px;text-align:left">
+<img src="cid:{LOGO_ID}" alt="" width="48" height="48" style="display:block;margin-bottom:8px">
+<p style="margin:0;color:#DED0B8;font-family:Cinzel,Georgia,serif;font-weight:bold">{BRAND}</p>"#,
+    );
+    if !scope.is_empty() {
+        let _ = write!(
+            html,
+            r#"<p style="margin:12px 0 0;color:#C5B9A5;overflow-wrap:anywhere"><strong>{scope}</strong></p>"#
+        );
+    }
+    let _ = write!(
+        html,
+        r#"<h1 style="margin:8px 0 16px;color:{accent};font-family:Cinzel,Georgia,serif;font-size:24px;line-height:1.25">{title}</h1>"#
+    );
+    for (label, detail) in &notice.sections {
+        let label = html_escape(label);
+        let detail = html_escape(detail).replace('\n', "<br>");
+        let _ = write!(
+            html,
+            r#"<h2 style="margin:16px 0 4px;color:#DED0B8;font-size:16px">{label}</h2><p style="margin:0;color:#E4DBD3;overflow-wrap:anywhere">{detail}</p>"#,
+        );
+    }
+    for (label, link) in &notice.links {
+        let label = html_escape(label);
+        let link = html_escape(link.as_str());
+        let _ = write!(
+            html,
+            r#"<p style="margin:16px 0"><a href="{link}" style="display:inline-block;padding:8px 12px;color:#FFFFFF;background:#780908;border:1px solid #C13A33;text-decoration:underline">{label}</a></p>"#,
+        );
+    }
+    for (label, value) in notice.metadata() {
+        let label = html_escape(label);
+        let value = html_escape(value);
+        let _ = write!(
+            html,
+            r#"<p style="margin:4px 0;overflow-wrap:anywhere"><span style="color:#C5B9A5">{label}</span> <strong>{value}</strong></p>"#
+        );
+    }
+    let _ = write!(
+        html,
+        r#"<p style="margin:16px 0 0;color:#B8A69A;font-size:14px">{footer}</p></td></tr></table></td></tr></table></body></html>"#,
+    );
+    let logo = Attachment::new_inline(LOGO_ID.to_owned()).body(
+        include_bytes!("../../dashboard/infinri-ram-email.png").to_vec(),
+        ContentType::parse("image/png").expect("valid PNG MIME type"),
+    );
+    MultiPart::alternative()
+        .singlepart(SinglePart::plain(notice.plain()))
+        .multipart(
+            MultiPart::related()
+                .singlepart(SinglePart::html(html))
+                .singlepart(logo),
+        )
 }
 
 impl EmailRelay {
@@ -149,13 +214,23 @@ impl EmailRelay {
         let address = recipient
             .parse::<lettre::Address>()
             .map_err(|_| anyhow!("invalid password recovery address"))?;
+        let mut notice = Notice::new(
+            "Reset your A.S.E. password",
+            Tone::Information,
+            String::new(),
+        );
+        notice.add(
+            "Password reset",
+            "Open the link to reset your A.S.E. password. It expires in 15 minutes and can be used once. If you did not request a reset, you can ignore this email.",
+        );
+        notice
+            .links
+            .push(("Reset password", reqwest::Url::parse(link)?));
         let message = Message::builder()
             .from(self.from.clone())
             .to(Mailbox::new(None, address))
-            .subject("Reset your A.S.E. password")
-            .body(format!(
-                "Open the link below to reset your A.S.E. password. It expires in 15 minutes and can be used once.\n\n{link}\n\nIf you did not request a reset, you can ignore this email."
-            ))
+            .subject(notice.heading)
+            .multipart(multipart(&notice))
             .map_err(|_| anyhow!("could not construct password recovery email"))?;
         match self.submit(message).await {
             Submission::Accepted => Ok(true),
@@ -192,6 +267,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::store::notifications::NotificationKind;
 
     fn fixture_lease() -> DeliveryLease {
         DeliveryLease {
@@ -214,6 +290,7 @@ mod tests {
                 from: parse_mailbox("ase@example.org")?,
             },
             to: parse_mailbox("triage@example.org")?,
+            dashboard_base: None,
         })
     }
 
@@ -257,10 +334,10 @@ mod tests {
             .timeout(Some(Duration::from_secs(3)))
             .build();
         let endpoint = fixture_destination(mailer)?;
+        let lease = fixture_lease();
+        let notice = Notice::for_lease(&lease, NotificationKind::Advisory, false);
         assert!(matches!(
-            endpoint
-                .send(&fixture_lease(), NotificationKind::Advisory, None)
-                .await,
+            endpoint.send(&lease, &notice).await,
             DeliveryOutcome::Retry { retry_after: None }
         ));
         let transcript = server.join().unwrap()?;
@@ -326,17 +403,12 @@ mod tests {
             .build();
         let destination = fixture_destination(mailer)?;
         let mut lease = fixture_lease();
-        let first = destination
-            .send(&lease, NotificationKind::Advisory, None)
-            .await;
+        let notice = Notice::for_lease(&lease, NotificationKind::Advisory, false);
+        let first = destination.send(&lease, &notice).await;
         lease.attempt = 2;
-        let second = destination
-            .send(&lease, NotificationKind::Advisory, None)
-            .await;
+        let second = destination.send(&lease, &notice).await;
         lease.attempt = 3;
-        let third = destination
-            .send(&lease, NotificationKind::Advisory, None)
-            .await;
+        let third = destination.send(&lease, &notice).await;
         let messages = server.join().unwrap()?;
         assert!(matches!(
             first,
@@ -349,12 +421,15 @@ mod tests {
                 message.contains("Message-ID: <ase-stable@ase.invalid>"),
                 "{message}"
             );
+            assert!(message.contains("Immediate action required"), "{message}");
             assert!(
-                message.contains("Subject: P0: A.S.E. advisory evaluation #2"),
+                message.contains("Content-Type: multipart/alternative"),
                 "{message}"
             );
+            assert!(message.contains("Content-Type: text/plain"), "{message}");
+            assert!(message.contains("Content-Type: text/html"), "{message}");
             assert!(
-                message.contains("P0: A.S.E. advisory evaluation #2 is available for target #3"),
+                message.contains("Content-ID: <infinri-ram@ase.invalid>"),
                 "{message}"
             );
             assert!(!message.contains("fake-secret"));

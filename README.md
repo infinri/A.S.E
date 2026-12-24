@@ -38,7 +38,7 @@ A.S.E. uses Syft for software discovery and Grype for vulnerability matching, wi
 
 ## Get started
 
-**Accepted engineering candidate · `2.0.0-rc.1` at `bb29b5a`.** Use the [Ubuntu 24.04 pilot installation](docs/rebuild/ubuntu-24-04.md) or [installation and first scan](docs/getting-started.md) for other platforms. Production acceptance and public signed V2 packages are pending. [Candidate evidence](docs/rebuild/v2-candidate.md) · [Owner handoff](docs/rebuild/v2-owner-acceptance.md)
+**A.S.E. V2.0.0** supports native installation and standalone Linux Docker Compose. Follow the [installation guide](docs/getting-started.md) or the [Ubuntu 24.04 runbook](docs/rebuild/ubuntu-24-04.md). For an existing standalone deployment, follow the [upgrade and rollback procedure](docs/rebuild/release.md#upgrade-and-rollback). The [release notes](docs/release-notes-v2.md) describe supported capabilities, deployment requirements and known limitations.
 
 For a small isolated SQLite pilot, start with one worker, 1 vCPU and 2 GiB RAM. Allocate 16 GiB of usable A.S.E. data space, or 24 GiB if raw catalog refresh inputs or local backups share the volume. The packed 100-project fixture with four active readers exceeded the 250 ms Overview p95 target at 1 vCPU and 2 GiB. [Benchmark and scope](docs/rebuild/v2-candidate.md) · [Storage budget](docs/rebuild/storage-management.md#volume-requirements)
 

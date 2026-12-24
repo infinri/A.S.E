@@ -9,9 +9,9 @@ for installation, supervision and shutdown on each platform.
 
 A.S.E. V2 uses the package version from `Cargo.toml`. The executable reports it with `ase --version`; the signed manifest and build SBOM identify the same version. Archive names identify the native host. Use separate staging directories for each commit and platform to avoid confusing similarly named archives. The checksum file can detect a copying error. The signature and independently obtained commit establish which build was approved.
 
-The accepted engineering candidate is `2.0.0-rc.1` at
-`bb29b5a081e7311e7cfb3a894d5f554059f51e41`. The retained exact-revision
-Linux x86-64 package was staged privately. [Candidate evidence](v2-candidate.md) ·
+For V2.0.0, use the full commit designated by the release owner and the
+matching signed production bundle. The engineering candidate receipts
+cover their recorded revisions. [Candidate evidence](v2-candidate.md) ·
 [Ubuntu 24.04 installation](ubuntu-24-04.md) · [Owner acceptance](v2-owner-acceptance.md)
 
 ## Prepare a private candidate
@@ -222,10 +222,7 @@ archives, production signing and publication are O7.
 
 ## V2 version decision
 
-The integrated presentation change moved the candidate from
-`2.1.0-rc.1` to `2.0.0-rc.1`. Keep the latter on the engineering candidate.
-The first stable V2 tag is proposed as `v2.0.0`, pending release-owner
-approval. After acceptance, advance the package and its lockfile entry to
-`2.0.0`, follow the [owner checklist](v2-owner-acceptance.md), and rerun
-all checks against the exact stable revision. The previous public release
-remains `v1.0.0` until the owner authorizes distribution.
+The engineering candidate used `2.0.0-rc.1`. The first stable V2 tag is
+`v2.0.0` and its package and lockfile entry are both `2.0.0`. Complete the
+[owner checklist](v2-owner-acceptance.md) on the exact stable revision
+before distributing the release.

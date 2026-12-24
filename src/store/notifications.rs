@@ -77,6 +77,15 @@ pub(crate) struct RemediationNotice {
     pub advisory: String,
     pub purl: String,
     pub fixed_purls: Vec<u8>,
+    pub fixed_scan_id: i64,
+    pub provider: String,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct NotificationAssessment {
+    pub provider: String,
+    pub evaluated_at: i64,
+    pub report: Vec<u8>,
 }
 
 // The evaluation lock (or SQLite write transaction) keeps this set stable
@@ -369,7 +378,7 @@ impl AdvisoryStore<'_> {
         macro_rules! read {
             ($db:expr, $selectors:literal) => {{
                 sqlx::QueryBuilder::new(concat!(
-                    "SELECT ", $selectors, ", r.occurrence_id AS occurrence, r.fixed_purls
+                    "SELECT ", $selectors, ", r.occurrence_id AS occurrence, r.fixed_purls, r.fixed_scan_id
                      FROM advisory_remediations r JOIN advisory_occurrences o ON o.id = r.occurrence_id
                      WHERE r.id = "
                 ))
@@ -382,11 +391,51 @@ impl AdvisoryStore<'_> {
             }};
         }
         Ok(match self {
-            Self::Sqlite(db) => read!(db, "o.advisory_id AS advisory, o.purl"),
-            Self::Postgres(db) => read!(db, "o.advisory_id AS advisory, o.purl"),
+            Self::Sqlite(db) => read!(db, "o.advisory_id AS advisory, o.purl, o.provider"),
+            Self::Postgres(db) => read!(db, "o.advisory_id AS advisory, o.purl, o.provider"),
             Self::Mysql(db) => read!(
                 db,
-                "CONVERT(o.advisory_id USING utf8mb4) AS advisory, CONVERT(o.purl USING utf8mb4) AS purl"
+                "CONVERT(o.advisory_id USING utf8mb4) AS advisory, CONVERT(o.purl USING utf8mb4) AS purl, CONVERT(o.provider USING utf8mb4) AS provider"
+            ),
+        })
+    }
+
+    pub(crate) async fn notification_assessment(
+        self,
+        target: i64,
+        evaluation: i64,
+    ) -> Result<Option<NotificationAssessment>> {
+        macro_rules! read {
+            ($db:expr, $provider:literal, $date:literal) => {
+                sqlx::QueryBuilder::new(concat!(
+                    "SELECT ",
+                    $provider,
+                    " AS provider, ",
+                    $date,
+                    " AS evaluated_at, e.report AS report FROM advisory_evaluations e
+                     JOIN provider_scans s ON s.id = e.scan_id
+                     JOIN inventory_snapshots i ON i.id = s.snapshot_id
+                    WHERE e.id = "
+                ))
+                .push_bind(evaluation)
+                .push(" AND i.target_id = ")
+                .push_bind(target)
+                .build_query_as()
+                .fetch_optional(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match self {
+            Self::Sqlite(db) => read!(db, "s.provider", "unixepoch(e.evaluated_at)"),
+            Self::Postgres(db) => read!(
+                db,
+                "s.provider",
+                "floor(extract(epoch FROM e.evaluated_at::timestamptz))::bigint"
+            ),
+            Self::Mysql(db) => read!(
+                db,
+                "CONVERT(s.provider USING utf8mb4)",
+                "CAST(floor(UNIX_TIMESTAMP(e.evaluated_at)) AS SIGNED)"
             ),
         })
     }
