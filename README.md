@@ -1,4 +1,4 @@
-![A.S.E. Automated Security Evaluator by Infinri. Discover vulnerabilities, prioritize risk and verify remediation.](docs/assets/ase-v2-banner.webp)
+![The Veilbreaker: an ancient Gothic instrument casts champagne light onto an interlocking obsidian relic, revealing a hidden crimson fracture beneath its surface. Infinri-inspired heraldry frames the scene.](docs/assets/ase-v2-veilbreaker.webp)
 
 [![Release v2.0.0](https://img.shields.io/badge/release-v2.0.0-780908)](https://github.com/infinri/A.S.E/releases/tag/v2.0.0)
 [![MIT license](https://img.shields.io/badge/license-MIT-401717)](LICENSE)
